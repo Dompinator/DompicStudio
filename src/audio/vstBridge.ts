@@ -190,15 +190,32 @@ export async function checkForDesktopUpdate(): Promise<DesktopUpdateInfo | null>
   const currentBuild = getCurrentBuildId();
   if (currentBuild <= 0) return null;
 
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 5000);
   try {
-    const res = await fetch(`${UPDATE_MANIFEST_URL}?t=${Date.now()}`, {
-      cache: 'no-store',
-      signal: controller.signal,
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
+    const tauri = (window as unknown as { __TAURI_INTERNALS__?: TauriInternals }).__TAURI_INTERNALS__;
+    let rawJson = '';
+
+    if (tauri?.invoke) {
+      const res = await tauri.invoke('check_for_update');
+      if (typeof res !== 'string') return null;
+      rawJson = res;
+    } else {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 5000);
+      try {
+        const res = await fetch(`${UPDATE_MANIFEST_URL}?t=${Date.now()}`, {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (!res.ok) return null;
+        rawJson = await res.text();
+      } finally {
+        window.clearTimeout(timer);
+      }
+    }
+
+    // PowerShell UTF8 Set-Content may include a leading BOM
+    const cleanJson = rawJson.replace(/^\uFEFF/, '').trim();
+    const data = JSON.parse(cleanJson) as {
       version?: string;
       buildId?: number | string;
       commit?: string;
@@ -222,8 +239,6 @@ export async function checkForDesktopUpdate(): Promise<DesktopUpdateInfo | null>
     };
   } catch {
     return null;
-  } finally {
-    window.clearTimeout(timer);
   }
 }
 

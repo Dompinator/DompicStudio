@@ -978,43 +978,88 @@ export default function App() {
     setActiveProjectId(null);
   }, [stopScheduler, user, activeProjectId, buildSaveSignature]);
 
+  const updateBanner = updateInfo ? (
+    <div className="shrink-0 px-4 py-1.5 bg-[#23192C] border-b border-[#D96BC9]/40 flex items-center justify-between gap-3 text-xs">
+      <div className="text-[#ECEEF2] flex items-center gap-2 min-w-0">
+        <span className="truncate">
+          Update available: <span className="font-semibold text-[#E86BB8]">Build #{updateInfo.buildId}</span>
+          {updateInfo.commit ? <span className="text-[#8E96A4] ml-1">({updateInfo.commit})</span> : null}
+        </span>
+        {updateError && <span className="text-[#F87171] truncate">{updateError}</span>}
+      </div>
+      <div className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={() => void handleInstallUpdate()}
+          disabled={isUpdating}
+          className="h-6 px-3 rounded bg-gradient-to-r from-[#E86BB8] to-[#A76FF0] text-white font-semibold hover:brightness-110 disabled:opacity-50 transition-all"
+        >
+          {isUpdating ? 'Downloading...' : 'Update now'}
+        </button>
+        <button
+          type="button"
+          onClick={() => setUpdateInfo(null)}
+          className="h-6 px-2 rounded text-[#8E96A4] hover:text-[#ECEEF2]"
+        >
+          Later
+        </button>
+      </div>
+    </div>
+  ) : null;
+
   if (!authReady) {
     return (
-      <div className="h-screen w-screen bg-[#111317] text-[#ECEEF2] flex items-center justify-center">
-        <div className="text-lg font-bold tracking-tight flex items-baseline animate-pulse">
-          <span className="text-white">DOMPIC</span>
-          <span className="bg-gradient-to-r from-[#E86BB8] to-[#A76FF0] bg-clip-text text-transparent font-semibold">
-            STUDIO
-          </span>
+      <div className="h-screen w-screen bg-[#111317] text-[#ECEEF2] flex flex-col">
+        {updateBanner}
+        <div className="flex-1 flex items-center justify-center">
+          <div className="text-lg font-bold tracking-tight flex items-baseline animate-pulse">
+            <span className="text-white">DOMPIC</span>
+            <span className="bg-gradient-to-r from-[#E86BB8] to-[#A76FF0] bg-clip-text text-transparent font-semibold">
+              STUDIO
+            </span>
+          </div>
         </div>
       </div>
     );
   }
 
   if (!user) {
-    return <AuthGate />;
+    return (
+      <div className="min-h-screen w-screen bg-[#111317] flex flex-col">
+        {updateBanner}
+        <div className="flex-1">
+          <AuthGate />
+        </div>
+      </div>
+    );
   }
 
   if (!activeProjectId) {
     return (
-      <ProjectsDashboard
-        user={user}
-        projects={projects}
-        loading={projectsLoading}
-        error={projectsError}
-        hasLocalDraft={Boolean(localDraft)}
-        onCreateProject={handleCreateCloudProject}
-        onImportLocalDraft={handleImportLocalDraft}
-        onOpenProject={handleOpenProject}
-        onRenameProject={handleRenameCloudProject}
-        onDeleteProject={handleDeleteCloudProject}
-        onSignOut={() => void handleSignOut()}
-      />
+      <div className="min-h-screen w-screen bg-[#111317] flex flex-col">
+        {updateBanner}
+        <div className="flex-1">
+          <ProjectsDashboard
+            user={user}
+            projects={projects}
+            loading={projectsLoading}
+            error={projectsError}
+            hasLocalDraft={Boolean(localDraft)}
+            onCreateProject={handleCreateCloudProject}
+            onImportLocalDraft={handleImportLocalDraft}
+            onOpenProject={handleOpenProject}
+            onRenameProject={handleRenameCloudProject}
+            onDeleteProject={handleDeleteCloudProject}
+            onSignOut={() => void handleSignOut()}
+          />
+        </div>
+      </div>
     );
   }
 
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden bg-[#111317] text-[#ECEEF2]">
+      {updateBanner}
       {/* Top Transport & BPM Bar */}
       <TopTransportBar
         projectName={state.projectName}
@@ -1038,35 +1083,6 @@ export default function App() {
         onExportMidi={() => exportProjectToMidiFile(state.projectName, state.bpm, state.tracks)}
         hasNotes={hasAnyNotes}
       />
-
-      {updateInfo && (
-        <div className="shrink-0 px-4 py-1.5 bg-[#23192C] border-b border-[#D96BC9]/40 flex items-center justify-between gap-3 text-xs">
-          <div className="text-[#ECEEF2] flex items-center gap-2 min-w-0">
-            <span className="truncate">
-              Update available: <span className="font-semibold text-[#E86BB8]">Build #{updateInfo.buildId}</span>
-              {updateInfo.commit ? <span className="text-[#8E96A4] ml-1">({updateInfo.commit})</span> : null}
-            </span>
-            {updateError && <span className="text-[#F87171] truncate">{updateError}</span>}
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => void handleInstallUpdate()}
-              disabled={isUpdating}
-              className="h-6 px-3 rounded bg-gradient-to-r from-[#E86BB8] to-[#A76FF0] text-white font-semibold hover:brightness-110 disabled:opacity-50 transition-all"
-            >
-              {isUpdating ? 'Downloading...' : 'Update now'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setUpdateInfo(null)}
-              className="h-6 px-2 rounded text-[#8E96A4] hover:text-[#ECEEF2]"
-            >
-              Later
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* Main Arrangement / Track Scene */}
       <TrackTimelineScene

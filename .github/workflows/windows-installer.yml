@@ -106,7 +106,8 @@ jobs:
             commit  = $shortSha
             url     = "https://github.com/Dompinator/DompicStudio/releases/latest/download/DompicSTUDIO-Setup.exe"
           } | ConvertTo-Json
-          Set-Content -Path "version.json" -Value $versionJson -Encoding UTF8
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) "version.json"), $versionJson, $utf8NoBom)
           $releaseTag = "latest"
           gh release view $releaseTag *> $null
           if ($LASTEXITCODE -eq 0) {

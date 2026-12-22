@@ -107,9 +107,28 @@ fn uninstall_app(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+fn check_for_update() -> Result<String, String> {
+    let url = "https://github.com/Dompinator/DompicStudio/releases/latest/download/version.json";
+    let output = Command::new("curl.exe")
+        .args(["-L", "-f", "-sS", "--max-time", "10", url])
+        .output()
+        .map_err(|e| format!("Failed to launch curl.exe: {}", e))?;
+
+    if !output.status.success() {
+        return Err("Could not fetch version.json from GitHub Releases.".into());
+    }
+
+    String::from_utf8(output.stdout).map_err(|e| format!("Invalid UTF-8 in version.json: {}", e))
+}
+
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![install_latest_update, uninstall_app])
+        .invoke_handler(tauri::generate_handler![
+            check_for_update,
+            install_latest_update,
+            uninstall_app
+        ])
         .setup(|app| {
             let child = spawn_vst_host(app);
             app.manage(SidecarGuard(Mutex::new(child)));
