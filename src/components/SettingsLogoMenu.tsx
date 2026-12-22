@@ -17,9 +17,16 @@ const DOWNLOAD_INSTALLER_URL =
 interface SettingsLogoMenuProps {
   user: User;
   onSignOut: () => void;
+  align?: 'left' | 'right';
+  showAvatar?: boolean;
 }
 
-export const SettingsLogoMenu: React.FC<SettingsLogoMenuProps> = ({ user, onSignOut }) => {
+export const SettingsLogoMenu: React.FC<SettingsLogoMenuProps> = ({
+  user,
+  onSignOut,
+  align = 'right',
+  showAvatar = false,
+}) => {
   const [open, setOpen] = useState(false);
   const [settingsExpanded, setSettingsExpanded] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -83,28 +90,31 @@ export const SettingsLogoMenu: React.FC<SettingsLogoMenuProps> = ({ user, onSign
           aria-expanded={open}
           aria-haspopup="menu"
         >
-          <span className="text-[12px] font-bold tracking-tight flex items-baseline">
+          <span className="text-[14px] font-bold tracking-tight flex items-baseline">
             <span className="text-white">DOMPIC</span>
             <span className="bg-gradient-to-r from-[#E86BB8] to-[#A76FF0] bg-clip-text text-transparent font-semibold">
               STUDIO
             </span>
           </span>
-          {user.photoURL ? (
-            <img
-              src={user.photoURL}
-              alt=""
-              className="w-5 h-5 rounded-full object-cover border border-[#3E4554]"
-              referrerPolicy="no-referrer"
-            />
-          ) : (
-            <Settings className="w-3.5 h-3.5 text-[#8E96A4]" />
-          )}
+          {showAvatar &&
+            (user.photoURL ? (
+              <img
+                src={user.photoURL}
+                alt=""
+                className="w-5 h-5 rounded-full object-cover border border-[#3E4554]"
+                referrerPolicy="no-referrer"
+              />
+            ) : (
+              <Settings className="w-3.5 h-3.5 text-[#8E96A4]" />
+            ))}
         </button>
 
         {/* Dropdown menu */}
         {open && (
           <div
-            className="absolute right-0 top-10 z-50 w-60 rounded-lg bg-[#181B21] border border-[#2B303A] shadow-2xl overflow-visible"
+            className={`absolute ${
+              align === 'left' ? 'left-0' : 'right-0'
+            } top-10 z-50 w-64 rounded-lg bg-[#181B21] border border-[#2B303A] shadow-2xl overflow-visible`}
             role="menu"
           >
             {/* Account info */}

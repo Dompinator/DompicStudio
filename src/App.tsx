@@ -1063,6 +1063,13 @@ export default function App() {
       {/* Top Transport & BPM Bar */}
       <TopTransportBar
         projectName={state.projectName}
+        onRenameProject={(name) => {
+          if (activeProjectId) {
+            void handleRenameCloudProject(activeProjectId, name);
+          } else {
+            setState((prev) => ({ ...prev, projectName: name }));
+          }
+        }}
         saveStatus={saveStatus}
         onBackToProjects={() => void handleBackToProjects()}
         user={user}

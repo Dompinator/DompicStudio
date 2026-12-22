@@ -86,17 +86,29 @@ export const ProjectsDashboard: React.FC<ProjectsDashboardProps> = ({
       {/* Top Bar */}
       <header className="h-14 px-6 bg-[#181B21] border-b border-[#2B303A] flex items-center justify-between gap-4 select-none shrink-0">
         <div className="flex items-center gap-3 min-w-0">
-          <span className="text-[17px] font-bold tracking-tight flex items-baseline whitespace-nowrap">
-            <span className="text-white">DOMPIC</span>
-            <span className="bg-gradient-to-r from-[#E86BB8] to-[#A76FF0] bg-clip-text text-transparent font-semibold">
-              STUDIO
-            </span>
-          </span>
+          <SettingsLogoMenu user={user} onSignOut={onSignOut} align="left" showAvatar={false} />
           <span className="text-[#3E4554]">/</span>
           <span className="text-xs font-medium text-[#8E96A4] truncate">Projects</span>
         </div>
 
-        <SettingsLogoMenu user={user} onSignOut={onSignOut} />
+        {/* User profile avatar & name live on the Dashboard */}
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="hidden sm:inline text-xs font-medium text-[#C5CBD6] truncate max-w-[180px]">
+            {user.displayName || user.email}
+          </span>
+          {user.photoURL ? (
+            <img
+              src={user.photoURL}
+              alt={user.displayName || 'Account'}
+              className="w-8 h-8 rounded-full object-cover border border-[#3E4554] shrink-0"
+              referrerPolicy="no-referrer"
+            />
+          ) : (
+            <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#E86BB8] to-[#A76FF0] text-white text-xs font-bold flex items-center justify-center shrink-0">
+              {(user.displayName || user.email || 'U').charAt(0).toUpperCase()}
+            </div>
+          )}
+        </div>
       </header>
 
       {/* Main Dashboard */}

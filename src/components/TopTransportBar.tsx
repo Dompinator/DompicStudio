@@ -21,6 +21,7 @@ const DOWNLOAD_INSTALLER_URL =
 
 interface TopTransportBarProps {
   projectName: string;
+  onRenameProject: (name: string) => void;
   saveStatus: 'saved' | 'saving' | 'error';
   onBackToProjects: () => void;
   user: User;
@@ -44,6 +45,7 @@ interface TopTransportBarProps {
 
 export const TopTransportBar: React.FC<TopTransportBarProps> = ({
   projectName,
+  onRenameProject,
   saveStatus,
   onBackToProjects,
   user,
@@ -67,6 +69,16 @@ export const TopTransportBar: React.FC<TopTransportBarProps> = ({
   const dragStartRef = useRef<{ y: number; bpm: number } | null>(null);
   const [editingBpm, setEditingBpm] = useState(false);
   const [bpmDraft, setBpmDraft] = useState(String(bpm));
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState(projectName);
+
+  const commitNameDraft = () => {
+    const clean = nameDraft.trim().slice(0, 80);
+    if (clean && clean !== projectName) {
+      onRenameProject(clean);
+    }
+    setEditingName(false);
+  };
 
   const clampBpm = (val: number) => Math.max(40, Math.min(240, Math.round(val)));
 
@@ -96,26 +108,9 @@ export const TopTransportBar: React.FC<TopTransportBarProps> = ({
 
   return (
     <header className="h-14 shrink-0 bg-[#181B21] border-b border-[#2B303A] px-4 flex items-center justify-between gap-4 select-none">
-      {/* Left: Back to Dashboard + Project Name + BPM control */}
+      {/* Left: DOMPICSTUDIO Logo (no PFP) + BPM control */}
       <div className="flex items-center gap-3 min-w-0">
-        <button
-          type="button"
-          onClick={onBackToProjects}
-          className="h-8 px-2 rounded-md border border-[#2B303A] bg-[#111317] text-xs font-medium text-[#C5CBD6] hover:text-white hover:border-[#3E4554] flex items-center gap-1 transition-colors shrink-0"
-          title="Back to Projects dashboard"
-        >
-          <ChevronLeft className="w-3.5 h-3.5" />
-          <span className="hidden md:inline">Projects</span>
-        </button>
-
-        <div className="hidden sm:flex items-center gap-1.5 min-w-0 max-w-[160px]">
-          <span className="text-xs font-semibold text-[#ECEEF2] truncate">{projectName}</span>
-          {saveStatus === 'saving' ? (
-            <Loader2 className="w-3 h-3 text-[#8E96A4] animate-spin shrink-0" />
-          ) : saveStatus === 'saved' ? (
-            <Check className="w-3 h-3 text-[#4FA686] shrink-0" />
-          ) : null}
-        </div>
+        <SettingsLogoMenu user={user} onSignOut={onSignOut} align="left" showAvatar={false} />
 
         <div className="h-5 w-px bg-[#2B303A] shrink-0" />
 
@@ -291,7 +286,54 @@ export const TopTransportBar: React.FC<TopTransportBarProps> = ({
           <span>Download</span>
         </a>
 
-        <SettingsLogoMenu user={user} onSignOut={onSignOut} />
+        <div className="h-5 w-px bg-[#2B303A] shrink-0 hidden sm:block" />
+
+        {/* Right: Editable Project Name + Save Indicator + Back to Projects */}
+        <div className="flex items-center gap-1.5 bg-[#111317] border border-[#2B303A] rounded-md px-2 h-8 shrink-0 max-w-[200px]">
+          {editingName ? (
+            <input
+              type="text"
+              value={nameDraft}
+              autoFocus
+              maxLength={80}
+              onChange={(e) => setNameDraft(e.target.value)}
+              onBlur={commitNameDraft}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commitNameDraft();
+                if (e.key === 'Escape') setEditingName(false);
+              }}
+              className="w-28 bg-transparent text-xs font-medium text-[#E86BB8] focus:outline-none"
+              aria-label="Project name"
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setNameDraft(projectName);
+                setEditingName(true);
+              }}
+              className="text-xs font-medium text-[#ECEEF2] hover:text-[#E86BB8] truncate max-w-[120px] transition-colors"
+              title="Click to rename project"
+            >
+              {projectName}
+            </button>
+          )}
+          {saveStatus === 'saving' ? (
+            <Loader2 className="w-3 h-3 text-[#8E96A4] animate-spin shrink-0" />
+          ) : saveStatus === 'saved' ? (
+            <Check className="w-3 h-3 text-[#4FA686] shrink-0" />
+          ) : null}
+        </div>
+
+        <button
+          type="button"
+          onClick={onBackToProjects}
+          className="h-8 px-2.5 rounded-md border border-[#2B303A] bg-[#111317] text-xs font-medium text-[#C5CBD6] hover:text-white hover:border-[#3E4554] flex items-center gap-1 transition-colors shrink-0"
+          title="Back to Projects dashboard"
+        >
+          <ChevronLeft className="w-3.5 h-3.5" />
+          <span className="hidden md:inline">Projects</span>
+        </button>
       </div>
     </header>
   );
