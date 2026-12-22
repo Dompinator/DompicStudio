@@ -2,7 +2,8 @@
 
 use std::process::{Child, Command};
 use std::sync::Mutex;
-use tauri::Manager;
+use tauri::webview::{NewWindowResponse, WebviewWindowBuilder};
+use tauri::{Manager, WebviewUrl};
 
 struct SidecarGuard(Mutex<Option<Child>>);
 
@@ -150,6 +151,28 @@ fn main() {
         .setup(|app| {
             let child = spawn_vst_host(app);
             app.manage(SidecarGuard(Mutex::new(child)));
+
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                .title("DompicSTUDIO")
+                .inner_size(1440.0, 860.0)
+                .min_inner_size(1024.0, 640.0)
+                .on_new_window(|url, _features| {
+                    let allowed = match url.scheme() {
+                        "https" | "about" => true,
+                        "http" => matches!(
+                            url.host_str(),
+                            Some("localhost" | "127.0.0.1" | "tauri.localhost")
+                        ),
+                        _ => false,
+                    };
+                    if allowed {
+                        NewWindowResponse::Allow
+                    } else {
+                        NewWindowResponse::Deny
+                    }
+                })
+                .build()?;
+
             Ok(())
         })
         .on_window_event(|window, event| {

@@ -8,15 +8,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [
-      {
-        "title": "DompicSTUDIO",
-        "width": 1440,
-        "height": 860,
-        "minWidth": 1024,
-        "minHeight": 640
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": null
     }
