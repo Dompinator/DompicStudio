@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-windows:
-    runs-on: windows-latest
+    runs-on: windows-2022
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -28,7 +28,7 @@ jobs:
 
       - name: Configure and build JUCE VST3 Host (vst-host.exe)
         run: |
-          cmake -S desktop/vst-host -B build-vst-host -G "Visual Studio 17 2022" -A x64
+          cmake -S desktop/vst-host -B build-vst-host -A x64
           cmake --build build-vst-host --config Release --target KlangVstHost --parallel
 
       - name: Stage VST3 host sidecar for Tauri
