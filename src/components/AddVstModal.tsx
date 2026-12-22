@@ -8,6 +8,7 @@ interface AddVstModalProps {
   isOpen: boolean;
   onClose: () => void;
   hostStatus: HostHealthStatus;
+  onRetryHost: () => Promise<HostHealthStatus>;
   existingLibrary: VstPluginRef[];
   onAddToLibrary: (plugin: VstPluginRef) => void;
 }
@@ -16,6 +17,7 @@ export const AddVstModal: React.FC<AddVstModalProps> = ({
   isOpen,
   onClose,
   hostStatus,
+  onRetryHost,
   existingLibrary,
   onAddToLibrary,
 }) => {
@@ -29,12 +31,13 @@ export const AddVstModal: React.FC<AddVstModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    void onRetryHost();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, onRetryHost]);
 
   const isAlreadyAdded = (path: string, name: string) =>
     existingLibrary.some(
@@ -57,10 +60,22 @@ export const AddVstModal: React.FC<AddVstModalProps> = ({
   const handleScanDesktop = async () => {
     setScanning(true);
     setScanMessage(null);
+    let connected = hostStatus.connected;
+    if (!connected) {
+      const checked = await onRetryHost();
+      connected = checked.connected;
+    }
+    if (!connected) {
+      setScanning(false);
+      setScanMessage(
+        'Could not reach the VST3 Host service (127.0.0.1:47321). If you are in the Windows app, wait a few seconds or restart DompicSTUDIO; otherwise add a plugin path manually below.'
+      );
+      return;
+    }
     const results = await vstBridge.scanPlugins();
     setScanning(false);
     if (!results) {
-      setScanMessage('Windows VST3 Host is not connected in browser preview. You can register a plugin path below to add it to your + menu.');
+      setScanMessage('Scan timed out or the VST3 Host stopped responding. Try again or add the .vst3 path manually below.');
       return;
     }
     setScannedPlugins(results);
@@ -153,13 +168,9 @@ export const AddVstModal: React.FC<AddVstModalProps> = ({
             <button
               type="button"
               onClick={() => void handleScanDesktop()}
-              disabled={scanning || !hostStatus.connected}
+              disabled={scanning}
               className="h-9 px-3 rounded-md bg-[#232832] border border-[#343A47] text-xs font-medium text-[#ECEEF2] hover:bg-[#2C3240] disabled:opacity-45 disabled:cursor-not-allowed flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
-              title={
-                hostStatus.connected
-                  ? 'Scan C:\\Program Files\\Common Files\\VST3'
-                  : 'Available inside the Windows desktop app'
-              }
+              title="Scan C:\\Program Files\\Common Files\\VST3"
             >
               {scanning ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <FolderSearch className="w-3.5 h-3.5" />}
               <span>{scanning ? 'Scanning...' : 'Scan VST3'}</span>
@@ -179,13 +190,12 @@ export const AddVstModal: React.FC<AddVstModalProps> = ({
                 <p className="text-xs text-[#8E96A4] leading-relaxed">
                   {hostStatus.connected ? (
                     <>
-                      Click <span className="text-[#ECEEF2] font-medium">Scan VST3</span> to list installed plugins from{' '}
+                      VST3 Host connected. Click <span className="text-[#ECEEF2] font-medium">Scan VST3</span> to list installed plugins from{' '}
                       <span className="font-mono text-[#C5CBD6]">C:\Program Files\Common Files\VST3</span>.
                     </>
                   ) : (
                     <>
-                      Plugin folder scanning runs inside the Windows desktop app. Register a plugin path below to add it to your{' '}
-                      <span className="text-[#ECEEF2] font-medium">+</span> menu in preview.
+                      Click <span className="text-[#ECEEF2] font-medium">Scan VST3</span> to connect to the Windows VST3 Host and search installed plugins, or add a plugin path below.
                     </>
                   )}
                 </p>

@@ -56,20 +56,27 @@ std::vector<ScannedPluginInfo> VstHostEngine::scanStandardVst3Folders()
 
         for (const auto& file : foundBundles)
         {
-            juce::OwnedArray<juce::PluginDescription> descs;
-            vst3Format.findAllTypesForFile (descs, file.getFullPathName());
-            for (auto* desc : descs)
+            try
             {
-                if (desc != nullptr)
+                juce::OwnedArray<juce::PluginDescription> descs;
+                vst3Format.findAllTypesForFile (descs, file.getFullPathName());
+                for (auto* desc : descs)
                 {
-                    knownPlugins.addType (*desc);
-                    results.push_back ({
-                        desc->name,
-                        desc->manufacturerName,
-                        desc->fileOrIdentifier,
-                        desc->category
-                    });
+                    if (desc != nullptr)
+                    {
+                        knownPlugins.addType (*desc);
+                        results.push_back ({
+                            desc->name,
+                            desc->manufacturerName,
+                            desc->fileOrIdentifier,
+                            desc->category
+                        });
+                    }
                 }
+            }
+            catch (...)
+            {
+                juce::Logger::writeToLog ("Skipped VST3 bundle during scan: " + file.getFullPathName());
             }
         }
     }

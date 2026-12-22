@@ -20,7 +20,13 @@ import {
 import { createId, formatBarLength } from './utils/music';
 import { exportProjectToMidiFile } from './utils/midiExport';
 import { audioEngine } from './audio/audioEngine';
-import { HostHealthStatus, vstBridge } from './audio/vstBridge';
+import {
+  DesktopUpdateInfo,
+  HostHealthStatus,
+  checkForDesktopUpdate,
+  triggerDesktopUpdate,
+  vstBridge,
+} from './audio/vstBridge';
 import { TopTransportBar } from './components/TopTransportBar';
 import { TrackTimelineScene } from './components/TrackTimelineScene';
 import { InstrumentDock } from './components/InstrumentDock';
@@ -72,6 +78,9 @@ export default function App() {
   const [addVstOpen, setAddVstOpen] = useState(false);
   const [vstHostModalOpen, setVstHostModalOpen] = useState(false);
   const [hostStatus, setHostStatus] = useState<HostHealthStatus>({ connected: false });
+  const [updateInfo, setUpdateInfo] = useState<DesktopUpdateInfo | null>(null);
+  const [isUpdating, setIsUpdating] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
 
   // Refs for accurate lookahead Web Audio scheduler
   const stateRef = useRef(state);
@@ -103,16 +112,50 @@ export default function App() {
     }
   }, [state]);
 
-  // Probe local Windows VST3 host bridge on mount
-  const probeHost = useCallback(async () => {
+  // Probe local Windows VST3 host bridge on mount and keep retrying while disconnected
+  const probeHost = useCallback(async (): Promise<HostHealthStatus> => {
     const status = await vstBridge.checkHealth();
     setHostStatus(status);
     audioEngine.setDesktopHostConnected(status.connected);
+    return status;
   }, []);
 
   useEffect(() => {
     void probeHost();
   }, [probeHost]);
+
+  useEffect(() => {
+    if (hostStatus.connected) return;
+    const id = window.setInterval(() => {
+      void probeHost();
+    }, 2000);
+    return () => window.clearInterval(id);
+  }, [hostStatus.connected, probeHost]);
+
+  // Check GitHub Releases for a newer desktop build on launch (Tauri app only)
+  useEffect(() => {
+    let cancelled = false;
+    void checkForDesktopUpdate().then((info) => {
+      if (!cancelled && info?.available) {
+        setUpdateInfo(info);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleInstallUpdate = useCallback(async () => {
+    if (!updateInfo) return;
+    setIsUpdating(true);
+    setUpdateError(null);
+    try {
+      await triggerDesktopUpdate(updateInfo.url);
+    } catch (err) {
+      setIsUpdating(false);
+      setUpdateError(err instanceof Error ? err.message : 'Update failed.');
+    }
+  }, [updateInfo]);
 
   // Selected track & clip memoized
   const selectedTrack = useMemo(
@@ -729,6 +772,35 @@ export default function App() {
         hasNotes={hasAnyNotes}
       />
 
+      {updateInfo && (
+        <div className="shrink-0 px-4 py-1.5 bg-[#23192C] border-b border-[#D96BC9]/40 flex items-center justify-between gap-3 text-xs">
+          <div className="text-[#ECEEF2] flex items-center gap-2 min-w-0">
+            <span className="truncate">
+              Update available: <span className="font-semibold text-[#E86BB8]">Build #{updateInfo.buildId}</span>
+              {updateInfo.commit ? <span className="text-[#8E96A4] ml-1">({updateInfo.commit})</span> : null}
+            </span>
+            {updateError && <span className="text-[#F87171] truncate">{updateError}</span>}
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleInstallUpdate()}
+              disabled={isUpdating}
+              className="h-6 px-3 rounded bg-gradient-to-r from-[#E86BB8] to-[#A76FF0] text-white font-semibold hover:brightness-110 disabled:opacity-50 transition-all"
+            >
+              {isUpdating ? 'Downloading...' : 'Update now'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setUpdateInfo(null)}
+              className="h-6 px-2 rounded text-[#8E96A4] hover:text-[#ECEEF2]"
+            >
+              Later
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Arrangement / Track Scene */}
       <TrackTimelineScene
         tracks={state.tracks}
@@ -890,6 +962,7 @@ export default function App() {
         isOpen={addVstOpen}
         onClose={() => setAddVstOpen(false)}
         hostStatus={hostStatus}
+        onRetryHost={probeHost}
         existingLibrary={state.vstLibrary}
         onAddToLibrary={handleAddVstToLibrary}
       />
@@ -898,7 +971,9 @@ export default function App() {
         isOpen={vstHostModalOpen}
         onClose={() => setVstHostModalOpen(false)}
         hostStatus={hostStatus}
-        onRetryConnection={probeHost}
+        onRetryConnection={async () => {
+          await probeHost();
+        }}
       />
     </div>
   );

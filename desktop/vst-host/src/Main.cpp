@@ -119,7 +119,7 @@ private:
         auto requestText = raw.toString();
         auto requestLine = requestText.upToFirstOccurrenceOf ("\r\n", false, false);
         auto method = requestLine.upToFirstOccurrenceOf (" ", false, false).trim();
-        auto path = requestLine.fromFirstOccurrenceOf (" ", false, false).upToFirstOccurrenceOf (" ", false, false).trim();
+        auto path = requestLine.fromFirstOccurrenceOf (" ", false, false).upToFirstOccurrenceOf (" ", false, false).trim().upToFirstOccurrenceOf ("?", false, false);
         auto bodyStr = requestText.substring (headerEnd + 4);
 
         if (method == "OPTIONS")
@@ -152,7 +152,14 @@ private:
 
         if (method == "POST" && path == "/api/plugins/scan")
         {
-            auto list = engine.scanStandardVst3Folders();
+            std::vector<ScannedPluginInfo> list;
+            juce::WaitableEvent done;
+            juce::MessageManager::callAsync ([&]() {
+                list = engine.scanStandardVst3Folders();
+                done.signal();
+            });
+            done.wait (40000);
+
             juce::Array<juce::var> arr;
             for (const auto& p : list)
             {

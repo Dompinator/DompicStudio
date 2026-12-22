@@ -17,12 +17,19 @@ impl Drop for SidecarGuard {
 }
 
 fn spawn_vst_host(app: &tauri::App) -> Option<Child> {
-    let exe_dir = app.path().resource_dir().ok()?;
-    let candidates = [
-        exe_dir.join("vst-host.exe"),
-        exe_dir.join("binaries").join("vst-host-x86_64-pc-windows-msvc.exe"),
-        std::env::current_exe().ok()?.parent()?.join("vst-host.exe"),
-    ];
+    let mut candidates = Vec::new();
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(dir) = exe_path.parent() {
+            candidates.push(dir.join("vst-host.exe"));
+            candidates.push(dir.join("vst-host-x86_64-pc-windows-msvc.exe"));
+            candidates.push(dir.join("binaries").join("vst-host-x86_64-pc-windows-msvc.exe"));
+        }
+    }
+    if let Ok(res_dir) = app.path().resource_dir() {
+        candidates.push(res_dir.join("vst-host.exe"));
+        candidates.push(res_dir.join("vst-host-x86_64-pc-windows-msvc.exe"));
+        candidates.push(res_dir.join("binaries").join("vst-host-x86_64-pc-windows-msvc.exe"));
+    }
 
     for path in candidates {
         if path.exists() {
@@ -34,8 +41,45 @@ fn spawn_vst_host(app: &tauri::App) -> Option<Child> {
     None
 }
 
+#[tauri::command]
+fn install_latest_update(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    if !url.starts_with("https://github.com/Dompinator/DompicStudio/") {
+        return Err("Invalid update URL".into());
+    }
+
+    let temp_installer = std::env::temp_dir().join("DompicSTUDIO-Setup.exe");
+    let temp_str = temp_installer.to_string_lossy().to_string();
+
+    let status = Command::new("curl.exe")
+        .args(["-L", "-f", "-sS", "-o", &temp_str, &url])
+        .status()
+        .map_err(|e| format!("Failed to launch curl.exe: {}", e))?;
+
+    if !status.success() || !temp_installer.exists() {
+        return Err("Failed to download the latest installer from GitHub.".into());
+    }
+
+    // Stop the sidecar before launching the NSIS updater so files aren't locked
+    if let Some(guard) = app.try_state::<SidecarGuard>() {
+        if let Ok(mut lock) = guard.0.lock() {
+            if let Some(mut child) = lock.take() {
+                let _ = child.kill();
+            }
+        }
+    }
+
+    Command::new(&temp_installer)
+        .args(["/S"])
+        .spawn()
+        .map_err(|e| format!("Failed to launch installer: {}", e))?;
+
+    app.exit(0);
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![install_latest_update])
         .setup(|app| {
             let child = spawn_vst_host(app);
             app.manage(SidecarGuard(Mutex::new(child)));

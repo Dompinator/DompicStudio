@@ -12,6 +12,9 @@ permissions:
 jobs:
   build-windows:
     runs-on: windows-2022
+    env:
+      VITE_BUILD_ID: ${{ github.run_number }}
+      VITE_BUILD_COMMIT: ${{ github.sha }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -96,11 +99,19 @@ jobs:
           }
           $stableExe = "DompicSTUDIO-Setup.exe"
           Copy-Item $installer.FullName -Destination $stableExe -Force
+          $shortSha = $env:GITHUB_SHA.Substring(0,7)
+          $versionJson = @{
+            version = "0.1.0"
+            buildId = [int]$env:GITHUB_RUN_NUMBER
+            commit  = $shortSha
+            url     = "https://github.com/Dompinator/DompicStudio/releases/latest/download/DompicSTUDIO-Setup.exe"
+          } | ConvertTo-Json
+          Set-Content -Path "version.json" -Value $versionJson -Encoding UTF8
           $releaseTag = "latest"
           gh release view $releaseTag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $releaseTag $stableExe --clobber
-            gh release edit $releaseTag --title "DompicSTUDIO Latest (Windows)" --notes "Latest Windows installer with native VST3 host support (built from $($env:GITHUB_SHA.Substring(0,7)))." --latest
+            gh release upload $releaseTag $stableExe "version.json" --clobber
+            gh release edit $releaseTag --title "DompicSTUDIO Latest (Windows)" --notes "Latest Windows installer with native VST3 host support (Build #$($env:GITHUB_RUN_NUMBER) / $shortSha)." --latest
           } else {
-            gh release create $releaseTag $stableExe --title "DompicSTUDIO Latest (Windows)" --notes "Latest Windows installer with native VST3 host support (built from $($env:GITHUB_SHA.Substring(0,7)))." --latest
+            gh release create $releaseTag $stableExe "version.json" --title "DompicSTUDIO Latest (Windows)" --notes "Latest Windows installer with native VST3 host support (Build #$($env:GITHUB_RUN_NUMBER) / $shortSha)." --latest
           }

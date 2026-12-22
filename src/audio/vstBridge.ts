@@ -41,7 +41,7 @@ export const vstBridge = {
     const data = await fetchJson<{ version: string; sampleRate: number; audioDevice: string; platform: string }>(
       '/api/health',
       { method: 'GET' },
-      700
+      1500
     );
     if (!data) return { connected: false };
     return {
@@ -54,7 +54,7 @@ export const vstBridge = {
   },
 
   async scanPlugins(): Promise<ScannedVstPlugin[] | null> {
-    const data = await fetchJson<{ plugins: ScannedVstPlugin[] }>('/api/plugins/scan', { method: 'POST' }, 15000);
+    const data = await fetchJson<{ plugins: ScannedVstPlugin[] }>('/api/plugins/scan', { method: 'POST' }, 45000);
     return data?.plugins ?? null;
   },
 
@@ -159,3 +159,78 @@ class WebMidiManager {
 }
 
 export const webMidiManager = new WebMidiManager();
+
+export interface DesktopUpdateInfo {
+  available: boolean;
+  buildId: number;
+  version: string;
+  commit?: string;
+  url: string;
+}
+
+interface TauriInternals {
+  invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+}
+
+const UPDATE_MANIFEST_URL =
+  'https://github.com/Dompinator/DompicStudio/releases/latest/download/version.json';
+
+export function isDesktopApp(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+export function getCurrentBuildId(): number {
+  const raw = import.meta.env.VITE_BUILD_ID as string | undefined;
+  const parsed = raw ? parseInt(raw, 10) : 0;
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export async function checkForDesktopUpdate(): Promise<DesktopUpdateInfo | null> {
+  if (!isDesktopApp()) return null;
+  const currentBuild = getCurrentBuildId();
+  if (currentBuild <= 0) return null;
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(`${UPDATE_MANIFEST_URL}?t=${Date.now()}`, {
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      version?: string;
+      buildId?: number | string;
+      commit?: string;
+      url?: string;
+    };
+    const remoteBuild =
+      typeof data.buildId === 'number'
+        ? data.buildId
+        : parseInt(String(data.buildId ?? '0'), 10);
+    if (!Number.isFinite(remoteBuild) || remoteBuild <= currentBuild) return null;
+    const url =
+      data.url && data.url.startsWith('https://github.com/Dompinator/DompicStudio/')
+        ? data.url
+        : 'https://github.com/Dompinator/DompicStudio/releases/latest/download/DompicSTUDIO-Setup.exe';
+    return {
+      available: true,
+      buildId: remoteBuild,
+      version: data.version || '0.1.0',
+      commit: data.commit,
+      url,
+    };
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export async function triggerDesktopUpdate(url: string): Promise<void> {
+  const tauri = (window as unknown as { __TAURI_INTERNALS__?: TauriInternals }).__TAURI_INTERNALS__;
+  if (!tauri?.invoke) {
+    throw new Error('Desktop updater is only available inside the installed Windows app.');
+  }
+  await tauri.invoke('install_latest_update', { url });
+}
