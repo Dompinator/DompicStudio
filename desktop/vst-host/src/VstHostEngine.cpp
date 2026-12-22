@@ -142,7 +142,7 @@ bool VstHostEngine::openEditorForTrack (const juce::String& trackId)
         {
             std::unique_ptr<juce::AudioProcessorEditor> editor (rawEditor);
             slot.editorWindow = std::make_unique<PluginEditorWindow> (
-                slot.instance->getName() + " — DompicSTUDIO",
+                slot.instance->getName() + " - DompicSTUDIO",
                 std::move (editor));
             return true;
         }

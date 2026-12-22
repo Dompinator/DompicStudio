@@ -19,12 +19,11 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
-          cache: npm
+          node-version: 22
 
       - name: Install frontend dependencies & build web UI
         run: |
-          npm install
+          npm install --legacy-peer-deps
           npm run build
 
       - name: Configure and build JUCE VST3 Host (vst-host.exe)
@@ -36,9 +35,13 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
-          $builtExe = Get-ChildItem -Path build-vst-host -Filter "*.exe" -Recurse | Where-Object { $_.FullName -match "Release" -and $_.Name -match "Klang" } | Select-Object -First 1
+          $builtExe = Get-ChildItem -Path build-vst-host -Filter "*.exe" -Recurse | Where-Object { $_.FullName -match "KlangVstHost_artefacts" -and $_.FullName -match "Release" } | Select-Object -First 1
           if (-not $builtExe) {
-            throw "Could not find compiled KlangVstHost Release executable."
+            $builtExe = Get-ChildItem -Path build-vst-host -Filter "*.exe" -Recurse | Where-Object { $_.FullName -match "Release" -and $_.Name -match "Dompic|Klang" } | Select-Object -First 1
+          }
+          if (-not $builtExe) {
+            Get-ChildItem -Path build-vst-host -Filter "*.exe" -Recurse | ForEach-Object { Write-Host $_.FullName }
+            throw "Could not find compiled VST3 Host Release executable."
           }
           Copy-Item $builtExe.FullName -Destination src-tauri/binaries/vst-host-x86_64-pc-windows-msvc.exe -Force
           Write-Host "Staged sidecar from $($builtExe.FullName)"
@@ -69,7 +72,7 @@ jobs:
             $bmp.Save($pngPath, [System.Drawing.Imaging.ImageFormat]::Png)
             $g.Dispose()
             $bmp.Dispose()
-            cargo tauri icon $pngPath
+            cargo tauri icon $pngPath -o src-tauri/icons
           }
 
       - name: Build Windows NSIS Installer
