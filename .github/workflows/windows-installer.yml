@@ -24,17 +24,33 @@ jobs:
         with:
           node-version: 22
 
+      - name: Cache npm downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-win-${{ hashFiles('package.json', 'bun.lock') }}
+          restore-keys: npm-win-
+
       - name: Install frontend dependencies & build web UI
         run: |
           npm install --legacy-peer-deps
           npm run build
 
+      - name: Cache compiled JUCE VST3 Host (vst-host.exe)
+        id: cache-vst
+        uses: actions/cache@v4
+        with:
+          path: src-tauri/binaries/vst-host-x86_64-pc-windows-msvc.exe
+          key: vst-host-win-${{ hashFiles('desktop/vst-host/**') }}
+
       - name: Configure and build JUCE VST3 Host (vst-host.exe)
+        if: steps.cache-vst.outputs.cache-hit != 'true'
         run: |
           cmake -S desktop/vst-host -B build-vst-host -A x64
           cmake --build build-vst-host --config Release --target KlangVstHost --parallel
 
       - name: Stage VST3 host sidecar for Tauri
+        if: steps.cache-vst.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
@@ -54,7 +70,20 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
+      - name: Cache Rust dependencies & build target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Cache Tauri CLI
+        id: cache-tauri-cli
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-tauri.exe
+          key: tauri-cli-win-v2
+
       - name: Install Tauri CLI
+        if: steps.cache-tauri-cli.outputs.cache-hit != 'true'
         run: cargo install tauri-cli --version "^2" --locked
 
       - name: Generate Windows installer icon if missing
