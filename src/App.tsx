@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { User, onAuthStateChanged, signOut } from 'firebase/auth';
 import { Piano, Sliders, ChevronDown, ChevronUp } from 'lucide-react';
 import {
   BEATS_PER_BAR,
@@ -27,12 +28,24 @@ import {
   triggerDesktopUpdate,
   vstBridge,
 } from './audio/vstBridge';
+import { auth } from './firebase';
+import {
+  CloudProjectRecord,
+  createProject,
+  deleteProject,
+  ensureUserProfile,
+  listUserProjects,
+  renameProject,
+  saveProjectState,
+} from './services/projectService';
 import { TopTransportBar } from './components/TopTransportBar';
 import { TrackTimelineScene } from './components/TrackTimelineScene';
 import { InstrumentDock } from './components/InstrumentDock';
 import { PianoRollEditor } from './components/PianoRollEditor';
 import { AddVstModal } from './components/AddVstModal';
 import { VstHostModal } from './components/VstHostModal';
+import { AuthGate } from './components/AuthGate';
+import { ProjectsDashboard } from './components/ProjectsDashboard';
 
 const STORAGE_KEY = 'klang-studio-daw-v1';
 
@@ -70,7 +83,15 @@ function loadSavedState(): DawState {
 }
 
 export default function App() {
-  const [state, setState] = useState<DawState>(() => loadSavedState());
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [projects, setProjects] = useState<CloudProjectRecord[]>([]);
+  const [projectsLoading, setProjectsLoading] = useState(false);
+  const [projectsError, setProjectsError] = useState<string | null>(null);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
+
+  const [state, setState] = useState<DawState>(() => INITIAL_STATE);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playheadBeat, setPlayheadBeat] = useState(0);
   const [dockHeight, setDockHeight] = useState(300);
@@ -81,6 +102,185 @@ export default function App() {
   const [updateInfo, setUpdateInfo] = useState<DesktopUpdateInfo | null>(null);
   const [isUpdating, setIsUpdating] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const lastSavedSignatureRef = useRef<string>('');
+  const saveTimerRef = useRef<number | null>(null);
+
+  const localDraft = useMemo(() => {
+    const saved = loadSavedState();
+    return saved.tracks.length > 0 ? saved : null;
+  }, []);
+
+  const buildSaveSignature = useCallback((s: DawState) => {
+    return JSON.stringify({
+      projectName: s.projectName,
+      bpm: s.bpm,
+      tracks: s.tracks,
+      vstLibrary: s.vstLibrary,
+      loopEnabled: s.loopEnabled,
+      totalBars: s.totalBars,
+      snapBeats: s.snapBeats,
+      pianoRollSnapBeats: s.pianoRollSnapBeats,
+      metronomeEnabled: s.metronomeEnabled,
+    });
+  }, []);
+
+  // Auth readiness gate
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+      if (!nextUser) {
+        setProjects([]);
+        setActiveProjectId(null);
+        setProjectsError(null);
+      }
+    });
+    return unsub;
+  }, []);
+
+  // Load user profile & projects once authenticated
+  useEffect(() => {
+    if (!authReady || !user) return;
+    let cancelled = false;
+    setProjectsLoading(true);
+    setProjectsError(null);
+
+    void (async () => {
+      try {
+        await ensureUserProfile(user);
+        const list = await listUserProjects(user.uid);
+        if (!cancelled) {
+          setProjects(list);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setProjectsError(err instanceof Error ? err.message : 'Failed to load cloud projects.');
+        }
+      } finally {
+        if (!cancelled) {
+          setProjectsLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user]);
+
+  // Keep a local draft backup and debounced cloud autosave (1.5s, skips no-op writes)
+  useEffect(() => {
+    if (!activeProjectId || !user) return;
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch {
+      // Ignore quota issues
+    }
+
+    const sig = buildSaveSignature(state);
+    if (sig === lastSavedSignatureRef.current) return;
+
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+
+    setSaveStatus('saving');
+    const targetProjectId = activeProjectId;
+    const targetUid = user.uid;
+    const snapshot = state;
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      void saveProjectState(targetUid, targetProjectId, snapshot)
+        .then(() => {
+          lastSavedSignatureRef.current = sig;
+          setSaveStatus('saved');
+          setProjects((prev) =>
+            prev.map((p) =>
+              p.id === targetProjectId
+                ? {
+                    ...p,
+                    name: snapshot.projectName,
+                    bpm: snapshot.bpm,
+                    trackCount: snapshot.tracks.length,
+                    noteCount: snapshot.tracks.reduce(
+                      (acc, t) => acc + t.clips.reduce((cAcc, c) => cAcc + c.notes.length, 0),
+                      0
+                    ),
+                    tracks: snapshot.tracks,
+                    vstLibrary: snapshot.vstLibrary,
+                  }
+                : p
+            )
+          );
+        })
+        .catch(() => {
+          setSaveStatus('error');
+        });
+    }, 1500);
+
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
+  }, [state, activeProjectId, user, buildSaveSignature]);
+
+  const handleOpenProject = useCallback(
+    (proj: CloudProjectRecord) => {
+      const nextState: DawState = {
+        ...INITIAL_STATE,
+        projectName: proj.name,
+        bpm: proj.bpm,
+        loopEnabled: proj.loopEnabled,
+        totalBars: proj.totalBars,
+        snapBeats: proj.snapBeats,
+        pianoRollSnapBeats: proj.pianoRollSnapBeats,
+        metronomeEnabled: proj.metronomeEnabled,
+        tracks: Array.isArray(proj.tracks) ? proj.tracks : [],
+        vstLibrary: Array.isArray(proj.vstLibrary) ? proj.vstLibrary : [],
+        selectedTrackId: proj.tracks?.[0]?.id ?? null,
+        selectedClipId: proj.tracks?.[0]?.clips?.[0]?.id ?? null,
+      };
+      lastSavedSignatureRef.current = buildSaveSignature(nextState);
+      setState(nextState);
+      setActiveProjectId(proj.id);
+      setSaveStatus('saved');
+      setPlayheadBeat(0);
+    },
+    [buildSaveSignature]
+  );
+
+  const handleCreateCloudProject = useCallback(
+    async (name: string) => {
+      if (!user) return;
+      const created = await createProject(user.uid, name);
+      setProjects((prev) => [created, ...prev]);
+      handleOpenProject(created);
+    },
+    [user, handleOpenProject]
+  );
+
+  const handleImportLocalDraft = useCallback(async () => {
+    if (!user || !localDraft) return;
+    const created = await createProject(user.uid, localDraft.projectName || 'Imported Session', localDraft);
+    setProjects((prev) => [created, ...prev]);
+    handleOpenProject(created);
+  }, [user, localDraft, handleOpenProject]);
+
+  const handleRenameCloudProject = useCallback(async (projectId: string, name: string) => {
+    await renameProject(projectId, name);
+    setProjects((prev) => prev.map((p) => (p.id === projectId ? { ...p, name } : p)));
+    setState((prev) => (activeProjectId === projectId ? { ...prev, projectName: name } : prev));
+  }, [activeProjectId]);
+
+  const handleDeleteCloudProject = useCallback(async (projectId: string) => {
+    await deleteProject(projectId);
+    setProjects((prev) => prev.filter((p) => p.id !== projectId));
+    if (activeProjectId === projectId) {
+      setActiveProjectId(null);
+    }
+  }, [activeProjectId]);
 
   // Refs for accurate lookahead Web Audio scheduler
   const stateRef = useRef(state);
@@ -102,15 +302,6 @@ export default function App() {
     lastScheduledBeat: -0.001,
     lastMetronomeBeat: -1,
   });
-
-  // Persist session to localStorage
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      // Ignore quota issues
-    }
-  }, [state]);
 
   // Probe local Windows VST3 host bridge on mount and keep retrying while disconnected
   const probeHost = useCallback(async (): Promise<HostHealthStatus> => {
@@ -751,10 +942,86 @@ export default function App() {
     audioEngine.noteOff(track, pitch);
   }, []);
 
+  const handleSignOut = useCallback(async () => {
+    stopScheduler(true);
+    if (saveTimerRef.current !== null && user && activeProjectId) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+      await saveProjectState(user.uid, activeProjectId, stateRef.current).catch(() => {});
+    }
+    setActiveProjectId(null);
+    await signOut(auth);
+  }, [stopScheduler, user, activeProjectId]);
+
+  const handleBackToProjects = useCallback(async () => {
+    stopScheduler(true);
+    if (user && activeProjectId) {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      const sig = buildSaveSignature(stateRef.current);
+      if (sig !== lastSavedSignatureRef.current) {
+        setSaveStatus('saving');
+        try {
+          await saveProjectState(user.uid, activeProjectId, stateRef.current);
+          lastSavedSignatureRef.current = sig;
+          setSaveStatus('saved');
+        } catch {
+          setSaveStatus('error');
+        }
+      }
+      void listUserProjects(user.uid)
+        .then(setProjects)
+        .catch(() => {});
+    }
+    setActiveProjectId(null);
+  }, [stopScheduler, user, activeProjectId, buildSaveSignature]);
+
+  if (!authReady) {
+    return (
+      <div className="h-screen w-screen bg-[#111317] text-[#ECEEF2] flex items-center justify-center">
+        <div className="text-lg font-bold tracking-tight flex items-baseline animate-pulse">
+          <span className="text-white">DOMPIC</span>
+          <span className="bg-gradient-to-r from-[#E86BB8] to-[#A76FF0] bg-clip-text text-transparent font-semibold">
+            STUDIO
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <AuthGate />;
+  }
+
+  if (!activeProjectId) {
+    return (
+      <ProjectsDashboard
+        user={user}
+        projects={projects}
+        loading={projectsLoading}
+        error={projectsError}
+        hasLocalDraft={Boolean(localDraft)}
+        onCreateProject={handleCreateCloudProject}
+        onImportLocalDraft={handleImportLocalDraft}
+        onOpenProject={handleOpenProject}
+        onRenameProject={handleRenameCloudProject}
+        onDeleteProject={handleDeleteCloudProject}
+        onSignOut={() => void handleSignOut()}
+      />
+    );
+  }
+
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden bg-[#111317] text-[#ECEEF2]">
       {/* Top Transport & BPM Bar */}
       <TopTransportBar
+        projectName={state.projectName}
+        saveStatus={saveStatus}
+        onBackToProjects={() => void handleBackToProjects()}
+        user={user}
+        onSignOut={() => void handleSignOut()}
         bpm={state.bpm}
         onChangeBpm={handleChangeBpm}
         isPlaying={isPlaying}

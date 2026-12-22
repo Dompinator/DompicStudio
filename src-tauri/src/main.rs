@@ -77,9 +77,39 @@ fn install_latest_update(app: tauri::AppHandle, url: String) -> Result<(), Strin
     Ok(())
 }
 
+#[tauri::command]
+fn uninstall_app(app: tauri::AppHandle) -> Result<(), String> {
+    // Stop sidecar so installer files are unlocked
+    if let Some(guard) = app.try_state::<SidecarGuard>() {
+        if let Ok(mut lock) = guard.0.lock() {
+            if let Some(mut child) = lock.take() {
+                let _ = child.kill();
+            }
+        }
+    }
+
+    let exe_path = std::env::current_exe()
+        .map_err(|e| format!("Could not resolve install directory: {}", e))?;
+    let install_dir = exe_path
+        .parent()
+        .ok_or_else(|| "Could not find parent install directory.".to_string())?;
+
+    let uninstaller = install_dir.join("uninstall.exe");
+    if !uninstaller.exists() {
+        return Err("Uninstaller (uninstall.exe) was not found in the install folder. You can uninstall via Windows Settings > Apps.".into());
+    }
+
+    Command::new(&uninstaller)
+        .spawn()
+        .map_err(|e| format!("Failed to start uninstaller: {}", e))?;
+
+    app.exit(0);
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![install_latest_update])
+        .invoke_handler(tauri::generate_handler![install_latest_update, uninstall_app])
         .setup(|app| {
             let child = spawn_vst_host(app);
             app.manage(SidecarGuard(Mutex::new(child)));

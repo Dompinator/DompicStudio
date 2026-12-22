@@ -8,13 +8,23 @@ import {
   FileDown,
   Minus,
   Plus,
+  ChevronLeft,
+  Check,
+  Loader2,
 } from 'lucide-react';
+import { User } from 'firebase/auth';
 import { formatBarBeat } from '../utils/music';
+import { SettingsLogoMenu } from './SettingsLogoMenu';
 
 const DOWNLOAD_INSTALLER_URL =
   'https://github.com/Dompinator/DompicStudio/releases/latest/download/DompicSTUDIO-Setup.exe';
 
 interface TopTransportBarProps {
+  projectName: string;
+  saveStatus: 'saved' | 'saving' | 'error';
+  onBackToProjects: () => void;
+  user: User;
+  onSignOut: () => void;
   bpm: number;
   onChangeBpm: (bpm: number) => void;
   isPlaying: boolean;
@@ -33,6 +43,11 @@ interface TopTransportBarProps {
 }
 
 export const TopTransportBar: React.FC<TopTransportBarProps> = ({
+  projectName,
+  saveStatus,
+  onBackToProjects,
+  user,
+  onSignOut,
   bpm,
   onChangeBpm,
   isPlaying,
@@ -81,14 +96,26 @@ export const TopTransportBar: React.FC<TopTransportBarProps> = ({
 
   return (
     <header className="h-14 shrink-0 bg-[#181B21] border-b border-[#2B303A] px-4 flex items-center justify-between gap-4 select-none">
-      {/* Left: Brand wordmark + BPM control (top-left of track scene) */}
-      <div className="flex items-center gap-4 min-w-0">
-        <span className="text-[16px] font-bold tracking-tight whitespace-nowrap shrink-0 flex items-baseline">
-          <span className="text-white">DOMPIC</span>
-          <span className="bg-gradient-to-r from-[#E86BB8] to-[#A76FF0] bg-clip-text text-transparent font-semibold">
-            STUDIO
-          </span>
-        </span>
+      {/* Left: Back to Dashboard + Project Name + BPM control */}
+      <div className="flex items-center gap-3 min-w-0">
+        <button
+          type="button"
+          onClick={onBackToProjects}
+          className="h-8 px-2 rounded-md border border-[#2B303A] bg-[#111317] text-xs font-medium text-[#C5CBD6] hover:text-white hover:border-[#3E4554] flex items-center gap-1 transition-colors shrink-0"
+          title="Back to Projects dashboard"
+        >
+          <ChevronLeft className="w-3.5 h-3.5" />
+          <span className="hidden md:inline">Projects</span>
+        </button>
+
+        <div className="hidden sm:flex items-center gap-1.5 min-w-0 max-w-[160px]">
+          <span className="text-xs font-semibold text-[#ECEEF2] truncate">{projectName}</span>
+          {saveStatus === 'saving' ? (
+            <Loader2 className="w-3 h-3 text-[#8E96A4] animate-spin shrink-0" />
+          ) : saveStatus === 'saved' ? (
+            <Check className="w-3 h-3 text-[#4FA686] shrink-0" />
+          ) : null}
+        </div>
 
         <div className="h-5 w-px bg-[#2B303A] shrink-0" />
 
@@ -257,12 +284,14 @@ export const TopTransportBar: React.FC<TopTransportBarProps> = ({
           href={DOWNLOAD_INSTALLER_URL}
           target="_blank"
           rel="noopener noreferrer"
-          className="h-8 px-3.5 rounded-md bg-gradient-to-r from-[#E86BB8] to-[#A76FF0] text-xs font-semibold text-white hover:brightness-110 active:brightness-95 flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E86BB8]"
+          className="hidden sm:flex h-8 px-3 rounded-md border border-[#2B303A] bg-[#111317] text-xs font-medium text-[#C5CBD6] hover:text-white hover:border-[#3E4554] items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           title="Download the latest DompicSTUDIO Windows installer (.exe with VST3 support)"
         >
-          <Download className="w-3.5 h-3.5" />
+          <Download className="w-3.5 h-3.5 text-[#E86BB8]" />
           <span>Download</span>
         </a>
+
+        <SettingsLogoMenu user={user} onSignOut={onSignOut} />
       </div>
     </header>
   );

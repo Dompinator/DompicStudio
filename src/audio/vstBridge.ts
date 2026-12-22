@@ -234,3 +234,11 @@ export async function triggerDesktopUpdate(url: string): Promise<void> {
   }
   await tauri.invoke('install_latest_update', { url });
 }
+
+export async function triggerDesktopUninstall(): Promise<void> {
+  const tauri = (window as unknown as { __TAURI_INTERNALS__?: TauriInternals }).__TAURI_INTERNALS__;
+  if (!tauri?.invoke) {
+    throw new Error('Uninstall is only available inside the installed Windows desktop app.');
+  }
+  await tauri.invoke('uninstall_app');
+}

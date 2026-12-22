@@ -1,0 +1,170 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user studio profile owned by an authenticated account.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Display name shown in the dashboard."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional avatar URL from Google Auth."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII document storing the user's email address.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Verified account email address."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when private info was last updated."
+        }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "DawProject": {
+      "title": "DawProject",
+      "description": "A saved DompicSTUDIO DAW session belonging to a single user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Project document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Human-readable project name."
+        },
+        "bpm": {
+          "type": "number",
+          "description": "Project tempo between 40 and 240 BPM."
+        },
+        "loopEnabled": {
+          "type": "boolean",
+          "description": "Whether timeline looping is active."
+        },
+        "totalBars": {
+          "type": "number",
+          "description": "Total visible arrangement bars (4 to 256)."
+        },
+        "snapBeats": {
+          "type": "number",
+          "description": "Timeline snap division in beats."
+        },
+        "pianoRollSnapBeats": {
+          "type": "number",
+          "description": "Piano roll snap division in beats."
+        },
+        "metronomeEnabled": {
+          "type": "boolean",
+          "description": "Whether metronome click is active."
+        },
+        "trackCount": {
+          "type": "number",
+          "description": "Cached count of tracks in this project (0 to 64)."
+        },
+        "noteCount": {
+          "type": "number",
+          "description": "Cached count of MIDI notes across all clips (0 to 5000)."
+        },
+        "tracks": {
+          "type": "array",
+          "description": "Bounded list of track objects (max 64)."
+        },
+        "vstLibrary": {
+          "type": "array",
+          "description": "Bounded list of registered VST3 plugin references (max 100)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when project was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when project was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "bpm",
+        "loopEnabled",
+        "totalBars",
+        "snapBeats",
+        "pianoRollSnapBeats",
+        "metronomeEnabled",
+        "trackCount",
+        "noteCount",
+        "tracks",
+        "vstLibrary",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Non-PII user profile accessible only by the owner."
+    },
+    "/users/{userId}/private/{infoId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated PII document storing user email, accessible only by the owner."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/DawProject" },
+      "description": "Saved DompicSTUDIO projects scoped strictly to ownerId."
+    }
+  }
+}
