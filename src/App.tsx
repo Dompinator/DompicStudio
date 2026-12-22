@@ -1,0 +1,905 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Piano, Sliders, ChevronDown, ChevronUp } from 'lucide-react';
+import {
+  BEATS_PER_BAR,
+  BottomDockTab,
+  DEFAULT_CLIP_BEATS,
+  DEFAULT_PIANO_PARAMS,
+  DEFAULT_VST_PARAMS,
+  DawState,
+  MIN_CLIP_BEATS,
+  MidiClip,
+  MidiNote,
+  PianoParams,
+  TRACK_COLORS,
+  Track,
+  VstPluginRef,
+  VstPreviewParams,
+  getClipTotalBeats,
+} from './types/daw';
+import { createId, formatBarLength } from './utils/music';
+import { exportProjectToMidiFile } from './utils/midiExport';
+import { audioEngine } from './audio/audioEngine';
+import { HostHealthStatus, vstBridge } from './audio/vstBridge';
+import { TopTransportBar } from './components/TopTransportBar';
+import { TrackTimelineScene } from './components/TrackTimelineScene';
+import { InstrumentDock } from './components/InstrumentDock';
+import { PianoRollEditor } from './components/PianoRollEditor';
+import { AddVstModal } from './components/AddVstModal';
+import { VstHostModal } from './components/VstHostModal';
+
+const STORAGE_KEY = 'klang-studio-daw-v1';
+
+const INITIAL_STATE: DawState = {
+  projectName: 'Untitled Session',
+  bpm: 120,
+  tracks: [], // Starts empty as requested
+  vstLibrary: [],
+  selectedTrackId: null,
+  selectedClipId: null,
+  bottomTab: 'instrument',
+  snapBeats: 4, // 1 Bar snap on timeline
+  pianoRollSnapBeats: 0.25, // 1/16 note snap in piano roll
+  loopEnabled: true,
+  loopStartBeat: 0,
+  loopEndBeat: 16,
+  metronomeEnabled: false,
+  totalBars: 16,
+};
+
+function loadSavedState(): DawState {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return INITIAL_STATE;
+    const parsed = JSON.parse(raw) as Partial<DawState>;
+    return {
+      ...INITIAL_STATE,
+      ...parsed,
+      tracks: Array.isArray(parsed.tracks) ? parsed.tracks : [],
+      vstLibrary: Array.isArray(parsed.vstLibrary) ? parsed.vstLibrary : [],
+    };
+  } catch {
+    return INITIAL_STATE;
+  }
+}
+
+export default function App() {
+  const [state, setState] = useState<DawState>(() => loadSavedState());
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [playheadBeat, setPlayheadBeat] = useState(0);
+  const [dockHeight, setDockHeight] = useState(300);
+  const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [addVstOpen, setAddVstOpen] = useState(false);
+  const [vstHostModalOpen, setVstHostModalOpen] = useState(false);
+  const [hostStatus, setHostStatus] = useState<HostHealthStatus>({ connected: false });
+
+  // Refs for accurate lookahead Web Audio scheduler
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const playheadRef = useRef(playheadBeat);
+  playheadRef.current = playheadBeat;
+  const schedulerRef = useRef<{
+    timerId: number | null;
+    rafId: number | null;
+    anchorTime: number;
+    anchorBeat: number;
+    lastScheduledBeat: number;
+    lastMetronomeBeat: number;
+  }>({
+    timerId: null,
+    rafId: null,
+    anchorTime: 0,
+    anchorBeat: 0,
+    lastScheduledBeat: -0.001,
+    lastMetronomeBeat: -1,
+  });
+
+  // Persist session to localStorage
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch {
+      // Ignore quota issues
+    }
+  }, [state]);
+
+  // Probe local Windows VST3 host bridge on mount
+  const probeHost = useCallback(async () => {
+    const status = await vstBridge.checkHealth();
+    setHostStatus(status);
+    audioEngine.setDesktopHostConnected(status.connected);
+  }, []);
+
+  useEffect(() => {
+    void probeHost();
+  }, [probeHost]);
+
+  // Selected track & clip memoized
+  const selectedTrack = useMemo(
+    () => state.tracks.find((t) => t.id === state.selectedTrackId) ?? null,
+    [state.tracks, state.selectedTrackId]
+  );
+
+  const selectedClip = useMemo(() => {
+    if (!selectedTrack) return null;
+    if (state.selectedClipId) {
+      const match = selectedTrack.clips.find((c) => c.id === state.selectedClipId);
+      if (match) return match;
+    }
+    return selectedTrack.clips[0] ?? null;
+  }, [selectedTrack, state.selectedClipId]);
+
+  const hasAnyNotes = useMemo(
+    () => state.tracks.some((t) => t.clips.some((c) => c.notes.length > 0)),
+    [state.tracks]
+  );
+
+  // Dynamically compute effective loop end from rightmost clip (including looped repeats)
+  const effectiveLoopEnd = useMemo(() => {
+    let maxEnd = 0;
+    for (const track of state.tracks) {
+      for (const clip of track.clips) {
+        maxEnd = Math.max(maxEnd, clip.startBeat + getClipTotalBeats(clip));
+      }
+    }
+    if (maxEnd <= 0) return state.loopEndBeat;
+    return Math.max(BEATS_PER_BAR, Math.ceil(maxEnd / BEATS_PER_BAR) * BEATS_PER_BAR);
+  }, [state.tracks, state.loopEndBeat]);
+
+  // Keep totalBars generous as user extends or adds clips
+  useEffect(() => {
+    const neededBars = Math.max(16, Math.ceil(effectiveLoopEnd / BEATS_PER_BAR) + 4);
+    if (neededBars > state.totalBars) {
+      setState((prev) => ({ ...prev, totalBars: neededBars }));
+    }
+  }, [effectiveLoopEnd, state.totalBars]);
+
+  // Transport stop helper
+  const stopScheduler = useCallback((resetToZero: boolean) => {
+    const s = schedulerRef.current;
+    if (s.timerId !== null) {
+      window.clearInterval(s.timerId);
+      s.timerId = null;
+    }
+    if (s.rafId !== null) {
+      window.cancelAnimationFrame(s.rafId);
+      s.rafId = null;
+    }
+    audioEngine.stopAllVoices();
+    setIsPlaying(false);
+    if (resetToZero) {
+      playheadRef.current = 0;
+      setPlayheadBeat(0);
+    }
+    if (hostStatus.connected) {
+      void vstBridge.setTransport(false, stateRef.current.bpm, resetToZero ? 0 : playheadRef.current);
+    }
+  }, [hostStatus.connected]);
+
+  const startScheduler = useCallback(() => {
+    const s = schedulerRef.current;
+    // Defensive cleanup so two schedulers can never run simultaneously
+    if (s.timerId !== null) {
+      window.clearInterval(s.timerId);
+      s.timerId = null;
+    }
+    if (s.rafId !== null) {
+      window.cancelAnimationFrame(s.rafId);
+      s.rafId = null;
+    }
+    audioEngine.stopAllVoices();
+
+    const now = audioEngine.getCurrentTime();
+    const startBeat = playheadRef.current;
+    s.anchorTime = now;
+    s.anchorBeat = startBeat;
+    s.lastScheduledBeat = startBeat - 0.0001;
+    s.lastMetronomeBeat = Math.floor(startBeat) - 1;
+    setIsPlaying(true);
+
+    if (hostStatus.connected) {
+      void vstBridge.setTransport(true, stateRef.current.bpm, startBeat);
+    }
+
+    const LOOKAHEAD_SEC = 0.09;
+
+    const tick = () => {
+      const currentState = stateRef.current;
+      const secPerBeat = 60 / Math.max(40, currentState.bpm);
+      const audioNow = audioEngine.getCurrentTime();
+      const elapsedBeats = (audioNow - s.anchorTime) / secPerBeat;
+      const currentBeat = s.anchorBeat + elapsedBeats;
+      const windowEndBeat = currentBeat + LOOKAHEAD_SEC / secPerBeat;
+
+      // Loop boundary
+      let maxEnd = 0;
+      for (const t of currentState.tracks) {
+        for (const c of t.clips) {
+          maxEnd = Math.max(maxEnd, c.startBeat + getClipTotalBeats(c));
+        }
+      }
+      const loopEnd = currentState.loopEnabled
+        ? Math.max(BEATS_PER_BAR, maxEnd > 0 ? Math.ceil(maxEnd / BEATS_PER_BAR) * BEATS_PER_BAR : currentState.loopEndBeat)
+        : Math.max(currentState.totalBars * BEATS_PER_BAR, maxEnd + BEATS_PER_BAR);
+
+      if (currentBeat >= loopEnd) {
+        if (currentState.loopEnabled) {
+          audioEngine.stopAllVoices();
+          s.anchorTime = audioNow;
+          s.anchorBeat = 0;
+          s.lastScheduledBeat = -0.0001;
+          s.lastMetronomeBeat = -1;
+          playheadRef.current = 0;
+          return;
+        }
+        stopScheduler(true);
+        return;
+      }
+
+      // Metronome click
+      if (currentState.metronomeEnabled) {
+        const nextBeatInt = Math.ceil(currentBeat);
+        if (nextBeatInt <= windowEndBeat && nextBeatInt > s.lastMetronomeBeat) {
+          const clickTime = s.anchorTime + (nextBeatInt - s.anchorBeat) * secPerBeat;
+          audioEngine.scheduleMetronomeClick(clickTime, nextBeatInt % BEATS_PER_BAR === 0);
+          s.lastMetronomeBeat = nextBeatInt;
+        }
+      }
+
+      // Solo check
+      const anySolo = currentState.tracks.some((t) => t.solo);
+      const firedKeys = new Set<string>();
+
+      for (const track of currentState.tracks) {
+        if (track.muted || (anySolo && !track.solo)) continue;
+        for (const clip of track.clips) {
+          const totalClipBeats = getClipTotalBeats(clip);
+          const patternLen = Math.max(0.25, clip.lengthBeats);
+          for (let repOffset = 0; repOffset < totalClipBeats - 0.001; repOffset += patternLen) {
+            for (const note of clip.notes) {
+              if (note.startBeat >= patternLen - 0.001) continue;
+              const relStart = repOffset + note.startBeat;
+              if (relStart >= totalClipBeats - 0.001) continue;
+              const noteStart = clip.startBeat + relStart;
+              if (noteStart > s.lastScheduledBeat && noteStart <= windowEndBeat && noteStart < loopEnd) {
+                const dedupKey = `${track.id}:${note.pitch}:${Math.round(noteStart * 16)}`;
+                if (firedKeys.has(dedupKey)) continue;
+                firedKeys.add(dedupKey);
+                const scheduleTime = s.anchorTime + (noteStart - s.anchorBeat) * secPerBeat;
+                const maxDurBeats = Math.min(patternLen - note.startBeat, totalClipBeats - relStart);
+                const clippedDurBeats = Math.min(note.durationBeats, Math.max(0.05, maxDurBeats));
+                audioEngine.scheduleNote(track, note.pitch, note.velocity, scheduleTime, clippedDurBeats * secPerBeat);
+              }
+            }
+          }
+        }
+      }
+
+      s.lastScheduledBeat = Math.max(s.lastScheduledBeat, windowEndBeat);
+    };
+
+    const animate = () => {
+      const currentState = stateRef.current;
+      const secPerBeat = 60 / Math.max(40, currentState.bpm);
+      const audioNow = audioEngine.getCurrentTime();
+      const beat = Math.max(0, s.anchorBeat + (audioNow - s.anchorTime) / secPerBeat);
+      playheadRef.current = beat;
+      setPlayheadBeat(beat);
+      s.rafId = window.requestAnimationFrame(animate);
+    };
+
+    tick();
+    s.timerId = window.setInterval(tick, 25);
+    s.rafId = window.requestAnimationFrame(animate);
+  }, [hostStatus.connected, stopScheduler]);
+
+  // Adjust anchor smoothly if BPM changes while playing
+  const handleChangeBpm = useCallback((nextBpm: number) => {
+    setState((prev) => ({ ...prev, bpm: nextBpm }));
+    if (isPlaying) {
+      const s = schedulerRef.current;
+      const now = audioEngine.getCurrentTime();
+      const oldSecPerBeat = 60 / Math.max(40, stateRef.current.bpm);
+      s.anchorBeat = s.anchorBeat + (now - s.anchorTime) / oldSecPerBeat;
+      s.anchorTime = now;
+      if (hostStatus.connected) {
+        void vstBridge.setTransport(true, nextBpm, s.anchorBeat);
+      }
+    }
+  }, [isPlaying, hostStatus.connected]);
+
+  const handleTogglePlay = useCallback(() => {
+    if (isPlaying) {
+      stopScheduler(false);
+    } else {
+      startScheduler();
+    }
+  }, [isPlaying, startScheduler, stopScheduler]);
+
+  const handleSeekBeat = useCallback((beat: number) => {
+    const safeBeat = Math.max(0, beat);
+    playheadRef.current = safeBeat;
+    setPlayheadBeat(safeBeat);
+    if (isPlaying) {
+      const s = schedulerRef.current;
+      s.anchorTime = audioEngine.getCurrentTime();
+      s.anchorBeat = safeBeat;
+      s.lastScheduledBeat = safeBeat - 0.0001;
+      s.lastMetronomeBeat = Math.floor(safeBeat) - 1;
+    }
+  }, [isPlaying]);
+
+  // Spacebar play/pause shortcut
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code !== 'Space') return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
+      e.preventDefault();
+      handleTogglePlay();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [handleTogglePlay]);
+
+  // Cleanup timers on unmount
+  useEffect(() => {
+    return () => {
+      const s = schedulerRef.current;
+      if (s.timerId !== null) window.clearInterval(s.timerId);
+      if (s.rafId !== null) window.cancelAnimationFrame(s.rafId);
+      audioEngine.stopAllVoices();
+    };
+  }, []);
+
+  // Track CRUD
+  const handleAddInstrumentTrack = useCallback(() => {
+    setState((prev) => {
+      const count = prev.tracks.filter((t) => t.kind === 'instrument').length + 1;
+      const color = TRACK_COLORS[prev.tracks.length % TRACK_COLORS.length];
+      const newTrack: Track = {
+        id: createId('trk'),
+        name: count === 1 ? 'Piano' : `Piano ${count}`,
+        kind: 'instrument',
+        color,
+        volume: 0.8,
+        muted: false,
+        solo: false,
+        pianoParams: { ...DEFAULT_PIANO_PARAMS },
+        vstParams: { ...DEFAULT_VST_PARAMS },
+        clips: [],
+      };
+      return {
+        ...prev,
+        tracks: [...prev.tracks, newTrack],
+        selectedTrackId: newTrack.id,
+        selectedClipId: null,
+        bottomTab: 'instrument',
+      };
+    });
+    setDockCollapsed(false);
+  }, []);
+
+  const handleAddVstTrack = useCallback(
+    (plugin: VstPluginRef) => {
+      const newTrackId = createId('trk');
+      setState((prev) => {
+        const existsInLib = prev.vstLibrary.some(
+          (p) => p.id === plugin.id || p.path.toLowerCase() === plugin.path.toLowerCase()
+        );
+        const nextLibrary = existsInLib ? prev.vstLibrary : [...prev.vstLibrary, plugin];
+        const sameNameCount = prev.tracks.filter((t) => t.vstPluginName === plugin.name).length + 1;
+        const color = TRACK_COLORS[prev.tracks.length % TRACK_COLORS.length];
+        const newTrack: Track = {
+          id: newTrackId,
+          name: sameNameCount === 1 ? plugin.name : `${plugin.name} ${sameNameCount}`,
+          kind: 'vst',
+          color,
+          volume: 0.8,
+          muted: false,
+          solo: false,
+          vstPluginId: plugin.id,
+          vstPluginName: plugin.name,
+          vstPluginPath: plugin.path,
+          pianoParams: { ...DEFAULT_PIANO_PARAMS },
+          vstParams: { ...DEFAULT_VST_PARAMS },
+          clips: [],
+        };
+        return {
+          ...prev,
+          vstLibrary: nextLibrary,
+          tracks: [...prev.tracks, newTrack],
+          selectedTrackId: newTrack.id,
+          selectedClipId: null,
+          bottomTab: 'instrument',
+        };
+      });
+      setDockCollapsed(false);
+
+      if (hostStatus.connected) {
+        void vstBridge.loadPlugin(newTrackId, plugin.path);
+      }
+    },
+    [hostStatus.connected]
+  );
+
+  const handleAddVstToLibrary = useCallback((plugin: VstPluginRef) => {
+    setState((prev) => {
+      const existsInLib = prev.vstLibrary.some(
+        (p) => p.id === plugin.id || p.path.toLowerCase() === plugin.path.toLowerCase()
+      );
+      if (existsInLib) return prev;
+      return {
+        ...prev,
+        vstLibrary: [...prev.vstLibrary, plugin],
+      };
+    });
+  }, []);
+
+  const handleRenameTrack = useCallback((trackId: string, name: string) => {
+    setState((prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((t) => (t.id === trackId ? { ...t, name } : t)),
+    }));
+  }, []);
+
+  const handleUpdateTrack = useCallback(
+    (trackId: string, patch: Partial<Pick<Track, 'volume' | 'muted' | 'solo'>>) => {
+      setState((prev) => {
+        const tracks = prev.tracks.map((t) => (t.id === trackId ? { ...t, ...patch } : t));
+        const updated = tracks.find((t) => t.id === trackId);
+        if (updated && hostStatus.connected) {
+          void vstBridge.setTrackVolume(trackId, updated.volume, updated.muted);
+        }
+        return { ...prev, tracks };
+      });
+    },
+    [hostStatus.connected]
+  );
+
+  const handleDeleteTrack = useCallback(
+    (trackId: string) => {
+      if (hostStatus.connected) {
+        void vstBridge.removePlugin(trackId);
+      }
+      setState((prev) => {
+        const nextTracks = prev.tracks.filter((t) => t.id !== trackId);
+        const nextSelectedTrack = prev.selectedTrackId === trackId ? nextTracks[0]?.id ?? null : prev.selectedTrackId;
+        const nextSelectedClip = prev.selectedTrackId === trackId ? nextTracks[0]?.clips[0]?.id ?? null : prev.selectedClipId;
+        return {
+          ...prev,
+          tracks: nextTracks,
+          selectedTrackId: nextSelectedTrack,
+          selectedClipId: nextSelectedClip,
+        };
+      });
+    },
+    [hostStatus.connected]
+  );
+
+  // Clip (MIDI Zone) CRUD
+  const handleCreateClipAt = useCallback((trackId: string, startBeat: number) => {
+    const newClipId = createId('clip');
+    setState((prev) => {
+      const tracks = prev.tracks.map((t) => {
+        if (t.id !== trackId) return t;
+        const newClip: MidiClip = {
+          id: newClipId,
+          trackId,
+          name: `MIDI ${t.clips.length + 1}`,
+          startBeat,
+          lengthBeats: DEFAULT_CLIP_BEATS, // Always starts as 1 Bar
+          notes: [],
+        };
+        return { ...t, clips: [...t.clips, newClip] };
+      });
+      return {
+        ...prev,
+        tracks,
+        selectedTrackId: trackId,
+        selectedClipId: newClipId,
+        bottomTab: 'midi', // Automatically open Piano Roll
+      };
+    });
+    setDockCollapsed(false);
+  }, []);
+
+  const handleSelectClip = useCallback((trackId: string, clipId: string, openMidi = false) => {
+    setState((prev) => ({
+      ...prev,
+      selectedTrackId: trackId,
+      selectedClipId: clipId,
+      bottomTab: openMidi ? 'midi' : prev.bottomTab,
+    }));
+    if (openMidi) setDockCollapsed(false);
+  }, []);
+
+  const handleMoveClip = useCallback((trackId: string, clipId: string, newStartBeat: number) => {
+    setState((prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((t) =>
+        t.id !== trackId
+          ? t
+          : {
+              ...t,
+              clips: t.clips.map((c) => (c.id === clipId ? { ...c, startBeat: Math.max(0, newStartBeat) } : c)),
+            }
+      ),
+    }));
+  }, []);
+
+  const handleResizeClip = useCallback(
+    (trackId: string, clipId: string, newStartBeat: number, newLengthBeats: number, clearLoop = false) => {
+      const safeLen = Math.max(MIN_CLIP_BEATS, newLengthBeats);
+      setState((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) =>
+          t.id !== trackId
+            ? t
+            : {
+                ...t,
+                clips: t.clips.map((c) => {
+                  if (c.id !== clipId) return c;
+                  const nextLoopBeats = clearLoop
+                    ? undefined
+                    : c.loopBeats !== undefined && c.loopBeats > safeLen
+                    ? c.loopBeats
+                    : undefined;
+                  return {
+                    ...c,
+                    startBeat: Math.max(0, newStartBeat),
+                    lengthBeats: safeLen,
+                    loopBeats: nextLoopBeats,
+                  };
+                }),
+              }
+        ),
+      }));
+    },
+    []
+  );
+
+  const handleLoopResizeClip = useCallback((trackId: string, clipId: string, newLoopBeats: number) => {
+    setState((prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((t) =>
+        t.id !== trackId
+          ? t
+          : {
+              ...t,
+              clips: t.clips.map((c) => {
+                if (c.id !== clipId) return c;
+                const clamped = Math.max(c.lengthBeats, newLoopBeats);
+                return {
+                  ...c,
+                  loopBeats: clamped > c.lengthBeats + 0.01 ? clamped : undefined,
+                };
+              }),
+            }
+      ),
+    }));
+  }, []);
+
+  const handleDeleteClip = useCallback((trackId: string, clipId: string) => {
+    setState((prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((t) =>
+        t.id !== trackId ? t : { ...t, clips: t.clips.filter((c) => c.id !== clipId) }
+      ),
+      selectedClipId: prev.selectedClipId === clipId ? null : prev.selectedClipId,
+    }));
+  }, []);
+
+  // MIDI Note CRUD
+  const handleAddNote = useCallback((trackId: string, clipId: string, note: Omit<MidiNote, 'id'>) => {
+    const newNote: MidiNote = { ...note, id: createId('n') };
+    setState((prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((t) =>
+        t.id !== trackId
+          ? t
+          : {
+              ...t,
+              clips: t.clips.map((c) => (c.id === clipId ? { ...c, notes: [...c.notes, newNote] } : c)),
+            }
+      ),
+    }));
+  }, []);
+
+  const handleUpdateNote = useCallback(
+    (trackId: string, clipId: string, noteId: string, patch: Partial<MidiNote>) => {
+      setState((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) =>
+          t.id !== trackId
+            ? t
+            : {
+                ...t,
+                clips: t.clips.map((c) =>
+                  c.id !== clipId
+                    ? c
+                    : { ...c, notes: c.notes.map((n) => (n.id === noteId ? { ...n, ...patch } : n)) }
+                ),
+              }
+        ),
+      }));
+    },
+    []
+  );
+
+  const handleDeleteNote = useCallback((trackId: string, clipId: string, noteId: string) => {
+    setState((prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((t) =>
+        t.id !== trackId
+          ? t
+          : {
+              ...t,
+              clips: t.clips.map((c) =>
+                c.id !== clipId ? c : { ...c, notes: c.notes.filter((n) => n.id !== noteId) }
+              ),
+            }
+      ),
+    }));
+  }, []);
+
+  const handleClearClip = useCallback((trackId: string, clipId: string) => {
+    setState((prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((t) =>
+        t.id !== trackId
+          ? t
+          : { ...t, clips: t.clips.map((c) => (c.id === clipId ? { ...c, notes: [] } : c)) }
+      ),
+    }));
+  }, []);
+
+  // Instrument / VST params updates
+  const handleUpdatePianoParams = useCallback((trackId: string, patch: Partial<PianoParams>) => {
+    setState((prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((t) =>
+        t.id === trackId ? { ...t, pianoParams: { ...t.pianoParams, ...patch } } : t
+      ),
+    }));
+  }, []);
+
+  const handleUpdateVstParams = useCallback((trackId: string, patch: Partial<VstPreviewParams>) => {
+    setState((prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((t) =>
+        t.id === trackId ? { ...t, vstParams: { ...t.vstParams, ...patch } } : t
+      ),
+    }));
+  }, []);
+
+  // Bottom dock drag-resize splitter
+  const handleDockSplitterDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startHeight = dockHeight;
+
+    const onMove = (moveEvt: PointerEvent) => {
+      const delta = startY - moveEvt.clientY;
+      const maxHeight = Math.max(260, window.innerHeight - 200);
+      setDockHeight(Math.max(210, Math.min(maxHeight, startHeight + delta)));
+      setDockCollapsed(false);
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const switchBottomTab = (tab: BottomDockTab) => {
+    setState((prev) => ({ ...prev, bottomTab: tab }));
+    setDockCollapsed(false);
+  };
+
+  const handleNoteOn = useCallback((track: Track, pitch: number, vel: number) => {
+    audioEngine.noteOn(track, pitch, vel);
+  }, []);
+
+  const handleNoteOff = useCallback((track: Track, pitch: number) => {
+    audioEngine.noteOff(track, pitch);
+  }, []);
+
+  return (
+    <div className="h-screen w-screen flex flex-col overflow-hidden bg-[#111317] text-[#ECEEF2]">
+      {/* Top Transport & BPM Bar */}
+      <TopTransportBar
+        bpm={state.bpm}
+        onChangeBpm={handleChangeBpm}
+        isPlaying={isPlaying}
+        onTogglePlay={handleTogglePlay}
+        onStop={() => stopScheduler(true)}
+        onRewind={() => handleSeekBeat(0)}
+        playheadBeat={playheadBeat}
+        loopEnabled={state.loopEnabled}
+        onToggleLoop={() => setState((prev) => ({ ...prev, loopEnabled: !prev.loopEnabled }))}
+        metronomeEnabled={state.metronomeEnabled}
+        onToggleMetronome={() => setState((prev) => ({ ...prev, metronomeEnabled: !prev.metronomeEnabled }))}
+        snapBeats={state.snapBeats}
+        onChangeSnapBeats={(snapBeats) => setState((prev) => ({ ...prev, snapBeats }))}
+        onExportMidi={() => exportProjectToMidiFile(state.projectName, state.bpm, state.tracks)}
+        hasNotes={hasAnyNotes}
+      />
+
+      {/* Main Arrangement / Track Scene */}
+      <TrackTimelineScene
+        tracks={state.tracks}
+        selectedTrackId={state.selectedTrackId}
+        selectedClipId={selectedClip?.id ?? null}
+        vstLibrary={state.vstLibrary}
+        playheadBeat={playheadBeat}
+        loopEnabled={state.loopEnabled}
+        loopStartBeat={state.loopStartBeat}
+        loopEndBeat={effectiveLoopEnd}
+        snapBeats={state.snapBeats}
+        totalBars={state.totalBars}
+        onSelectTrack={(trackId) =>
+          setState((prev) => {
+            const track = prev.tracks.find((t) => t.id === trackId);
+            return {
+              ...prev,
+              selectedTrackId: trackId,
+              selectedClipId: track?.clips[0]?.id ?? null,
+            };
+          })
+        }
+        onSelectClip={handleSelectClip}
+        onAddInstrumentTrack={handleAddInstrumentTrack}
+        onOpenAddVstModal={() => setAddVstOpen(true)}
+        onAddExistingVstTrack={handleAddVstTrack}
+        onRenameTrack={handleRenameTrack}
+        onUpdateTrack={handleUpdateTrack}
+        onDeleteTrack={handleDeleteTrack}
+        onCreateClipAt={handleCreateClipAt}
+        onMoveClip={handleMoveClip}
+        onResizeClip={handleResizeClip}
+        onLoopResizeClip={handleLoopResizeClip}
+        onDeleteClip={handleDeleteClip}
+        onSeekBeat={handleSeekBeat}
+      />
+
+      {/* Bottom Dock Resizer Handle */}
+      <div
+        onPointerDown={handleDockSplitterDown}
+        className="h-1 shrink-0 bg-[#2B303A] hover:bg-[#E88D3F] cursor-ns-resize transition-colors"
+        title="Drag to resize bottom panel"
+      />
+
+      {/* Bottom Dock: Small bar to switch between "Instrument" and "MIDI" */}
+      <section
+        className="shrink-0 flex flex-col bg-[#181B21] overflow-hidden"
+        style={{ height: dockCollapsed ? 40 : dockHeight }}
+      >
+        <div className="h-10 shrink-0 px-3 bg-[#15181E] border-b border-[#2B303A] flex items-center justify-between gap-4 select-none">
+          {/* Primary Segmented Switch: Instrument | MIDI */}
+          <div className="flex items-center gap-1 bg-[#111317] border border-[#2B303A] rounded-md p-0.5">
+            <button
+              type="button"
+              onClick={() => switchBottomTab('instrument')}
+              className={`h-7 px-3 rounded text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                state.bottomTab === 'instrument' && !dockCollapsed
+                  ? 'bg-[#262B36] text-[#ECEEF2]'
+                  : 'text-[#8E96A4] hover:text-[#ECEEF2]'
+              }`}
+            >
+              <Piano className="w-3.5 h-3.5 text-[#E88D3F]" />
+              <span>Instrument</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => switchBottomTab('midi')}
+              className={`h-7 px-3 rounded text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                state.bottomTab === 'midi' && !dockCollapsed
+                  ? 'bg-[#262B36] text-[#ECEEF2]'
+                  : 'text-[#8E96A4] hover:text-[#ECEEF2]'
+              }`}
+            >
+              <Sliders className="w-3.5 h-3.5 text-[#4E8CC7]" />
+              <span>MIDI</span>
+            </button>
+          </div>
+
+          {/* Active Track / Clip Context */}
+          <div className="flex items-center gap-2 text-xs text-[#8E96A4] min-w-0">
+            {selectedTrack ? (
+              <>
+                <span
+                  className="w-2 h-2 rounded-[2px] shrink-0"
+                  style={{ backgroundColor: selectedTrack.color }}
+                  aria-hidden="true"
+                />
+                <span className="text-[#ECEEF2] font-medium truncate">{selectedTrack.name}</span>
+                {state.bottomTab === 'midi' && selectedClip && (
+                  <>
+                    <span className="text-[#454D5E]">·</span>
+                    <span className="font-mono whitespace-nowrap">
+                      {selectedClip.name} ({formatBarLength(selectedClip.lengthBeats)})
+                    </span>
+                  </>
+                )}
+              </>
+            ) : (
+              <span className="truncate">No track selected</span>
+            )}
+          </div>
+
+          {/* Collapse / Expand Dock */}
+          <button
+            type="button"
+            onClick={() => setDockCollapsed((c) => !c)}
+            className="w-7 h-7 flex items-center justify-center rounded text-[#8E96A4] hover:text-[#ECEEF2] hover:bg-[#1E222A] transition-colors shrink-0"
+            title={dockCollapsed ? 'Expand bottom panel' : 'Collapse bottom panel'}
+            aria-label={dockCollapsed ? 'Expand panel' : 'Collapse panel'}
+          >
+            {dockCollapsed ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          </button>
+        </div>
+
+        {/* Dock Body */}
+        {!dockCollapsed && (
+          <div className="flex-1 min-h-0 overflow-hidden bg-[#181B21]">
+            {state.bottomTab === 'instrument' ? (
+              <InstrumentDock
+                track={selectedTrack}
+                hostStatus={hostStatus}
+                onUpdatePianoParams={handleUpdatePianoParams}
+                onUpdateVstParams={handleUpdateVstParams}
+                onNoteOn={handleNoteOn}
+                onNoteOff={handleNoteOff}
+                onOpenVstGuide={() => setVstHostModalOpen(true)}
+                onQuickAddInstrument={handleAddInstrumentTrack}
+              />
+            ) : (
+              <PianoRollEditor
+                track={selectedTrack}
+                clip={selectedClip}
+                snapBeats={state.pianoRollSnapBeats}
+                playheadBeat={playheadBeat}
+                onChangeSnapBeats={(beats) => setState((prev) => ({ ...prev, pianoRollSnapBeats: beats }))}
+                onAddNote={handleAddNote}
+                onUpdateNote={handleUpdateNote}
+                onDeleteNote={handleDeleteNote}
+                onClearClip={handleClearClip}
+                onResizeClipLength={(trackId, clipId, newLengthBeats) => {
+                  const target = state.tracks
+                    .find((t) => t.id === trackId)
+                    ?.clips.find((c) => c.id === clipId);
+                  if (target) {
+                    handleResizeClip(trackId, clipId, target.startBeat, newLengthBeats);
+                  }
+                }}
+                onCreateClip={(trackId) => handleCreateClipAt(trackId, 0)}
+                onAuditionNoteOn={(track, pitch) => handleNoteOn(track, pitch, 100)}
+                onAuditionNoteOff={handleNoteOff}
+              />
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Modals */}
+      <AddVstModal
+        isOpen={addVstOpen}
+        onClose={() => setAddVstOpen(false)}
+        hostStatus={hostStatus}
+        existingLibrary={state.vstLibrary}
+        onAddToLibrary={handleAddVstToLibrary}
+      />
+
+      <VstHostModal
+        isOpen={vstHostModalOpen}
+        onClose={() => setVstHostModalOpen(false)}
+        hostStatus={hostStatus}
+        onRetryConnection={probeHost}
+      />
+    </div>
+  );
+}

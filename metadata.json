@@ -1,0 +1,6 @@
+{
+  "name": "Klang Studio",
+  "description": "A browser-previewable DAW with track arrangement, MIDI piano roll, playable piano instrument, and Windows VST3 host export support for Vital and other plugins.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

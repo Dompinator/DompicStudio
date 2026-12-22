@@ -1,0 +1,106 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+    font-family: var(--font-sans);
+    background-color: #111317;
+    color: #eceef2;
+  }
+
+  button,
+  input,
+  select {
+    font-family: inherit;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Precision studio scrollbars */
+.daw-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.daw-scroll::-webkit-scrollbar-track {
+  background: #14171c;
+}
+
+.daw-scroll::-webkit-scrollbar-thumb {
+  background: #2f3542;
+  border-radius: 4px;
+}
+
+.daw-scroll::-webkit-scrollbar-thumb:hover {
+  background: #404859;
+}
+
+.daw-scroll::-webkit-scrollbar-corner {
+  background: #14171c;
+}
+
+/* Clean hardware range sliders */
+input[type="range"].studio-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  background: #2a2f3a;
+  border-radius: 999px;
+  outline: none;
+}
+
+input[type="range"].studio-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: #eceef2;
+  border: 1px solid #14171c;
+  cursor: pointer;
+  transition: transform 120ms ease, background-color 120ms ease;
+}
+
+input[type="range"].studio-slider::-webkit-slider-thumb:hover {
+  background: #e88d3f;
+  transform: scale(1.1);
+}
+
+input[type="range"].studio-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: #eceef2;
+  border: 1px solid #14171c;
+  cursor: pointer;
+}
+
+/* Remove number input spinners */
+input[type="number"].no-spin::-webkit-inner-spin-button,
+input[type="number"].no-spin::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type="number"].no-spin {
+  -moz-appearance: textfield;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

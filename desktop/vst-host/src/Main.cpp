@@ -1,0 +1,280 @@
+#include "VstHostEngine.h"
+#include <cstring>
+
+namespace
+{
+constexpr int kBridgePort = 47321;
+
+juce::String resolveAllowedOrigin (const juce::String& origin)
+{
+    if (origin.startsWith ("http://localhost")
+        || origin.startsWith ("http://127.0.0.1")
+        || origin.startsWith ("http://tauri.localhost")
+        || origin.startsWith ("tauri://localhost")
+        || origin.startsWith ("https://"))
+    {
+        return origin;
+    }
+    return "http://tauri.localhost";
+}
+
+juce::String buildHttpResponse (int statusCode,
+                                const juce::String& statusText,
+                                const juce::String& jsonBody,
+                                const juce::String& allowedOrigin)
+{
+    auto utf8 = jsonBody.toRawUTF8();
+    auto byteLen = (int) std::strlen (utf8);
+    juce::String resp;
+    resp << "HTTP/1.1 " << statusCode << " " << statusText << "\r\n"
+         << "Content-Type: application/json\r\n"
+         << "Access-Control-Allow-Origin: " << allowedOrigin << "\r\n"
+         << "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+         << "Access-Control-Allow-Headers: Content-Type\r\n"
+         << "Content-Length: " << byteLen << "\r\n"
+         << "Connection: close\r\n\r\n"
+         << jsonBody;
+    return resp;
+}
+
+juce::var makeJsonObject()
+{
+    return juce::var (new juce::DynamicObject());
+}
+} // namespace
+
+class LocalHttpBridgeServer : public juce::Thread
+{
+public:
+    explicit LocalHttpBridgeServer (VstHostEngine& engineRef)
+        : Thread ("KlangHttpBridge"), engine (engineRef)
+    {
+    }
+
+    ~LocalHttpBridgeServer() override
+    {
+        signalThreadShouldExit();
+        listener.close();
+        stopThread (1500);
+    }
+
+    void run() override
+    {
+        if (! listener.createListener (kBridgePort, "127.0.0.1"))
+        {
+            juce::Logger::writeToLog ("Failed to bind VST3 HTTP bridge on port " + juce::String (kBridgePort));
+            return;
+        }
+
+        while (! threadShouldExit())
+        {
+            std::unique_ptr<juce::StreamingSocket> client (listener.waitForNextConnection());
+            if (client == nullptr || threadShouldExit())
+                break;
+
+            handleClient (*client);
+        }
+    }
+
+private:
+    void handleClient (juce::StreamingSocket& client)
+    {
+        juce::MemoryBlock raw;
+        char chunk[4096];
+        int contentLength = 0;
+        int headerEnd = -1;
+        juce::String requestOrigin;
+
+        while (client.isConnected() && client.waitUntilReady (true, 800) > 0)
+        {
+            int n = client.read (chunk, sizeof (chunk), false);
+            if (n <= 0)
+                break;
+            raw.append (chunk, (size_t) n);
+
+            auto str = raw.toString();
+            if (headerEnd < 0)
+            {
+                headerEnd = str.indexOf ("\r\n\r\n");
+                if (headerEnd >= 0)
+                {
+                    auto headers = str.substring (0, headerEnd);
+                    for (auto line : juce::StringArray::fromLines (headers))
+                    {
+                        if (line.startsWithIgnoreCase ("Content-Length:"))
+                            contentLength = line.fromFirstOccurrenceOf (":", false, false).trim().getIntValue();
+                        else if (line.startsWithIgnoreCase ("Origin:"))
+                            requestOrigin = line.fromFirstOccurrenceOf (":", false, false).trim();
+                    }
+                }
+            }
+            if (headerEnd >= 0 && (int) raw.getSize() >= headerEnd + 4 + contentLength)
+                break;
+        }
+
+        if (headerEnd < 0)
+            return;
+
+        auto allowedOrigin = resolveAllowedOrigin (requestOrigin);
+        auto requestText = raw.toString();
+        auto requestLine = requestText.upToFirstOccurrenceOf ("\r\n", false, false);
+        auto method = requestLine.upToFirstOccurrenceOf (" ", false, false).trim();
+        auto path = requestLine.fromFirstOccurrenceOf (" ", false, false).upToFirstOccurrenceOf (" ", false, false).trim();
+        auto bodyStr = requestText.substring (headerEnd + 4);
+
+        if (method == "OPTIONS")
+        {
+            auto resp = buildHttpResponse (200, "OK", "{}", allowedOrigin);
+            client.write (resp.toRawUTF8(), (int) std::strlen (resp.toRawUTF8()));
+            return;
+        }
+
+        auto bodyJson = juce::JSON::parse (bodyStr);
+        auto responseJson = dispatch (method, path, bodyJson);
+        auto resp = buildHttpResponse (200, "OK", juce::JSON::toString (responseJson), allowedOrigin);
+        client.write (resp.toRawUTF8(), (int) std::strlen (resp.toRawUTF8()));
+    }
+
+    juce::var dispatch (const juce::String& method, const juce::String& path, const juce::var& body)
+    {
+        auto obj = makeJsonObject();
+        auto* d = obj.getDynamicObject();
+
+        if (method == "GET" && path == "/api/health")
+        {
+            d->setProperty ("ok", true);
+            d->setProperty ("version", "0.1.0");
+            d->setProperty ("platform", juce::SystemStats::getOperatingSystemName());
+            d->setProperty ("sampleRate", engine.getSampleRate());
+            d->setProperty ("audioDevice", engine.getAudioDeviceName());
+            return obj;
+        }
+
+        if (method == "POST" && path == "/api/plugins/scan")
+        {
+            auto list = engine.scanStandardVst3Folders();
+            juce::Array<juce::var> arr;
+            for (const auto& p : list)
+            {
+                auto item = makeJsonObject();
+                item.getDynamicObject()->setProperty ("name", p.name);
+                item.getDynamicObject()->setProperty ("vendor", p.vendor);
+                item.getDynamicObject()->setProperty ("path", p.path);
+                item.getDynamicObject()->setProperty ("category", p.category);
+                arr.add (item);
+            }
+            d->setProperty ("plugins", arr);
+            return obj;
+        }
+
+        if (method == "POST" && path == "/api/track/load-plugin")
+        {
+            auto trackId = body.getProperty ("trackId", "").toString();
+            auto pluginPath = body.getProperty ("path", "").toString();
+            bool ok = false;
+            juce::String errMsg;
+
+            juce::WaitableEvent done;
+            juce::MessageManager::callAsync ([&]() {
+                ok = engine.loadPluginOnTrack (trackId, pluginPath, errMsg);
+                done.signal();
+            });
+            done.wait (7000);
+
+            d->setProperty ("ok", ok);
+            if (! ok)
+                d->setProperty ("error", errMsg);
+            return obj;
+        }
+
+        if (method == "POST" && path == "/api/track/remove-plugin")
+        {
+            auto trackId = body.getProperty ("trackId", "").toString();
+            juce::MessageManager::callAsync ([this, trackId]() {
+                engine.removePluginOnTrack (trackId);
+            });
+            d->setProperty ("ok", true);
+            return obj;
+        }
+
+        if (method == "POST" && path == "/api/track/open-editor")
+        {
+            auto trackId = body.getProperty ("trackId", "").toString();
+            bool ok = false;
+            juce::WaitableEvent done;
+            juce::MessageManager::callAsync ([&]() {
+                ok = engine.openEditorForTrack (trackId);
+                done.signal();
+            });
+            done.wait (3000);
+            d->setProperty ("ok", ok);
+            return obj;
+        }
+
+        if (method == "POST" && path == "/api/track/volume")
+        {
+            auto trackId = body.getProperty ("trackId", "").toString();
+            float vol = (float) double (body.getProperty ("volume", 0.8));
+            bool muted = bool (body.getProperty ("muted", false));
+            engine.setTrackVolume (trackId, vol, muted);
+            d->setProperty ("ok", true);
+            return obj;
+        }
+
+        if (method == "POST" && path == "/api/track/midi")
+        {
+            auto trackId = body.getProperty ("trackId", "").toString();
+            int note = int (body.getProperty ("note", 60));
+            int vel = int (body.getProperty ("velocity", 100));
+            bool isOn = bool (body.getProperty ("isNoteOn", true));
+            int ch = int (body.getProperty ("channel", 1));
+            engine.pushMidiNote (trackId, note, vel, isOn, ch);
+            d->setProperty ("ok", true);
+            return obj;
+        }
+
+        if (method == "POST" && path == "/api/transport")
+        {
+            bool playing = bool (body.getProperty ("playing", false));
+            double bpm = double (body.getProperty ("bpm", 120.0));
+            double pos = double (body.getProperty ("positionBeats", 0.0));
+            engine.setTransport (playing, bpm, pos);
+            d->setProperty ("ok", true);
+            return obj;
+        }
+
+        d->setProperty ("ok", false);
+        d->setProperty ("error", "Unknown route: " + path);
+        return obj;
+    }
+
+    VstHostEngine& engine;
+    juce::StreamingSocket listener;
+};
+
+class KlangVstHostApp : public juce::JUCEApplication
+{
+public:
+    const juce::String getApplicationName() override { return "DompicSTUDIO VST3 Host"; }
+    const juce::String getApplicationVersion() override { return "0.1.0"; }
+    bool moreThanOneInstanceAllowed() override { return false; }
+
+    void initialise (const juce::String&) override
+    {
+        engine = std::make_unique<VstHostEngine>();
+        server = std::make_unique<LocalHttpBridgeServer> (*engine);
+        server->startThread();
+    }
+
+    void shutdown() override
+    {
+        server.reset();
+        engine.reset();
+    }
+
+private:
+    std::unique_ptr<VstHostEngine> engine;
+    std::unique_ptr<LocalHttpBridgeServer> server;
+};
+
+START_JUCE_APPLICATION (KlangVstHostApp)

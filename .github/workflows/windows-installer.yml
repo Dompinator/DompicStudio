@@ -1,0 +1,103 @@
+name: Build Windows Installer (with VST3 Host)
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install frontend dependencies & build web UI
+        run: |
+          npm install
+          npm run build
+
+      - name: Configure and build JUCE VST3 Host (vst-host.exe)
+        run: |
+          cmake -S desktop/vst-host -B build-vst-host -G "Visual Studio 17 2022" -A x64
+          cmake --build build-vst-host --config Release --target KlangVstHost --parallel
+
+      - name: Stage VST3 host sidecar for Tauri
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
+          $builtExe = Get-ChildItem -Path build-vst-host -Filter "*.exe" -Recurse | Where-Object { $_.FullName -match "Release" -and $_.Name -match "Klang" } | Select-Object -First 1
+          if (-not $builtExe) {
+            throw "Could not find compiled KlangVstHost Release executable."
+          }
+          Copy-Item $builtExe.FullName -Destination src-tauri/binaries/vst-host-x86_64-pc-windows-msvc.exe -Force
+          Write-Host "Staged sidecar from $($builtExe.FullName)"
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Generate Windows installer icon if missing
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "src-tauri/icons/icon.ico")) {
+            New-Item -ItemType Directory -Force -Path src-tauri/icons | Out-Null
+            Add-Type -AssemblyName System.Drawing
+            $bmp = New-Object System.Drawing.Bitmap 256, 256
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.Clear([System.Drawing.Color]::FromArgb(255, 24, 27, 33))
+            $brush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 217, 107, 201))
+            $g.FillRectangle($brush, 52, 52, 152, 152)
+            $dark = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 17, 19, 23))
+            $g.FillRectangle($dark, 88, 52, 22, 92)
+            $g.FillRectangle($dark, 146, 52, 22, 92)
+            $pngPath = Join-Path (Get-Location) "src-tauri/icons/icon.png"
+            $bmp.Save($pngPath, [System.Drawing.Imaging.ImageFormat]::Png)
+            $g.Dispose()
+            $bmp.Dispose()
+            cargo tauri icon $pngPath
+          }
+
+      - name: Build Windows NSIS Installer
+        run: cargo tauri build --target x86_64-pc-windows-msvc
+
+      - name: Upload Windows Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DompicSTUDIO-Windows-Installer
+          path: |
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+
+      - name: Publish Latest Windows Release (.exe)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $installer = Get-ChildItem -Path "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis" -Filter "*.exe" | Select-Object -First 1
+          if (-not $installer) {
+            throw "Could not find compiled NSIS installer .exe."
+          }
+          $stableExe = "DompicSTUDIO-Setup.exe"
+          Copy-Item $installer.FullName -Destination $stableExe -Force
+          $releaseTag = "latest"
+          gh release view $releaseTag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $releaseTag $stableExe --clobber
+            gh release edit $releaseTag --title "DompicSTUDIO Latest (Windows)" --notes "Latest Windows installer with native VST3 host support (built from $($env:GITHUB_SHA.Substring(0,7)))." --latest
+          } else {
+            gh release create $releaseTag $stableExe --title "DompicSTUDIO Latest (Windows)" --notes "Latest Windows installer with native VST3 host support (built from $($env:GITHUB_SHA.Substring(0,7)))." --latest
+          }
