@@ -122,12 +122,30 @@ fn check_for_update() -> Result<String, String> {
     String::from_utf8(output.stdout).map_err(|e| format!("Invalid UTF-8 in version.json: {}", e))
 }
 
+#[tauri::command]
+fn get_client_origin(window: tauri::WebviewWindow) -> Result<serde_json::Value, String> {
+    let pos = window
+        .inner_position()
+        .map_err(|e| format!("Failed to read window position: {}", e))?;
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let focused = window.is_focused().unwrap_or(true);
+    let minimized = window.is_minimized().unwrap_or(false);
+    Ok(serde_json::json!({
+        "x": pos.x as f64 / scale,
+        "y": pos.y as f64 / scale,
+        "scale": scale,
+        "focused": focused,
+        "minimized": minimized
+    }))
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             check_for_update,
             install_latest_update,
-            uninstall_app
+            uninstall_app,
+            get_client_origin
         ])
         .setup(|app| {
             let child = spawn_vst_host(app);

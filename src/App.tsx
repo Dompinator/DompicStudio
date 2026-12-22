@@ -1212,6 +1212,7 @@ export default function App() {
               <InstrumentDock
                 track={selectedTrack}
                 hostStatus={hostStatus}
+                suspendEmbed={addVstOpen || vstHostModalOpen}
                 onUpdatePianoParams={handleUpdatePianoParams}
                 onUpdateVstParams={handleUpdateVstParams}
                 onNoteOn={handleNoteOn}

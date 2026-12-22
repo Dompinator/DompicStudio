@@ -22,19 +22,34 @@ public:
     PluginEditorWindow (const juce::String& title, std::unique_ptr<juce::AudioProcessorEditor> editor)
         : DocumentWindow (title,
                           juce::Colour (0xff181b21),
-                          DocumentWindow::minimiseButton | DocumentWindow::closeButton)
+                          0)
     {
-        setUsingNativeTitleBar (true);
+        setUsingNativeTitleBar (false);
+        setTitleBarHeight (0);
         setContentOwned (editor.release(), true);
-        setResizable (true, true);
-        centreWithSize (getWidth(), getHeight());
-        setVisible (true);
-        toFront (true);
+        setResizable (false, false);
+        setDropShadowEnabled (false);
+        setAlwaysOnTop (true);
+        setVisible (false);
     }
 
     void closeButtonPressed() override
     {
         setVisible (false);
+    }
+
+    void setDockedBounds (int x, int y, int width, int height)
+    {
+        if (width < 40 || height < 40)
+        {
+            setVisible (false);
+            return;
+        }
+        setBounds (x, y, width, height);
+        if (auto* content = getContentComponent())
+        {
+            content->setBounds (0, 0, width, height);
+        }
     }
 };
 
@@ -63,6 +78,8 @@ public:
     bool loadPluginOnTrack (const juce::String& trackId, const juce::String& pluginPath, juce::String& errorOut);
     void removePluginOnTrack (const juce::String& trackId);
     bool openEditorForTrack (const juce::String& trackId);
+    bool syncEmbeddedEditor (const juce::String& trackId, int x, int y, int width, int height, bool visible);
+    void hideAllEditors();
     void setTrackVolume (const juce::String& trackId, float volume, bool muted);
     void pushMidiNote (const juce::String& trackId, int note, int velocity, bool isNoteOn, int channel);
     void setTransport (bool playing, double bpm, double positionBeats);

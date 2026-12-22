@@ -82,6 +82,36 @@ export const vstBridge = {
     return Boolean(res?.ok);
   },
 
+  async syncEmbeddedEditor(
+    trackId: string,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    visible: boolean
+  ): Promise<boolean> {
+    const res = await fetchJson<{ ok: boolean }>(
+      '/api/track/embed-editor',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          trackId,
+          x: Math.round(x),
+          y: Math.round(y),
+          width: Math.round(width),
+          height: Math.round(height),
+          visible,
+        }),
+      },
+      1200
+    );
+    return Boolean(res?.ok);
+  },
+
+  async hideAllEditors(): Promise<void> {
+    await fetchJson('/api/track/hide-editors', { method: 'POST' }, 600);
+  },
+
   async setTrackVolume(trackId: string, volume: number, muted: boolean): Promise<void> {
     await fetchJson('/api/track/volume', {
       method: 'POST',
@@ -256,4 +286,23 @@ export async function triggerDesktopUninstall(): Promise<void> {
     throw new Error('Uninstall is only available inside the installed Windows desktop app.');
   }
   await tauri.invoke('uninstall_app');
+}
+
+export interface WindowClientOrigin {
+  x: number;
+  y: number;
+  scale: number;
+  focused: boolean;
+  minimized: boolean;
+}
+
+export async function getWindowClientOrigin(): Promise<WindowClientOrigin | null> {
+  const tauri = (window as unknown as { __TAURI_INTERNALS__?: TauriInternals }).__TAURI_INTERNALS__;
+  if (!tauri?.invoke) return null;
+  try {
+    const res = await tauri.invoke('get_client_origin');
+    return (res as WindowClientOrigin) ?? null;
+  } catch {
+    return null;
+  }
 }

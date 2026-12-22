@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ExternalLink,
   Plug,
   Piano,
   RefreshCw,
@@ -18,7 +17,13 @@ import {
   VstPreviewParams,
   getInstrumentMeta,
 } from '../types/daw';
-import { HostHealthStatus, MidiOutputInfo, vstBridge, webMidiManager } from '../audio/vstBridge';
+import {
+  HostHealthStatus,
+  MidiOutputInfo,
+  getWindowClientOrigin,
+  vstBridge,
+  webMidiManager,
+} from '../audio/vstBridge';
 import { PlayablePiano } from './PlayablePiano';
 
 interface InstrumentDockProps {
@@ -30,6 +35,7 @@ interface InstrumentDockProps {
   onNoteOff: (track: Track, pitch: number) => void;
   onOpenVstGuide: () => void;
   onQuickAddInstrument: () => void;
+  suspendEmbed?: boolean;
 }
 
 export const InstrumentDock: React.FC<InstrumentDockProps> = ({
@@ -41,6 +47,7 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
   onNoteOff,
   onOpenVstGuide,
   onQuickAddInstrument,
+  suspendEmbed = false,
 }) => {
   const [midiOutputs, setMidiOutputs] = useState<MidiOutputInfo[]>([]);
   const [midiChecked, setMidiChecked] = useState(false);
@@ -50,6 +57,7 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
   const browserRef = useRef<HTMLDivElement>(null);
   const triggerBtnRef = useRef<HTMLButtonElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
+  const vstEmbedHostRef = useRef<HTMLDivElement>(null);
 
   const refreshMidiOutputs = async () => {
     const outputs = await webMidiManager.init();
@@ -63,6 +71,71 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [track?.id, track?.kind]);
+
+  // Keep native VST3 plugin UI docked seamlessly inside the Instrument section on Windows
+  const activeTrackId = track?.id ?? null;
+  const activeTrackKind = track?.kind ?? null;
+  useEffect(() => {
+    if (!hostStatus.connected) return;
+    if (!activeTrackId || activeTrackKind !== 'vst' || suspendEmbed) {
+      void vstBridge.hideAllEditors();
+      return;
+    }
+
+    let cancelled = false;
+
+    const syncBounds = async () => {
+      if (cancelled) return;
+      const el = vstEmbedHostRef.current;
+      if (!el || document.hidden) {
+        await vstBridge.hideAllEditors();
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 40 || rect.height < 40) {
+        await vstBridge.hideAllEditors();
+        return;
+      }
+      const origin = await getWindowClientOrigin();
+      if (cancelled) return;
+      if (origin && origin.minimized) {
+        await vstBridge.hideAllEditors();
+        return;
+      }
+      const baseX = origin ? origin.x : window.screenX;
+      const baseY = origin ? origin.y : window.screenY;
+      await vstBridge.syncEmbeddedEditor(
+        activeTrackId,
+        baseX + rect.left,
+        baseY + rect.top,
+        rect.width,
+        rect.height,
+        true
+      );
+    };
+
+    void syncBounds();
+    const ro = new ResizeObserver(() => {
+      void syncBounds();
+    });
+    if (vstEmbedHostRef.current) {
+      ro.observe(vstEmbedHostRef.current);
+    }
+    const onResize = () => void syncBounds();
+    const onVisibility = () => void syncBounds();
+    window.addEventListener('resize', onResize);
+    document.addEventListener('visibilitychange', onVisibility);
+    const interval = window.setInterval(() => void syncBounds(), 350);
+
+    return () => {
+      cancelled = true;
+      ro.disconnect();
+      window.removeEventListener('resize', onResize);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(interval);
+      void vstBridge.hideAllEditors();
+    };
+  }, [activeTrackId, activeTrackKind, hostStatus.connected, suspendEmbed]);
 
   // Close instrument browser popup on outside click or Escape
   useEffect(() => {
@@ -288,7 +361,20 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
     );
   }
 
-  // VST3 Track Instrument Panel (e.g. Vital)
+  // VST3 Track Instrument Panel (embedded directly inside the Instrument section on Windows)
+  if (hostStatus.connected) {
+    return (
+      <div className="h-full w-full flex flex-col bg-[#111317] overflow-hidden">
+        <div
+          ref={vstEmbedHostRef}
+          className="flex-1 min-h-[160px] w-full flex items-center justify-center bg-[#111317] text-xs text-[#6B7382]"
+        >
+          <span>Loading {track.vstPluginName || track.name}...</span>
+        </div>
+      </div>
+    );
+  }
+
   const vp = track.vstParams;
   return (
     <div className="h-full flex flex-col gap-3 px-4 py-3 overflow-y-auto daw-scroll">
@@ -302,8 +388,8 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
               </span>
               <span className="text-xs text-[#8E96A4]">VST3</span>
               <span className="text-[#454D5E]">·</span>
-              <span className={`text-xs ${hostStatus.connected ? 'text-[#7BD4B3]' : 'text-[#E88D3F]'}`}>
-                {hostStatus.connected ? 'Connected to Windows VST3 Host' : 'Web Preview Mode'}
+              <span className="text-xs text-[#E88D3F]">
+                Web Preview Mode
               </span>
             </div>
             <p className="text-[11px] font-mono text-[#8E96A4] truncate mt-0.5">
@@ -312,26 +398,13 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          {hostStatus.connected ? (
-            <button
-              type="button"
-              onClick={() => void vstBridge.openPluginEditor(track.id)}
-              className="h-8 px-3.5 rounded-md bg-[#E88D3F] text-[#111317] text-xs font-semibold hover:bg-[#F09B52] flex items-center gap-1.5 transition-colors whitespace-nowrap"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>Open Plugin Window</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onOpenVstGuide}
-              className="h-8 px-3 rounded-md bg-[#232832] border border-[#343A47] text-xs font-medium text-[#ECEEF2] hover:bg-[#2C3240] transition-colors whitespace-nowrap"
-            >
-              Windows VST3 Setup
-            </button>
-          )}
-        </div>
+        <button
+          type="button"
+          onClick={onOpenVstGuide}
+          className="h-8 px-3 rounded-md bg-[#232832] border border-[#343A47] text-xs font-medium text-[#ECEEF2] hover:bg-[#2C3240] transition-colors whitespace-nowrap shrink-0"
+        >
+          Windows VST3 Setup
+        </button>
       </div>
 
       {/* Preview Synth + Optional Web MIDI Output */}

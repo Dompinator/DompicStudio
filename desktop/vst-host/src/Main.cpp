@@ -218,6 +218,34 @@ private:
             return obj;
         }
 
+        if (method == "POST" && path == "/api/track/embed-editor")
+        {
+            auto trackId = body.getProperty ("trackId", "").toString();
+            int x = int (body.getProperty ("x", 0));
+            int y = int (body.getProperty ("y", 0));
+            int w = int (body.getProperty ("width", 0));
+            int h = int (body.getProperty ("height", 0));
+            bool visible = bool (body.getProperty ("visible", false));
+            bool ok = false;
+            juce::WaitableEvent done;
+            juce::MessageManager::callAsync ([&]() {
+                ok = engine.syncEmbeddedEditor (trackId, x, y, w, h, visible);
+                done.signal();
+            });
+            done.wait (3000);
+            d->setProperty ("ok", ok);
+            return obj;
+        }
+
+        if (method == "POST" && path == "/api/track/hide-editors")
+        {
+            juce::MessageManager::callAsync ([this]() {
+                engine.hideAllEditors();
+            });
+            d->setProperty ("ok", true);
+            return obj;
+        }
+
         if (method == "POST" && path == "/api/track/volume")
         {
             auto trackId = body.getProperty ("trackId", "").toString();

@@ -1,4 +1,19 @@
 #include "VstHostEngine.h"
+#include <cmath>
+
+namespace
+{
+inline float softLimitSample (float x) noexcept
+{
+    constexpr float kThreshold = 0.88f;
+    const float absX = std::fabs (x);
+    if (absX <= kThreshold)
+        return x;
+    const float sign = x < 0.0f ? -1.0f : 1.0f;
+    const float excess = (absX - kThreshold) / (1.0f - kThreshold);
+    return sign * (kThreshold + (1.0f - kThreshold) * std::tanh (excess));
+}
+} // namespace
 
 VstHostEngine::VstHostEngine()
 {
@@ -9,6 +24,31 @@ VstHostEngine::VstHostEngine()
     {
         juce::Logger::writeToLog ("Audio device init warning: " + err);
     }
+
+    // Prefer clean 48kHz / 512-sample buffer on Windows to avoid WASAPI crackles & dropouts
+    if (auto* dev = deviceManager.getCurrentAudioDevice())
+    {
+        juce::AudioDeviceManager::AudioDeviceSetup setup;
+        deviceManager.getAudioDeviceSetup (setup);
+        auto rates = dev->getAvailableSampleRates();
+        if (rates.contains (48000.0))
+            setup.sampleRate = 48000.0;
+        else if (rates.contains (44100.0))
+            setup.sampleRate = 44100.0;
+
+        auto sizes = dev->getAvailableBufferSizes();
+        if (sizes.contains (512))
+            setup.bufferSize = 512;
+        else if (sizes.contains (480))
+            setup.bufferSize = 480;
+        else if (sizes.contains (1024))
+            setup.bufferSize = 1024;
+
+        deviceManager.setAudioDeviceSetup (setup, true);
+        currentSampleRate.store (dev->getCurrentSampleRate());
+        currentBlockSize.store (dev->getCurrentBufferSizeSamples());
+    }
+
     deviceManager.addAudioCallback (this);
 }
 
@@ -109,13 +149,42 @@ bool VstHostEngine::loadPluginOnTrack (const juce::String& trackId,
         return false;
     }
 
-    instance->enableAllBuses();
-    instance->prepareToPlay (currentSampleRate.load(), currentBlockSize.load());
+    // Configure main stereo output bus cleanly without extraneous sidechain/aux buses
+    juce::AudioProcessor::BusesLayout layout;
+    layout.outputBuses.clear();
+    if (instance->getBusCount (false) > 0)
+        layout.outputBuses.add (juce::AudioChannelSet::stereo());
+    for (int i = 1; i < instance->getBusCount (false); ++i)
+        layout.outputBuses.add (juce::AudioChannelSet::disabled());
+    layout.inputBuses.clear();
+    for (int i = 0; i < instance->getBusCount (true); ++i)
+        layout.inputBuses.add (juce::AudioChannelSet::disabled());
 
+    if (! instance->setBusesLayout (layout))
+    {
+        instance->enableAllBuses();
+    }
+
+    double sr = currentSampleRate.load();
+    int bs = currentBlockSize.load();
+    if (auto* dev = deviceManager.getCurrentAudioDevice())
+    {
+        sr = dev->getCurrentSampleRate();
+        bs = dev->getCurrentBufferSizeSamples();
+        currentSampleRate.store (sr);
+        currentBlockSize.store (bs);
+    }
+
+    instance->setNonRealtime (false);
+    instance->setRateAndBufferSizeDetails (sr, bs);
+    instance->prepareToPlay (sr, bs);
+
+    const int procChannels = juce::jmax (2, juce::jmax (instance->getTotalNumInputChannels(), instance->getTotalNumOutputChannels()));
     auto slot = std::make_unique<TrackSlot>();
     slot->trackId = trackId;
     slot->instance = std::move (instance);
-    slot->tempBuffer.setSize (2, juce::jmax (512, currentBlockSize.load()));
+    slot->tempBuffer.setSize (procChannels, juce::jmax (512, bs));
+    slot->tempBuffer.clear();
 
     const juce::ScopedLock sl (tracksLock);
     tracks[trackId] = std::move (slot);
@@ -130,20 +199,37 @@ void VstHostEngine::removePluginOnTrack (const juce::String& trackId)
 
 bool VstHostEngine::openEditorForTrack (const juce::String& trackId)
 {
+    return syncEmbeddedEditor (trackId, 200, 200, 960, 560, true);
+}
+
+bool VstHostEngine::syncEmbeddedEditor (const juce::String& trackId,
+                                        int x,
+                                        int y,
+                                        int width,
+                                        int height,
+                                        bool visible)
+{
     const juce::ScopedLock sl (tracksLock);
+    // Hide editors for other tracks so only the active track's UI sits in the Instrument dock
+    for (auto& [id, s] : tracks)
+    {
+        if (id != trackId && s->editorWindow != nullptr)
+            s->editorWindow->setVisible (false);
+    }
+
     auto it = tracks.find (trackId);
     if (it == tracks.end() || it->second->instance == nullptr)
         return false;
 
     auto& slot = *it->second;
-    if (slot.editorWindow != nullptr)
+    if (! visible)
     {
-        slot.editorWindow->setVisible (true);
-        slot.editorWindow->toFront (true);
+        if (slot.editorWindow != nullptr)
+            slot.editorWindow->setVisible (false);
         return true;
     }
 
-    if (slot.instance->hasEditor())
+    if (slot.editorWindow == nullptr && slot.instance->hasEditor())
     {
         if (auto* rawEditor = slot.instance->createEditorIfNeeded())
         {
@@ -151,10 +237,26 @@ bool VstHostEngine::openEditorForTrack (const juce::String& trackId)
             slot.editorWindow = std::make_unique<PluginEditorWindow> (
                 slot.instance->getName() + " - DompicSTUDIO",
                 std::move (editor));
-            return true;
         }
     }
-    return false;
+
+    if (slot.editorWindow == nullptr)
+        return false;
+
+    slot.editorWindow->setDockedBounds (x, y, width, height);
+    slot.editorWindow->setVisible (true);
+    slot.editorWindow->toFront (false);
+    return true;
+}
+
+void VstHostEngine::hideAllEditors()
+{
+    const juce::ScopedLock sl (tracksLock);
+    for (auto& [_, slot] : tracks)
+    {
+        if (slot->editorWindow != nullptr)
+            slot->editorWindow->setVisible (false);
+    }
 }
 
 void VstHostEngine::setTrackVolume (const juce::String& trackId, float volume, bool muted)
@@ -205,9 +307,14 @@ void VstHostEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     const juce::ScopedLock sl (tracksLock);
     for (auto& [_, slot] : tracks)
     {
-        slot->tempBuffer.setSize (2, juce::jmax (512, bs));
         if (slot->instance != nullptr)
+        {
+            const int ch = juce::jmax (2, juce::jmax (slot->instance->getTotalNumInputChannels(), slot->instance->getTotalNumOutputChannels()));
+            slot->tempBuffer.setSize (ch, juce::jmax (512, bs));
+            slot->tempBuffer.clear();
+            slot->instance->setRateAndBufferSizeDetails (sr, bs);
             slot->instance->prepareToPlay (sr, bs);
+        }
     }
 }
 
@@ -228,6 +335,8 @@ void VstHostEngine::audioDeviceIOCallbackWithContext (const float* const* /*inpu
                                                       int numSamples,
                                                       const juce::AudioIODeviceCallbackContext& /*context*/)
 {
+    juce::ScopedNoDenormals noDenormals;
+
     for (int ch = 0; ch < numOutputChannels; ++ch)
         juce::FloatVectorOperations::clear (outputChannelData[ch], numSamples);
 
@@ -235,7 +344,10 @@ void VstHostEngine::audioDeviceIOCallbackWithContext (const float* const* /*inpu
     if (! sl.isLocked())
         return;
 
+    // Master headroom scalar prevents loud VST3 presets (like Vital chords) from hard-clipping
+    constexpr float kMasterHeadroom = 0.72f;
     juce::MidiBuffer blockMidi;
+
     for (auto& [_, slot] : tracks)
     {
         if (slot->instance == nullptr)
@@ -250,23 +362,37 @@ void VstHostEngine::audioDeviceIOCallbackWithContext (const float* const* /*inpu
             }
         }
 
-        if (slot->tempBuffer.getNumSamples() < numSamples)
-            slot->tempBuffer.setSize (2, numSamples, false, false, true);
-        slot->tempBuffer.clear();
+        const int procChannels = juce::jmax (2, juce::jmax (slot->instance->getTotalNumInputChannels(), slot->instance->getTotalNumOutputChannels()));
+        if (slot->tempBuffer.getNumChannels() < procChannels || slot->tempBuffer.getNumSamples() < numSamples)
+            slot->tempBuffer.setSize (procChannels, numSamples, false, false, true);
 
-        slot->instance->processBlock (slot->tempBuffer, blockMidi);
+        // CRITICAL: wrap EXACTLY numSamples so processBlock never discards extra samples per block
+        juce::AudioBuffer<float> blockView (slot->tempBuffer.getArrayOfWritePointers(), procChannels, numSamples);
+        blockView.clear();
+
+        slot->instance->processBlock (blockView, blockMidi);
 
         if (slot->muted.load())
             continue;
 
-        const float gain = slot->volume.load();
-        const int mixChannels = juce::jmin (numOutputChannels, slot->tempBuffer.getNumChannels());
+        const float gain = juce::jlimit (0.0f, 1.0f, slot->volume.load()) * kMasterHeadroom;
+        const int mixChannels = juce::jmin (numOutputChannels, blockView.getNumChannels());
         for (int ch = 0; ch < mixChannels; ++ch)
         {
             juce::FloatVectorOperations::addWithMultiply (outputChannelData[ch],
-                                                          slot->tempBuffer.getReadPointer (ch),
+                                                          blockView.getReadPointer (ch),
                                                           gain,
                                                           numSamples);
+        }
+    }
+
+    // Transparent safety soft-limiter on master bus to eliminate harsh digital clipping
+    for (int ch = 0; ch < numOutputChannels; ++ch)
+    {
+        float* out = outputChannelData[ch];
+        for (int i = 0; i < numSamples; ++i)
+        {
+            out[i] = softLimitSample (out[i]);
         }
     }
 }
