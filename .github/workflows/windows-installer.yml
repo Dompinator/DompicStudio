@@ -17,15 +17,16 @@ jobs:
       VITE_BUILD_COMMIT: ${{ github.sha }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
+          package-manager-cache: false
 
       - name: Cache npm downloads
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.npm
           key: npm-win-${{ hashFiles('package.json', 'bun.lock') }}
@@ -38,7 +39,7 @@ jobs:
 
       - name: Cache compiled JUCE VST3 Host (vst-host.exe)
         id: cache-vst
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: src-tauri/binaries/vst-host-x86_64-pc-windows-msvc.exe
           key: vst-host-win-${{ hashFiles('desktop/vst-host/**') }}
@@ -77,7 +78,7 @@ jobs:
 
       - name: Cache Tauri CLI
         id: cache-tauri-cli
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.cargo/bin/cargo-tauri.exe
           key: tauri-cli-win-v2
@@ -111,7 +112,7 @@ jobs:
         run: cargo tauri build --target x86_64-pc-windows-msvc
 
       - name: Upload Windows Installer Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: DompicSTUDIO-Windows-Installer
           path: |

@@ -30,7 +30,7 @@ class StudioAudioEngine {
   private ensureContext(): AudioContext {
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      this.ctx = new AudioCtx();
+      this.ctx = new AudioCtx({ latencyHint: 'playback' });
 
       this.compressor = this.ctx.createDynamicsCompressor();
       this.compressor.threshold.value = -14;
@@ -205,6 +205,14 @@ class StudioAudioEngine {
     gain.gain.exponentialRampToValueAtTime(0.0001, safeTime + 0.032);
     osc.connect(gain);
     gain.connect(this.compressor);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        gain.disconnect();
+      } catch {
+        // Ignore disconnect errors
+      }
+    };
     osc.start(safeTime);
     osc.stop(safeTime + 0.045);
   }
@@ -386,6 +394,7 @@ class StudioAudioEngine {
     env.gain.linearRampToValueAtTime(amp, peakTime);
 
     const oscs: OscillatorNode[] = [];
+    const oscGains: GainNode[] = [];
 
     const addOsc = (
       type: OscillatorType,
@@ -409,6 +418,7 @@ class StudioAudioEngine {
       g.connect(filter);
       osc.start(startTime);
       oscs.push(osc);
+      oscGains.push(g);
     };
 
     switch (params.preset) {
@@ -476,11 +486,27 @@ class StudioAudioEngine {
     }
 
     const reverbScale = isReese ? 0.14 : isOrganBass ? 0.22 : 0.45;
+    let reverbSend: GainNode | null = null;
     if (this.reverbNode && params.reverb > 0.02) {
-      const send = ctx.createGain();
-      send.gain.value = Math.min(0.4, params.reverb * reverbScale);
-      env.connect(send);
-      send.connect(this.reverbNode);
+      reverbSend = ctx.createGain();
+      reverbSend.gain.value = Math.min(0.4, params.reverb * reverbScale);
+      env.connect(reverbSend);
+      reverbSend.connect(this.reverbNode);
+    }
+
+    const cleanupNodes = () => {
+      try {
+        oscs.forEach((o) => o.disconnect());
+        oscGains.forEach((g) => g.disconnect());
+        filter.disconnect();
+        env.disconnect();
+        reverbSend?.disconnect();
+      } catch {
+        // Ignore already-disconnected nodes
+      }
+    };
+    if (oscs[0]) {
+      oscs[0].onended = cleanupNodes;
     }
 
     let endTime = startTime + 12;
@@ -587,6 +613,19 @@ class StudioAudioEngine {
     if (this.compressor) {
       env.connect(this.compressor);
     }
+
+    oscA.onended = () => {
+      try {
+        oscA.disconnect();
+        oscB.disconnect();
+        gA.disconnect();
+        gB.disconnect();
+        filter.disconnect();
+        env.disconnect();
+      } catch {
+        // Ignore already-disconnected nodes
+      }
+    };
 
     oscA.start(startTime);
     oscB.start(startTime);

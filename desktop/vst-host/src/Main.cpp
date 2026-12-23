@@ -1,5 +1,6 @@
 #include "VstHostEngine.h"
 #include <atomic>
+#include <cstdint>
 #include <cstring>
 #include <thread>
 
@@ -37,6 +38,41 @@ juce::String buildHttpResponse (int statusCode,
          << "Connection: close\r\n\r\n"
          << jsonBody;
     return resp;
+}
+
+void writeAllBytes (juce::StreamingSocket& client, const void* data, size_t totalBytes)
+{
+    const auto* ptr = static_cast<const uint8_t*> (data);
+    size_t sent = 0;
+    while (sent < totalBytes && client.isConnected())
+    {
+        const int chunkSize = (int) juce::jmin<size_t> (65536, totalBytes - sent);
+        const int written = client.write (ptr + sent, chunkSize);
+        if (written <= 0)
+            break;
+        sent += (size_t) written;
+    }
+}
+
+void sendBinaryResponse (juce::StreamingSocket& client,
+                         int statusCode,
+                         const juce::String& statusText,
+                         const juce::String& contentType,
+                         const juce::MemoryBlock& body,
+                         const juce::String& allowedOrigin)
+{
+    juce::String header;
+    header << "HTTP/1.1 " << statusCode << " " << statusText << "\r\n"
+           << "Content-Type: " << contentType << "\r\n"
+           << "Access-Control-Allow-Origin: " << allowedOrigin << "\r\n"
+           << "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+           << "Access-Control-Allow-Headers: Content-Type\r\n"
+           << "Content-Length: " << (juce::int64) body.getSize() << "\r\n"
+           << "Connection: close\r\n\r\n";
+    auto headerUtf8 = header.toRawUTF8();
+    writeAllBytes (client, headerUtf8, std::strlen (headerUtf8));
+    if (body.getSize() > 0)
+        writeAllBytes (client, body.getData(), body.getSize());
 }
 
 juce::var makeJsonObject()
@@ -109,9 +145,9 @@ private:
                 break;
             raw.append (chunk, (size_t) n);
 
-            auto str = raw.toString();
             if (headerEnd < 0)
             {
+                auto str = raw.toString();
                 headerEnd = str.indexOf ("\r\n\r\n");
                 if (headerEnd >= 0)
                 {
@@ -142,14 +178,69 @@ private:
         if (method == "OPTIONS")
         {
             auto resp = buildHttpResponse (200, "OK", "{}", allowedOrigin);
-            client.write (resp.toRawUTF8(), (int) std::strlen (resp.toRawUTF8()));
+            writeAllBytes (client, resp.toRawUTF8(), std::strlen (resp.toRawUTF8()));
             return;
         }
 
         auto bodyJson = juce::JSON::parse (bodyStr);
+
+        if (method == "POST" && path == "/api/track/render")
+        {
+            struct RenderState
+            {
+                bool ok = false;
+                double sampleRate = 48000.0;
+                juce::MemoryBlock wav;
+                juce::String error;
+                juce::WaitableEvent done;
+            };
+
+            auto st = std::make_shared<RenderState>();
+            auto trackId = bodyJson.getProperty ("trackId", "").toString();
+            double bpm = double (bodyJson.getProperty ("bpm", 120.0));
+            double durationSec = double (bodyJson.getProperty ("durationSec", 4.0));
+            std::vector<OfflineNoteEvent> events;
+            if (auto* arr = bodyJson.getProperty ("events", juce::var()).getArray())
+            {
+                events.reserve ((size_t) arr->size());
+                for (const auto& ev : *arr)
+                {
+                    events.push_back ({
+                        double (ev.getProperty ("beat", 0.0)),
+                        int (ev.getProperty ("channel", 1)),
+                        int (ev.getProperty ("pitch", 60)),
+                        int (ev.getProperty ("velocity", 100)),
+                        bool (ev.getProperty ("isNoteOn", true))
+                    });
+                }
+            }
+
+            juce::MessageManager::callAsync ([this, st, trackId, bpm, durationSec, events = std::move (events)]() {
+                st->ok = engine.renderTrackOffline (trackId, bpm, durationSec, events, st->wav, st->sampleRate, st->error);
+                st->done.signal();
+            });
+            st->done.wait (180000);
+
+            if (st->ok && st->wav.getSize() > 0)
+            {
+                sendBinaryResponse (client, 200, "OK", "audio/wav", st->wav, allowedOrigin);
+            }
+            else
+            {
+                auto errObj = makeJsonObject();
+                errObj.getDynamicObject()->setProperty ("ok", false);
+                errObj.getDynamicObject()->setProperty (
+                    "error",
+                    st->error.isNotEmpty() ? st->error : "Offline VST3 render timed out.");
+                auto resp = buildHttpResponse (500, "Internal Server Error", juce::JSON::toString (errObj), allowedOrigin);
+                writeAllBytes (client, resp.toRawUTF8(), std::strlen (resp.toRawUTF8()));
+            }
+            return;
+        }
+
         auto responseJson = dispatch (method, path, bodyJson);
         auto resp = buildHttpResponse (200, "OK", juce::JSON::toString (responseJson), allowedOrigin);
-        client.write (resp.toRawUTF8(), (int) std::strlen (resp.toRawUTF8()));
+        writeAllBytes (client, resp.toRawUTF8(), std::strlen (resp.toRawUTF8()));
     }
 
     juce::var dispatch (const juce::String& method, const juce::String& path, const juce::var& body)

@@ -1,5 +1,6 @@
 import { Mp3Encoder } from '@breezystack/lamejs';
 import { getDecodedAudioBuffer } from '../audio/audioStore';
+import { OfflineRenderNoteEvent, vstBridge } from '../audio/vstBridge';
 import {
   BEATS_PER_BAR,
   DawState,
@@ -11,6 +12,36 @@ import {
 import { midiToFrequency } from './music';
 
 export type AudioExportFormat = 'wav' | 'mp3';
+
+export interface AudioExportResult {
+  ok: boolean;
+  reason?: string;
+  hasVstWarning?: boolean;
+  vstRenderedCount?: number;
+  vstFallbackReason?: string;
+}
+
+function collectTrackOfflineEvents(track: Track): OfflineRenderNoteEvent[] {
+  const events: OfflineRenderNoteEvent[] = [];
+  for (const clip of track.clips) {
+    const totalClipBeats = getClipTotalBeats(clip);
+    const patternLen = Math.max(0.25, clip.lengthBeats);
+    for (let repOffset = 0; repOffset < totalClipBeats - 0.001; repOffset += patternLen) {
+      for (const note of clip.notes) {
+        if (note.startBeat >= patternLen - 0.001) continue;
+        const relStart = repOffset + note.startBeat;
+        if (relStart >= totalClipBeats - 0.001) continue;
+        const startBeat = Math.max(0, clip.startBeat + relStart);
+        const maxDurBeats = Math.min(patternLen - note.startBeat, totalClipBeats - relStart);
+        const durBeats = Math.max(0.02, Math.min(note.durationBeats, maxDurBeats));
+        const vel = Math.max(1, Math.min(127, Math.round(note.velocity)));
+        events.push({ beat: startBeat, channel: 1, pitch: note.pitch, velocity: vel, isNoteOn: true });
+        events.push({ beat: startBeat + durBeats, channel: 1, pitch: note.pitch, velocity: 0, isNoteOn: false });
+      }
+    }
+  }
+  return events;
+}
 
 function createImpulseResponse(
   ctx: BaseAudioContext,
@@ -361,7 +392,7 @@ function computeProjectBeats(tracks: Track[]): number {
 export async function exportProjectToAudioFile(
   state: DawState,
   format: AudioExportFormat
-): Promise<{ ok: boolean; reason?: string; hasVstWarning?: boolean }> {
+): Promise<AudioExportResult> {
   const anySolo = state.tracks.some((t) => t.solo);
   const activeTracks = state.tracks.filter((t) => !t.muted && (!anySolo || t.solo));
   const totalBeats = computeProjectBeats(activeTracks);
@@ -371,9 +402,14 @@ export async function exportProjectToAudioFile(
   }
 
   const secPerBeat = 60 / Math.max(40, state.bpm);
-  const tailSec = 1.25;
-  const durationSec = Math.min(600, totalBeats * secPerBeat + tailSec);
-  const sampleRate = 44100;
+  const tailSec = 1.5;
+  const durationSec = Math.min(300, totalBeats * secPerBeat + tailSec);
+
+  const hasVstTracks = activeTracks.some((t) => t.kind === 'vst');
+  const hostHealth = hasVstTracks ? await vstBridge.checkHealth() : { connected: false };
+  const sampleRate = hostHealth.connected && hostHealth.sampleRate && hostHealth.sampleRate >= 22050
+    ? Math.round(hostHealth.sampleRate)
+    : 44100;
   const totalFrames = Math.ceil(durationSec * sampleRate);
 
   const offline = new OfflineAudioContext(2, totalFrames, sampleRate);
@@ -403,10 +439,45 @@ export async function exportProjectToAudioFile(
   reverbMasterGain.connect(compressor);
 
   let hasVstWarning = false;
+  let vstRenderedCount = 0;
+  let vstFallbackReason: string | undefined;
 
   for (const track of activeTracks) {
     if (track.kind === 'vst') {
-      hasVstWarning = true;
+      const events = collectTrackOfflineEvents(track);
+      if (events.length === 0) continue;
+
+      if (hostHealth.connected) {
+        const renderRes = await vstBridge.renderTrackWav(track.id, state.bpm, durationSec, events);
+        if (renderRes.ok) {
+          try {
+            const decoded = await offline.decodeAudioData(renderRes.wav);
+            const src = offline.createBufferSource();
+            src.buffer = decoded;
+            const gain = offline.createGain();
+            // Match live VST headroom (~0.72 after masterGain=0.85) without crushing Vital's dynamics
+            gain.gain.value = Math.max(0, Math.min(1, track.volume)) * 0.85;
+            src.connect(gain);
+            gain.connect(masterGain);
+            src.start(0);
+            vstRenderedCount += 1;
+            continue;
+          } catch {
+            hasVstWarning = true;
+            vstFallbackReason = `Could not decode rendered VST3 audio for "${track.name}". Used preview sound instead.`;
+          }
+        } else {
+          hasVstWarning = true;
+          vstFallbackReason = renderRes.error.includes('Unknown route')
+            ? 'Update DompicSTUDIO desktop app to enable real VST3 export. Used preview sound for now.'
+            : `Could not render "${track.name}" from VST3 host (${renderRes.error}). Used preview sound instead.`;
+        }
+      } else {
+        hasVstWarning = true;
+        vstFallbackReason = 'VST3 host is not connected. Used preview sound for VST3 tracks.';
+      }
+
+      // Fallback to preview synth only when desktop VST3 host is unavailable or failed
       for (const clip of track.clips) {
         const totalClipBeats = getClipTotalBeats(clip);
         const patternLen = Math.max(0.25, clip.lengthBeats);
@@ -496,5 +567,5 @@ export async function exportProjectToAudioFile(
   document.body.removeChild(a);
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 
-  return { ok: true, hasVstWarning };
+  return { ok: true, hasVstWarning, vstRenderedCount, vstFallbackReason };
 }

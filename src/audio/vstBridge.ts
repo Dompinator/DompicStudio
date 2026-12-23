@@ -56,14 +56,16 @@ type MidiQueueEvent =
 
 const midiQueue: MidiQueueEvent[] = [];
 let midiQueueFlushing = false;
+let midiFlushScheduled = false;
 let batchEndpointSupported: boolean | null = null;
 
 async function flushMidiQueue(): Promise<void> {
+  midiFlushScheduled = false;
   if (midiQueueFlushing) return;
   midiQueueFlushing = true;
   try {
     while (midiQueue.length > 0) {
-      const batch = midiQueue.splice(0, 64);
+      const batch = midiQueue.splice(0, 128);
 
       if (batchEndpointSupported !== false) {
         const res = await fetchJson<{ ok: boolean }>(
@@ -133,7 +135,12 @@ function enqueueMidiEvent(ev: MidiQueueEvent): void {
     }
   }
   midiQueue.push(ev);
-  void flushMidiQueue();
+  if (!midiQueueFlushing && !midiFlushScheduled) {
+    midiFlushScheduled = true;
+    queueMicrotask(() => {
+      void flushMidiQueue();
+    });
+  }
 }
 
 export const vstBridge = {
@@ -327,7 +334,49 @@ export const vstBridge = {
       body: JSON.stringify({ playing, bpm, positionBeats }),
     }, 400);
   },
+
+  async renderTrackWav(
+    trackId: string,
+    bpm: number,
+    durationSec: number,
+    events: OfflineRenderNoteEvent[]
+  ): Promise<{ ok: true; wav: ArrayBuffer } | { ok: false; error: string }> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 180000);
+    try {
+      const res = await fetch(`${VST_HOST_URL}/api/track/render`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trackId, bpm, durationSec, events }),
+        signal: controller.signal,
+      });
+
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.ok && contentType.includes('audio/wav')) {
+        return { ok: true, wav: await res.arrayBuffer() };
+      }
+
+      let errorMsg = `Offline VST3 render failed (HTTP ${res.status}).`;
+      if (contentType.includes('application/json')) {
+        const data = (await res.json()) as { error?: string };
+        if (data?.error) errorMsg = data.error;
+      }
+      return { ok: false, error: errorMsg };
+    } catch {
+      return { ok: false, error: 'Could not reach VST3 host or offline render timed out.' };
+    } finally {
+      window.clearTimeout(timer);
+    }
+  },
 };
+
+export interface OfflineRenderNoteEvent {
+  beat: number;
+  channel: number;
+  pitch: number;
+  velocity: number;
+  isNoteOn: boolean;
+}
 
 export interface MidiOutputInfo {
   id: string;

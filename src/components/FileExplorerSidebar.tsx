@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -22,14 +22,95 @@ import {
   registerAudioBlob,
 } from '../audio/audioStore';
 import { audioEngine } from '../audio/audioEngine';
+import { snapBeat } from '../utils/music';
 
 export const DOMPIC_AUDIO_MIME = 'application/x-dompic-audio';
+
+interface ResolvedDropTarget {
+  trackId: string | null;
+  highlightId: string | 'new';
+  startBeat: number;
+  isExistingAudio: boolean;
+  label: string;
+}
+
+interface ActivePointerDrag {
+  item: ExplorerAudioItem;
+  startX: number;
+  startY: number;
+  active: boolean;
+}
+
+interface DragGhostState {
+  item: ExplorerAudioItem;
+  x: number;
+  y: number;
+  label: string;
+  valid: boolean;
+}
+
+function resolveAudioDropTarget(clientX: number, clientY: number): ResolvedDropTarget | null {
+  const el = document.elementFromPoint(clientX, clientY);
+  if (!el) return null;
+
+  const trackEl = el.closest<HTMLElement>('[data-drop-track-id]');
+  if (trackEl) {
+    const trackId = trackEl.dataset.dropTrackId ?? null;
+    const trackKind = trackEl.dataset.dropTrackKind ?? '';
+    const trackName = trackEl.dataset.dropTrackName ?? 'Sound Track';
+    const surface = trackEl.dataset.dropSurface ?? 'lane';
+    const isAudio = trackKind === 'audio';
+
+    let startBeat = 0;
+    if (surface === 'lane') {
+      const beatWidth = Number(trackEl.dataset.beatWidth) || 36;
+      const snap = Math.min(1, Number(trackEl.dataset.snapBeats) || 1);
+      const rect = trackEl.getBoundingClientRect();
+      const x = Math.max(0, clientX - rect.left);
+      startBeat = Math.max(0, snapBeat(x / beatWidth, snap));
+    }
+
+    return {
+      trackId: isAudio ? trackId : null,
+      highlightId: isAudio && trackId ? trackId : 'new',
+      startBeat,
+      isExistingAudio: isAudio,
+      label: isAudio ? `Add to "${trackName}"` : 'Create new Sound Track',
+    };
+  }
+
+  const newZone = el.closest<HTMLElement>('[data-drop-new="true"]');
+  if (newZone) {
+    const surface = newZone.dataset.dropSurface ?? 'empty';
+    let startBeat = 0;
+    if (surface === 'new-lane' || surface === 'timeline-bg') {
+      const beatWidth = Number(newZone.dataset.beatWidth) || 36;
+      const snap = Math.min(1, Number(newZone.dataset.snapBeats) || 1);
+      const rect = newZone.getBoundingClientRect();
+      const scrollOffset = surface === 'timeline-bg' ? newZone.scrollLeft : 0;
+      const x = Math.max(0, clientX - rect.left + scrollOffset);
+      startBeat = Math.max(0, snapBeat(x / beatWidth, snap));
+    }
+
+    return {
+      trackId: null,
+      highlightId: 'new',
+      startBeat,
+      isExistingAudio: false,
+      label: 'Create new Sound Track',
+    };
+  }
+
+  return null;
+}
 
 interface FileExplorerSidebarProps {
   items: ExplorerAudioItem[];
   onAddItems: (newItems: ExplorerAudioItem[]) => void;
   onRemoveItem: (id: string) => void;
   onQuickAddAudioClip: (item: ExplorerAudioItem) => void;
+  onDropAudioItem: (trackId: string | null, item: ExplorerAudioItem, startBeat: number) => void;
+  onAudioDragTargetChange: (targetId: string | 'new' | null) => void;
 }
 
 const MIN_WIDTH = 190;
@@ -41,6 +122,8 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
   onAddItems,
   onRemoveItem,
   onQuickAddAudioClip,
+  onDropAudioItem,
+  onAudioDragTargetChange,
 }) => {
   const [width, setWidth] = useState(0); // Hidden to the left until widened or opened
   const [lastOpenWidth, setLastOpenWidth] = useState(DEFAULT_WIDTH);
@@ -50,10 +133,83 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
   const [previewingId, setPreviewingId] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
+  const [dragGhost, setDragGhost] = useState<DragGhostState | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const addMenuRef = useRef<HTMLDivElement>(null);
+  const pointerDragRef = useRef<ActivePointerDrag | null>(null);
+  const onDropAudioItemRef = useRef(onDropAudioItem);
+  onDropAudioItemRef.current = onDropAudioItem;
+  const onAudioDragTargetChangeRef = useRef(onAudioDragTargetChange);
+  onAudioDragTargetChangeRef.current = onAudioDragTargetChange;
+
+  useEffect(() => {
+    const clearDrag = () => {
+      pointerDragRef.current = null;
+      document.body.style.cursor = '';
+      setDragGhost(null);
+      onAudioDragTargetChangeRef.current(null);
+    };
+
+    const handlePointerMove = (e: PointerEvent) => {
+      const drag = pointerDragRef.current;
+      if (!drag) return;
+      if (e.buttons === 0) {
+        clearDrag();
+        return;
+      }
+
+      if (!drag.active) {
+        if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 5) return;
+        drag.active = true;
+        document.body.style.cursor = 'grabbing';
+      }
+
+      const target = resolveAudioDropTarget(e.clientX, e.clientY);
+      onAudioDragTargetChangeRef.current(target ? target.highlightId : null);
+      setDragGhost({
+        item: drag.item,
+        x: e.clientX,
+        y: e.clientY,
+        label: target ? target.label : 'Drag onto a track or timeline',
+        valid: Boolean(target),
+      });
+    };
+
+    const handlePointerUp = (e: PointerEvent) => {
+      const drag = pointerDragRef.current;
+      if (!drag) return;
+
+      const wasActive = drag.active;
+      const draggedItem = drag.item;
+      clearDrag();
+
+      if (!wasActive) return;
+      const target = resolveAudioDropTarget(e.clientX, e.clientY);
+      if (target) {
+        onDropAudioItemRef.current(target.trackId, draggedItem, target.startBeat);
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && pointerDragRef.current) {
+        clearDrag();
+      }
+    };
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', clearDrag);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', clearDrag);
+      window.removeEventListener('keydown', handleKeyDown);
+      clearDrag();
+    };
+  }, []);
 
   const isOpen = width >= 80;
 
@@ -200,16 +356,21 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
     return (
       <div
         key={item.id}
-        draggable
-        onDragStart={(e) => {
-          e.dataTransfer.setData(DOMPIC_AUDIO_MIME, JSON.stringify(item));
-          e.dataTransfer.effectAllowed = 'copy';
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          if ((e.target as HTMLElement).closest('button')) return;
+          pointerDragRef.current = {
+            item,
+            startX: e.clientX,
+            startY: e.clientY,
+            active: false,
+          };
         }}
         onDoubleClick={() => onQuickAddAudioClip(item)}
-        className={`group flex items-center gap-1.5 py-1.5 pr-2 rounded-md hover:bg-[#222731] cursor-grab active:cursor-grabbing transition-colors ${
-          indented ? 'pl-6' : 'pl-2'
-        }`}
-        title={`Drag "${item.name}" onto a Sound Track (or double-click to add)`}
+        className={`group flex items-center gap-1.5 py-1.5 pr-2 rounded-md hover:bg-[#222731] cursor-grab active:cursor-grabbing transition-colors touch-none ${
+          dragGhost?.item.id === item.id ? 'bg-[#222731] ring-1 ring-[#4FA686]/60' : ''
+        } ${indented ? 'pl-6' : 'pl-2'}`}
+        title={`Drag "${item.name}" onto a Sound Track or timeline (or double-click to add)`}
       >
         <button
           type="button"
@@ -465,6 +626,31 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
           </button>
         )}
       </div>
+
+      {/* Floating drag preview pill (pointer-events-none so elementFromPoint hits the track/lane below) */}
+      {dragGhost && (
+        <div
+          className={`fixed z-[9999] pointer-events-none flex items-center gap-2 px-2.5 py-1.5 rounded-md shadow-2xl border backdrop-blur-sm max-w-[260px] ${
+            dragGhost.valid
+              ? 'bg-[#17231E]/95 border-[#4FA686]/80 text-[#ECEEF2]'
+              : 'bg-[#1A1E26]/95 border-[#3A4150] text-[#C5CBD6]'
+          }`}
+          style={{
+            left: dragGhost.x + 14,
+            top: dragGhost.y + 12,
+          }}
+        >
+          <FileAudio className={`w-3.5 h-3.5 shrink-0 ${dragGhost.valid ? 'text-[#6EE7B7]' : 'text-[#8E96A4]'}`} />
+          <div className="min-w-0">
+            <div className="text-[11.5px] font-medium truncate leading-tight">
+              {dragGhost.item.name}
+            </div>
+            <div className={`text-[10px] leading-tight mt-0.5 ${dragGhost.valid ? 'text-[#9BE2C6]' : 'text-[#8E96A4]'}`}>
+              {dragGhost.label}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

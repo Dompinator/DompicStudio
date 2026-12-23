@@ -81,6 +81,15 @@ struct TimedMidiEvent
     bool isNoteOn = false;
 };
 
+struct OfflineNoteEvent
+{
+    double beat = 0.0;
+    int channel = 1;
+    int pitch = 60;
+    int velocity = 0;
+    bool isNoteOn = false;
+};
+
 struct TrackSlot
 {
     juce::String trackId;
@@ -131,6 +140,13 @@ public:
     void setTrackVolume (const juce::String& trackId, float volume, bool muted);
     void pushMidiNote (const juce::String& trackId, int note, int velocity, bool isNoteOn, int channel, double delayMs = 0.0);
     void setTransport (bool playing, double bpm, double positionBeats);
+    bool renderTrackOffline (const juce::String& trackId,
+                             double bpm,
+                             double durationSec,
+                             const std::vector<OfflineNoteEvent>& events,
+                             juce::MemoryBlock& wavBytesOut,
+                             double& sampleRateOut,
+                             juce::String& errorOut);
 
     // AudioIODeviceCallback
     void audioDeviceIOCallbackWithContext (const float* const* inputChannelData,
@@ -177,7 +193,7 @@ private:
     juce::AudioPluginFormatManager formatManager;
     juce::KnownPluginList knownPlugins;
 
-    mutable juce::CriticalSection tracksLock;
+    mutable juce::ReadWriteLock tracksLock;
     std::map<juce::String, std::unique_ptr<TrackSlot>> tracks;
 
     juce::MidiBuffer audioBlockMidi;
@@ -188,4 +204,6 @@ private:
     std::atomic<double> transportBpm { 120.0 };
     std::atomic<double> transportBeats { 0.0 };
     std::atomic<int64_t> transportSamples { 0 };
+    std::atomic<bool> offlineRendering { false };
+    std::atomic<int> activeAudioCallbacks { 0 };
 };

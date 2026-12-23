@@ -154,6 +154,7 @@ export default function App() {
   const [selectedClipIds, setSelectedClipIds] = useState<Set<string>>(() => new Set());
   const [isExportingAudio, setIsExportingAudio] = useState(false);
   const [exportNotice, setExportNotice] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
+  const [externalAudioDropTarget, setExternalAudioDropTarget] = useState<string | 'new' | null>(null);
   const lastSavedSignatureRef = useRef<string>('');
   const saveTimerRef = useRef<number | null>(null);
   const loadedProjectHostRef = useRef<string | null>(null);
@@ -769,8 +770,10 @@ export default function App() {
         } else if (res.hasVstWarning) {
           showExportNotice(
             'info',
-            `Exported .${format}. External VST3 tracks were rendered using preview synth audio.`
+            `Exported .${format}. ${res.vstFallbackReason || 'External VST3 tracks used preview synth audio.'}`
           );
+        } else if ((res.vstRenderedCount ?? 0) > 0) {
+          showExportNotice('info', `Exported .${format} with real VST3 plugin audio.`);
         } else {
           showExportNotice('info', `Exported .${format} mixdown.`);
         }
@@ -809,7 +812,7 @@ export default function App() {
       void vstBridge.setTransport(true, stateRef.current.bpm, startBeat);
     }
 
-    const LOOKAHEAD_SEC = 0.09;
+    const LOOKAHEAD_SEC = 0.18;
 
     const tick = () => {
       const currentState = stateRef.current;
@@ -926,18 +929,23 @@ export default function App() {
       s.lastScheduledBeat = Math.max(s.lastScheduledBeat, windowEndBeat);
     };
 
-    const animate = () => {
+    let lastUiUpdateMs = 0;
+    const animate = (ts: number) => {
       const currentState = stateRef.current;
       const secPerBeat = 60 / Math.max(40, currentState.bpm);
       const audioNow = audioEngine.getCurrentTime();
       const beat = Math.max(0, s.anchorBeat + (audioNow - s.anchorTime) / secPerBeat);
       playheadRef.current = beat;
-      setPlayheadBeat(beat);
+      // Throttle full-app React re-renders (~30fps) so UI never starves audio scheduling
+      if (ts - lastUiUpdateMs >= 33) {
+        lastUiUpdateMs = ts;
+        setPlayheadBeat(beat);
+      }
       s.rafId = window.requestAnimationFrame(animate);
     };
 
     tick();
-    s.timerId = window.setInterval(tick, 25);
+    s.timerId = window.setInterval(tick, 20);
     s.rafId = window.requestAnimationFrame(animate);
   }, [hostStatus.connected, stopScheduler]);
 
@@ -2298,6 +2306,8 @@ export default function App() {
           onAddItems={handleAddExplorerItems}
           onRemoveItem={handleRemoveExplorerItem}
           onQuickAddAudioClip={handleQuickAddAudioClip}
+          onDropAudioItem={handleDropAudioItem}
+          onAudioDragTargetChange={setExternalAudioDropTarget}
         />
 
         <TrackTimelineScene
@@ -2353,6 +2363,7 @@ export default function App() {
           onSeekBeat={handleSeekBeat}
           vstLoadStates={vstLoadStates}
           onOpenVstWindow={(trackId) => void handleOpenVstWindow(trackId)}
+          externalAudioDropTarget={externalAudioDropTarget}
         />
       </div>
 

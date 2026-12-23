@@ -77,6 +77,7 @@ interface TrackTimelineSceneProps {
   onSeekBeat: (beat: number) => void;
   vstLoadStates?: Record<string, { status: 'loading' | 'loaded' | 'error'; error?: string }>;
   onOpenVstWindow?: (trackId: string) => void;
+  externalAudioDropTarget?: string | 'new' | null;
 }
 
 const DEFAULT_BEAT_WIDTH = 36;
@@ -188,6 +189,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   onSeekBeat,
   vstLoadStates,
   onOpenVstWindow,
+  externalAudioDropTarget = null,
 }) => {
   const [beatWidth, setBeatWidth] = useState(DEFAULT_BEAT_WIDTH);
   const [isPanning, setIsPanning] = useState(false);
@@ -199,6 +201,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   const [dropTargetId, setDropTargetId] = useState<string | 'new' | null>(null);
   const [midiHoverTarget, setMidiHoverTarget] = useState<{ trackId: string; blocked: boolean } | null>(null);
   const [marquee, setMarquee] = useState<{ startX: number; startY: number; currentX: number; currentY: number } | null>(null);
+  const activeDropTargetId = externalAudioDropTarget ?? dropTargetId;
 
   const timelineScrollRef = useRef<HTMLDivElement>(null);
   const lanesContainerRef = useRef<HTMLDivElement>(null);
@@ -573,14 +576,22 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   const hasAudioDrag = (e: React.DragEvent) =>
     hasInternalAudioDrag(e) || e.dataTransfer.types.includes('Files');
 
-  const handleDropAudio = async (e: React.DragEvent<HTMLDivElement>, targetTrackId: string | null) => {
+  const handleDropAudio = async (
+    e: React.DragEvent<HTMLDivElement>,
+    targetTrackId: string | null,
+    options?: { forceZeroBeat?: boolean; includeScrollLeft?: boolean }
+  ) => {
     e.preventDefault();
     e.stopPropagation();
     setDropTargetId(null);
 
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = Math.max(0, e.clientX - rect.left);
-    const startBeat = Math.max(0, snapBeat(x / beatWidth, Math.min(1, snapBeats)));
+    let startBeat = 0;
+    if (!options?.forceZeroBeat) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const scrollOffset = options?.includeScrollLeft ? e.currentTarget.scrollLeft : 0;
+      const x = Math.max(0, e.clientX - rect.left + scrollOffset);
+      startBeat = Math.max(0, snapBeat(x / beatWidth, Math.min(1, snapBeats)));
+    }
 
     const internalRaw = e.dataTransfer.getData(DOMPIC_AUDIO_MIME);
     if (internalRaw) {
@@ -792,15 +803,38 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
         {/* Track Headers List */}
         <div
           ref={trackListScrollRef}
+          data-drop-new="true"
+          data-drop-surface="header-new"
           onScroll={(e) => {
             if (timelineScrollRef.current && Math.abs(timelineScrollRef.current.scrollTop - e.currentTarget.scrollTop) > 1) {
               timelineScrollRef.current.scrollTop = e.currentTarget.scrollTop;
             }
           }}
+          onDragOver={(e) => {
+            if (hasAudioDrag(e)) {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'copy';
+              setDropTargetId('new');
+            }
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null) && dropTargetId === 'new') {
+              setDropTargetId(null);
+            }
+          }}
+          onDrop={(e) => {
+            if (hasAudioDrag(e)) {
+              void handleDropAudio(e, null, { forceZeroBeat: true });
+            }
+          }}
           className="flex-1 overflow-y-auto daw-scroll divide-y divide-[#2B303A]"
         >
           {tracks.length === 0 ? (
-            <div className="px-4 py-10 text-center">
+            <div
+              className={`px-4 py-10 text-center min-h-full transition-colors ${
+                activeDropTargetId === 'new' ? 'bg-[#4FA686]/10 ring-1 ring-inset ring-[#4FA686]/50' : ''
+              }`}
+            >
               <p className="text-xs text-[#8E96A4] leading-relaxed">
                 No tracks yet. Click <span className="text-[#ECEEF2] font-medium">+</span> above to add an Instrument, Sound Track, or VST3 plugin.
               </p>
@@ -808,12 +842,37 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
           ) : (
             tracks.map((track) => {
               const isSelected = track.id === selectedTrackId;
+              const isHeaderDropTarget = activeDropTargetId === track.id;
               return (
                 <div
                   key={track.id}
+                  data-drop-track-id={track.id}
+                  data-drop-track-kind={track.kind}
+                  data-drop-track-name={track.name}
+                  data-drop-surface="header"
                   onClick={() => onSelectTrack(track.id)}
+                  onDragOver={(e) => {
+                    if (hasAudioDrag(e)) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      e.dataTransfer.dropEffect = 'copy';
+                      setDropTargetId(track.kind === 'audio' ? track.id : 'new');
+                    }
+                  }}
+                  onDragLeave={() => {
+                    if (dropTargetId === track.id) setDropTargetId(null);
+                  }}
+                  onDrop={(e) => {
+                    if (hasAudioDrag(e)) {
+                      void handleDropAudio(e, track.id, { forceZeroBeat: true });
+                    }
+                  }}
                   className={`px-3 py-2 flex flex-col justify-between transition-colors cursor-pointer group ${
-                    isSelected ? 'bg-[#222731]' : 'bg-[#181B21] hover:bg-[#1D2129]'
+                    isHeaderDropTarget
+                      ? 'bg-[#4FA686]/20 ring-1 ring-inset ring-[#4FA686]/80'
+                      : isSelected
+                      ? 'bg-[#222731]'
+                      : 'bg-[#181B21] hover:bg-[#1D2129]'
                   }`}
                   style={{ height: TRACK_HEIGHT }}
                 >
@@ -965,6 +1024,10 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
       {/* Right Arrangement Timeline Canvas (supports Ctrl+Scroll zoom & middle-mouse pan) */}
       <div
         ref={timelineScrollRef}
+        data-drop-new="true"
+        data-drop-surface="timeline-bg"
+        data-beat-width={beatWidth}
+        data-snap-beats={snapBeats}
         onPointerDown={handleTimelinePointerDown}
         onAuxClick={(e) => {
           if (e.button === 1) e.preventDefault();
@@ -978,18 +1041,24 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
           if (hasAudioDrag(e)) {
             e.preventDefault();
             e.dataTransfer.dropEffect = 'copy';
+            setDropTargetId('new');
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null) && dropTargetId === 'new') {
+            setDropTargetId(null);
           }
         }}
         onDrop={(e) => {
           if (hasAudioDrag(e)) {
-            void handleDropAudio(e, null);
+            void handleDropAudio(e, null, { includeScrollLeft: true });
           }
         }}
         className={`flex-1 min-w-0 overflow-auto daw-scroll relative bg-[#111317] ${
           isPanning ? 'cursor-grabbing' : ''
         }`}
       >
-        <div className="relative" style={{ width: Math.max(gridWidthPx, 960), minHeight: '100%' }}>
+        <div className="relative flex flex-col" style={{ width: Math.max(gridWidthPx, 960), minHeight: '100%' }}>
           {/* Bar Ruler */}
           <div
             className="h-9 sticky top-0 z-20 bg-[#15181E] border-b border-[#2B303A] cursor-pointer flex items-end"
@@ -1032,16 +1101,19 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
           {/* Empty State when no tracks exist */}
           {tracks.length === 0 ? (
             <div
+              data-drop-new="true"
+              data-drop-surface="empty"
               onDragOver={(e) => {
                 if (hasAudioDrag(e)) {
                   e.preventDefault();
+                  e.stopPropagation();
                   setDropTargetId('new');
                 }
               }}
               onDragLeave={() => setDropTargetId(null)}
-              onDrop={(e) => void handleDropAudio(e, null)}
-              className={`flex flex-col items-center justify-center py-20 px-6 text-center transition-colors ${
-                dropTargetId === 'new' ? 'bg-[#4FA686]/10 ring-1 ring-inset ring-[#4FA686]/60' : ''
+              onDrop={(e) => void handleDropAudio(e, null, { forceZeroBeat: true })}
+              className={`flex-1 min-h-[320px] flex flex-col items-center justify-center py-20 px-6 text-center transition-colors ${
+                activeDropTargetId === 'new' ? 'bg-[#4FA686]/12 ring-2 ring-inset ring-[#4FA686]/70' : ''
               }`}
             >
               <h2 className="text-lg font-semibold text-[#ECEEF2] tracking-tight">
@@ -1117,7 +1189,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
               {/* Track Lanes */}
               {tracks.map((track, trackIndex) => {
                 const isSelectedTrack = track.id === selectedTrackId;
-                const isDropTarget = dropTargetId === track.id;
+                const isDropTarget = activeDropTargetId === track.id;
                 const isMidiHover = midiHoverTarget?.trackId === track.id;
                 const isMidiBlocked = isMidiHover && midiHoverTarget.blocked;
                 const audioClips = track.audioClips ?? [];
@@ -1125,6 +1197,12 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                 return (
                   <div
                     key={track.id}
+                    data-drop-track-id={track.id}
+                    data-drop-track-kind={track.kind}
+                    data-drop-track-name={track.name}
+                    data-drop-surface="lane"
+                    data-beat-width={beatWidth}
+                    data-snap-beats={snapBeats}
                     onClick={(e) => {
                       if (!e.shiftKey) {
                         onSelectTrack(track.id);
@@ -1485,6 +1563,10 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
 
               {/* Drop zone below existing tracks to create a new Sound Track */}
               <div
+                data-drop-new="true"
+                data-drop-surface="new-lane"
+                data-beat-width={beatWidth}
+                data-snap-beats={snapBeats}
                 onDragOver={(e) => {
                   if (hasAudioDrag(e)) {
                     e.preventDefault();
@@ -1496,13 +1578,13 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                   if (dropTargetId === 'new') setDropTargetId(null);
                 }}
                 onDrop={(e) => void handleDropAudio(e, null)}
-                className={`h-24 px-4 flex items-center text-xs transition-colors ${
-                  dropTargetId === 'new'
+                className={`min-h-[160px] px-4 flex items-center text-xs font-medium transition-colors ${
+                  activeDropTargetId === 'new'
                     ? 'bg-[#4FA686]/15 border-b border-dashed border-[#4FA686] text-[#9BE2C6]'
                     : 'text-transparent'
                 }`}
               >
-                {dropTargetId === 'new' ? 'Drop audio (.mp3/.wav/.ogg) or MIDI (.mid) here' : ''}
+                {activeDropTargetId === 'new' ? 'Drop audio (.mp3/.wav/.ogg) to create a new Sound Track (or .mid for MIDI)' : ''}
               </div>
 
               {/* Shift+Drag Selection Marquee across MIDI clips */}
