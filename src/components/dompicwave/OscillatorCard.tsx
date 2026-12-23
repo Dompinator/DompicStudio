@@ -1,5 +1,6 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { ChevronLeft, ChevronRight, Pencil } from 'lucide-react';
+import { dompicModRuntime } from '../../audio/dompicModRuntime';
 import {
   CustomWavetableDef,
   DompicModRoute,
@@ -11,6 +12,7 @@ import {
   evaluateOscSample,
   getOscWavetableLabel,
 } from '../../types/dompicWave';
+import { useDompicWaveUi } from './DompicWaveContext';
 import { RotaryKnob } from './RotaryKnob';
 
 interface OscillatorCardProps {
@@ -52,9 +54,38 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
   onDropModSource,
   onRemoveMod,
 }) => {
+  const { trackId, params, bpm, theme } = useDompicWaveUi();
   const oscNum = index + 1;
   const prefix = `osc${oscNum}` as 'osc1' | 'osc2' | 'osc3';
   const waveBoxRef = useRef<HTMLDivElement>(null);
+  const wtModIndicatorRef = useRef<HTMLDivElement>(null);
+  const accent = theme.buttonAccent;
+
+  const wtTargetId = `${prefix}.wtPos` as DompicModTargetId;
+  const pitchTargetId = `${prefix}.pitchSemis` as DompicModTargetId;
+  const hasWtMod = mods.some((m) => m.target === wtTargetId);
+  const hasPitchMod = mods.some((m) => m.target === pitchTargetId);
+
+  // Live animated marker on the vertical wavetable slider when modulated
+  useEffect(() => {
+    if (!hasWtMod || !trackId || !params) {
+      if (wtModIndicatorRef.current) wtModIndicatorRef.current.style.opacity = '0';
+      return;
+    }
+    let rafId = 0;
+    const tick = () => {
+      const el = wtModIndicatorRef.current;
+      if (el) {
+        const delta = dompicModRuntime.computeTargetModDelta(wtTargetId, params, trackId, bpm);
+        const effPos = Math.max(0, Math.min(1, osc.wtPos + delta));
+        el.style.opacity = '1';
+        el.style.bottom = `${Math.max(2, Math.min(94, effPos * 100))}%`;
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [hasWtMod, trackId, params, bpm, osc.wtPos, wtTargetId]);
 
   const wavePath = useMemo(() => {
     const w = 220;
@@ -75,7 +106,6 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
     return { linePath, fillPath };
   }, [osc]);
 
-  // Built-in wavetable choices (only 1 Basic Shapes wavetable + Init + user saved custom wavetables)
   const wavetableOptions = useMemo(() => {
     const opts: Array<{ id: string; name: string; samples?: number[] }> = [
       { id: 'basic', name: 'Basic Shapes' },
@@ -109,7 +139,10 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
   const cycleWarp = (dir: -1 | 1) => {
     const idx = WARP_OPTIONS.findIndex((w) => w.id === osc.warpMode);
     const next = WARP_OPTIONS[(idx + dir + WARP_OPTIONS.length) % WARP_OPTIONS.length];
-    onChange({ warpMode: next.id });
+    onChange({
+      warpMode: next.id,
+      warpAmount: next.id !== 'none' && osc.warpAmount < 0.05 ? 0.45 : osc.warpAmount,
+    });
   };
 
   const handleDragInt = (
@@ -164,23 +197,33 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
 
   return (
     <div
-      className={`rounded-md border border-[#243552] bg-[#152036] flex items-stretch overflow-hidden transition-opacity ${
+      className={`rounded-md border flex items-stretch overflow-hidden transition-opacity ${
         osc.enabled ? 'opacity-100' : 'opacity-60'
       }`}
+      style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
     >
-      {/* Left Power + Vertical OSC Label Strip (RED) */}
+      {/* Left Power + Vertical OSC Label Strip */}
       <button
         type="button"
         onClick={() => onChange({ enabled: !osc.enabled })}
-        className="w-7 shrink-0 bg-[#10192B] border-r border-[#243552] flex flex-col items-center justify-between py-2 hover:bg-[#192640] transition-colors"
+        className="w-7 shrink-0 border-r flex flex-col items-center justify-between py-2 transition-colors"
+        style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
         title={`Toggle Oscillator ${oscNum}`}
       >
         <span
-          className={`w-3 h-3 rounded-full border transition-colors ${
+          className="w-3 h-3 rounded-full border transition-colors"
+          style={
             osc.enabled
-              ? 'bg-[#EF4444] border-[#FCA5A5] shadow-[0_0_8px_rgba(239,68,68,0.75)]'
-              : 'bg-[#0C1424] border-[#3B527A]'
-          }`}
+              ? {
+                  backgroundColor: accent,
+                  borderColor: '#FFFFFF',
+                  boxShadow: `0 0 8px ${accent}`,
+                }
+              : {
+                  backgroundColor: theme.bgPrimary,
+                  borderColor: theme.borderColor,
+                }
+          }
         />
         <span className="text-[10px] font-bold tracking-widest text-[#94A3B8] [writing-mode:vertical-rl] rotate-180 select-none">
           OSC {oscNum}
@@ -189,15 +232,34 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
       </button>
 
       {/* Left Pitch / Level / Pan / Destination */}
-      <div className="w-[118px] shrink-0 p-1.5 flex flex-col justify-between border-r border-[#1E2D45]">
-        <div className="bg-[#0C1424] border border-[#1E2D45] rounded px-1.5 py-0.5 flex items-center justify-between text-[11px] font-mono tabular-nums">
+      <div
+        className="w-[118px] shrink-0 p-1.5 flex flex-col justify-between border-r"
+        style={{ borderColor: theme.borderColor }}
+      >
+        <div
+          className="border rounded px-1.5 py-0.5 flex items-center justify-between text-[11px] font-mono tabular-nums relative"
+          style={{
+            backgroundColor: theme.bgDeep,
+            borderColor: hasPitchMod ? theme.modColor : theme.borderColor,
+          }}
+          data-mod-target={pitchTargetId}
+          onDragOver={(e) => {
+            if (!draggingModSource) return;
+            e.preventDefault();
+          }}
+          onDrop={(e) => {
+            if (!draggingModSource) return;
+            e.preventDefault();
+            onDropModSource(draggingModSource, pitchTargetId);
+          }}
+          title="Pitch semitones (-24..+24) · Drag LFO/ENV onto pitch for vibrato or pitch drops"
+        >
           <span
             onPointerDown={(e) =>
               handleDragInt(e, osc.pitchSemis, -24, 24, 6, (v) => onChange({ pitchSemis: v }))
             }
             onDoubleClick={() => onChange({ pitchSemis: 0 })}
-            className="cursor-ns-resize text-[#F1F5F9] hover:text-[#F87171] px-1"
-            title="Pitch semitones (-24..+24, drag up/down, double-click reset)"
+            className="cursor-ns-resize text-[#F1F5F9] px-1"
           >
             {osc.pitchSemis > 0 ? `+${osc.pitchSemis}` : osc.pitchSemis}
           </span>
@@ -207,8 +269,7 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
               handleDragInt(e, osc.fineCents, -100, 100, 3, (v) => onChange({ fineCents: v }))
             }
             onDoubleClick={() => onChange({ fineCents: 0 })}
-            className="cursor-ns-resize text-[#CBD5E1] hover:text-[#F87171] px-1"
-            title="Fine tune cents (-100..+100, drag up/down, double-click reset)"
+            className="cursor-ns-resize text-[#CBD5E1] px-1"
           >
             {osc.fineCents}
           </span>
@@ -222,7 +283,7 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
             max={1}
             defaultValue={0.78}
             size={32}
-            accentColor="#EF4444"
+            accentColor={accent}
             formatValue={(v) => `${Math.round(v * 100)}%`}
             onChange={(v) => onChange({ level: v })}
             modTargetId={`${prefix}.level` as DompicModTargetId}
@@ -238,7 +299,7 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
             max={1}
             defaultValue={0}
             size={32}
-            accentColor="#EF4444"
+            accentColor={accent}
             formatValue={(v) =>
               Math.abs(v) < 0.03 ? 'C' : v < 0 ? `L${Math.round(-v * 100)}` : `R${Math.round(v * 100)}`
             }
@@ -251,7 +312,10 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
           />
         </div>
 
-        <div className="h-5 bg-[#0C1424] border border-[#1E2D45] rounded flex items-center justify-between px-1 text-[9px] font-semibold text-[#CBD5E1]">
+        <div
+          className="h-5 border rounded flex items-center justify-between px-1 text-[9px] font-semibold text-[#CBD5E1]"
+          style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+        >
           <button
             type="button"
             onClick={() => cycleDest(-1)}
@@ -273,14 +337,21 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
       </div>
 
       {/* Center Wavetable Display + Pen Button + Vertical Frame Slider */}
-      <div className="flex-1 min-w-[160px] p-1.5 flex items-stretch gap-1.5 border-r border-[#1E2D45]">
+      <div
+        className="flex-1 min-w-[155px] p-1.5 flex items-stretch gap-1.5 border-r"
+        style={{ borderColor: theme.borderColor }}
+      >
         <div
           ref={waveBoxRef}
           onPointerDown={handleWaveScrub}
-          className="flex-1 bg-[#0C1424] border border-[#1E2D45] rounded flex flex-col justify-between overflow-hidden cursor-ns-resize relative"
+          className="flex-1 border rounded flex flex-col justify-between overflow-hidden cursor-ns-resize relative"
+          style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
           title="Drag vertically to morph Basic Shapes, or click the Pen icon to draw your own wavetable"
         >
-          <div className="h-5 px-2 bg-[#10192B] border-b border-[#1E2D45] flex items-center justify-between text-[10px]">
+          <div
+            className="h-5 px-2 border-b flex items-center justify-between text-[10px]"
+            style={{ backgroundColor: theme.bgPrimary, borderColor: theme.borderColor }}
+          >
             <button
               type="button"
               onPointerDown={(e) => e.stopPropagation()}
@@ -310,16 +381,17 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
 
           <div className="flex-1 relative flex items-center justify-center px-1">
             <svg viewBox="0 0 220 76" preserveAspectRatio="none" className="w-full h-full">
-              <line x1={0} y1={38} x2={220} y2={38} stroke="#1D2C46" strokeWidth={1} />
-              <line x1={110} y1={0} x2={110} y2={76} stroke="#17243B" strokeWidth={1} />
+              <line x1={0} y1={38} x2={220} y2={38} stroke={theme.borderColor} strokeWidth={0.8} opacity={0.7} />
+              <line x1={110} y1={0} x2={110} y2={76} stroke={theme.borderColor} strokeWidth={0.7} opacity={0.5} />
               <path
                 d={wavePath.fillPath}
-                fill={osc.enabled ? 'rgba(239, 68, 68, 0.28)' : 'rgba(100,116,139,0.08)'}
+                fill={osc.enabled ? accent : '#475569'}
+                fillOpacity={osc.enabled ? 0.24 : 0.08}
               />
               <path
                 d={wavePath.linePath}
                 fill="none"
-                stroke={osc.enabled ? '#F87171' : '#475569'}
+                stroke={osc.enabled ? accent : '#475569'}
                 strokeWidth={1.8}
               />
             </svg>
@@ -331,7 +403,8 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
                 e.stopPropagation();
                 onOpenWaveEditor(index);
               }}
-              className="absolute bottom-1 right-1 w-5 h-5 rounded bg-[#152036] border border-[#243552] text-[#94A3B8] hover:text-white hover:border-[#EF4444] flex items-center justify-center transition-colors"
+              className="absolute bottom-1 right-1 w-5 h-5 rounded border text-[#94A3B8] hover:text-white flex items-center justify-center transition-colors"
+              style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
               title={`Draw custom wavetable for OSC ${oscNum}`}
               aria-label={`Edit custom wavetable for OSC ${oscNum}`}
             >
@@ -340,10 +413,14 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
           </div>
         </div>
 
-        {/* Vertical Wavetable Frame Slider (RED) */}
+        {/* Vertical Wavetable Frame Slider + Live Mod Marker */}
         <div
-          className="w-3.5 bg-[#090F1D] border border-[#1E2D45] rounded relative flex flex-col justify-end overflow-hidden cursor-ns-resize"
-          data-mod-target={`${prefix}.wtPos`}
+          className="w-3.5 border rounded relative flex flex-col justify-end overflow-hidden cursor-ns-resize"
+          style={{
+            backgroundColor: theme.bgDeep,
+            borderColor: hasWtMod ? theme.modColor : theme.borderColor,
+          }}
+          data-mod-target={wtTargetId}
           onDragOver={(e) => {
             if (!draggingModSource) return;
             e.preventDefault();
@@ -351,7 +428,7 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
           onDrop={(e) => {
             if (!draggingModSource) return;
             e.preventDefault();
-            onDropModSource(draggingModSource, `${prefix}.wtPos` as DompicModTargetId);
+            onDropModSource(draggingModSource, wtTargetId);
           }}
           onPointerDown={(e) => {
             if (e.button !== 0) return;
@@ -377,21 +454,29 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
           title={`Wavetable Position: ${Math.round(osc.wtPos * 100)}%`}
         >
           <div
-            className="w-full bg-gradient-to-t from-[#DC2626] to-[#FCA5A5] transition-all duration-75"
-            style={{ height: `${Math.max(4, osc.wtPos * 100)}%` }}
+            className="w-full transition-all duration-75"
+            style={{ height: `${Math.max(4, osc.wtPos * 100)}%`, backgroundColor: accent }}
+          />
+          <div
+            ref={wtModIndicatorRef}
+            className="absolute left-0 right-0 h-1 pointer-events-none"
+            style={{ backgroundColor: theme.modColor, opacity: 0, boxShadow: `0 0 6px ${theme.modColor}` }}
           />
         </div>
       </div>
 
-      {/* Right Unison & Phase / Warp Block */}
-      <div className="w-[144px] shrink-0 p-1.5 flex flex-col justify-between">
-        <div className="grid grid-cols-2 gap-1.5">
-          <div className="bg-[#0C1424] border border-[#1E2D45] rounded px-1.5 py-0.5 flex items-center justify-between text-[10px] font-mono tabular-nums">
+      {/* Right Unison, Phase & Warp Controls */}
+      <div className="w-[154px] shrink-0 p-1.5 flex flex-col justify-between">
+        <div className="grid grid-cols-2 gap-1">
+          <div
+            className="border rounded px-1.5 py-0.5 flex items-center justify-between text-[10px] font-mono tabular-nums"
+            style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+          >
             <span
               onPointerDown={(e) =>
                 handleDragInt(e, osc.unisonVoices, 1, 8, 12, (v) => onChange({ unisonVoices: v }))
               }
-              className="cursor-ns-resize text-[#F1F5F9] hover:text-[#F87171]"
+              className="cursor-ns-resize text-[#F1F5F9]"
               title="Unison voices (1v..8v, drag up/down)"
             >
               {osc.unisonVoices}v
@@ -399,9 +484,12 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
             <span className="text-[#94A3B8]">{Math.round(osc.unisonDetune * 100)}%</span>
           </div>
 
-          <div className="bg-[#0C1424] border border-[#1E2D45] rounded px-1.5 py-0.5 flex items-center justify-between text-[10px] font-mono tabular-nums">
-            <span className="text-[#F1F5F9]">{Math.round(osc.phase * 360)}</span>
-            <span className="text-[#94A3B8]">{Math.round(osc.phaseRand * 100)}%</span>
+          <div
+            className="border rounded px-1.5 py-0.5 flex items-center justify-between text-[10px] font-mono tabular-nums"
+            style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+          >
+            <span className="text-[#F1F5F9]">{Math.round(osc.phase * 360)}°</span>
+            <span className="text-[#94A3B8]">{Math.round(osc.warpAmount * 100)}%</span>
           </div>
         </div>
 
@@ -412,8 +500,8 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
             min={0}
             max={1}
             defaultValue={0}
-            size={32}
-            accentColor="#EF4444"
+            size={28}
+            accentColor={accent}
             formatValue={(v) => `${Math.round(v * 100)}%`}
             onChange={(v) => onChange({ unisonDetune: v })}
             modTargetId={`${prefix}.unisonDetune` as DompicModTargetId}
@@ -428,15 +516,34 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
             min={0}
             max={1}
             defaultValue={0.5}
-            size={32}
-            accentColor="#EF4444"
+            size={28}
+            accentColor={accent}
             formatValue={(v) => `${Math.round(v * 360)}°`}
             onChange={(v) => onChange({ phase: v })}
+          />
+          <RotaryKnob
+            label="WARP"
+            value={osc.warpAmount}
+            min={0}
+            max={1}
+            defaultValue={0}
+            size={28}
+            accentColor={accent}
+            formatValue={(v) => `${Math.round(v * 100)}%`}
+            onChange={(v) => onChange({ warpAmount: v })}
+            modTargetId={`${prefix}.warpAmount` as DompicModTargetId}
+            activeMods={mods}
+            draggingModSource={draggingModSource}
+            onDropModSource={onDropModSource}
+            onRemoveMod={onRemoveMod}
           />
         </div>
 
         <div className="grid grid-cols-2 gap-1">
-          <div className="h-5 bg-[#0C1424] border border-[#1E2D45] rounded flex items-center justify-between px-1 text-[9px] font-medium text-[#CBD5E1]">
+          <div
+            className="h-5 border rounded flex items-center justify-between px-1 text-[9px] font-medium text-[#CBD5E1]"
+            style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+          >
             <button
               type="button"
               onClick={() => cycleWarp(-1)}
@@ -455,7 +562,10 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
               <ChevronRight className="w-2.5 h-2.5" />
             </button>
           </div>
-          <div className="h-5 bg-[#0C1424] border border-[#1E2D45] rounded flex items-center justify-center text-[9px] font-mono text-[#94A3B8]">
+          <div
+            className="h-5 border rounded flex items-center justify-center text-[9px] font-mono text-[#94A3B8]"
+            style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+          >
             {osc.unisonVoices > 1 ? `${osc.unisonVoices} Voices` : 'Mono'}
           </div>
         </div>

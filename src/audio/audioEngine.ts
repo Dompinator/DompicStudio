@@ -9,6 +9,7 @@ import {
 } from '../types/daw';
 import { midiToFrequency } from '../utils/music';
 import { getDecodedAudioBuffer } from './audioStore';
+import { dompicModRuntime } from './dompicModRuntime';
 import { DompicWaveFxBus, spawnDompicWaveVoice } from './dompicWaveEngine';
 import { spawnInstrumentVoice } from './instruments';
 import { vstBridge, webMidiManager } from './vstBridge';
@@ -45,16 +46,20 @@ class StudioAudioEngine {
     this.currentBpm = Math.max(40, Math.min(240, bpm || 120));
   }
 
+  getBpm(): number {
+    return this.currentBpm;
+  }
+
   private getOrUpdateDompicBus(track: Track): DompicWaveFxBus {
     const ctx = this.ensureContext();
     const target = this.compressor ?? ctx.destination;
     const params = getTrackDompicWaveParams(track);
     let bus = this.dompicBuses.get(track.id);
     if (!bus) {
-      bus = new DompicWaveFxBus(ctx, target, params.fx, this.currentBpm, params.masterGain);
+      bus = new DompicWaveFxBus(ctx, target, params.fx, this.currentBpm, params.masterGain, params);
       this.dompicBuses.set(track.id, bus);
     } else {
-      bus.update(params.fx, this.currentBpm, params.masterGain);
+      bus.update(params.fx, this.currentBpm, params.masterGain, false, params);
     }
     return bus;
   }
@@ -65,7 +70,7 @@ class StudioAudioEngine {
     const bus = this.dompicBuses.get(track.id);
     if (bus) {
       const params = getTrackDompicWaveParams(track);
-      bus.update(params.fx, this.currentBpm, params.masterGain);
+      bus.update(params.fx, this.currentBpm, params.masterGain, false, params);
     }
   }
 
@@ -79,6 +84,11 @@ class StudioAudioEngine {
 
   getDompicWaveAnalyser(trackId: string): AnalyserNode | null {
     return this.dompicBuses.get(trackId)?.analyser ?? null;
+  }
+
+  ensureDompicWaveAnalyser(track: Track): AnalyserNode | null {
+    if (track.kind !== 'dompicwave') return null;
+    return this.getOrUpdateDompicBus(track).analyser;
   }
 
   private ensureContext(): AudioContext {
@@ -193,6 +203,7 @@ class StudioAudioEngine {
       const ctx = this.ensureContext();
       const bus = this.getOrUpdateDompicBus(track);
       const dwParams = getTrackDompicWaveParams(track);
+      dompicModRuntime.recordNoteOn(track.id, pitch, velocity);
       const voice = spawnDompicWaveVoice(
         ctx,
         bus.input,
@@ -217,6 +228,9 @@ class StudioAudioEngine {
     if (voice) {
       voice.stop(false);
       this.activeVoices.delete(voiceKey);
+    }
+    if (track.kind === 'dompicwave') {
+      dompicModRuntime.recordNoteOff(track.id, pitch);
     }
     if (track.kind === 'vst') {
       if (this.desktopHostConnected) {
@@ -279,6 +293,8 @@ class StudioAudioEngine {
     if (track.kind === 'dompicwave') {
       const bus = this.getOrUpdateDompicBus(track);
       const dwParams = getTrackDompicWaveParams(track);
+      const delayMs = Math.max(0, (safeStart - ctx.currentTime) * 1000);
+      dompicModRuntime.recordNoteOn(track.id, pitch, velocity, delayMs, safeDur * 1000);
       const voice = spawnDompicWaveVoice(
         ctx,
         bus.input,
@@ -371,6 +387,7 @@ class StudioAudioEngine {
 
   stopAllVoices(includeNativeVst = true): void {
     this.playbackGeneration += 1;
+    dompicModRuntime.clearAll();
     this.scheduledTimers.forEach((id) => window.clearTimeout(id));
     this.scheduledTimers.clear();
 

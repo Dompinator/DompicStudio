@@ -1,5 +1,6 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { dompicModRuntime } from '../../audio/dompicModRuntime';
 import {
   DompicFilterParams,
   DompicFilterType,
@@ -7,6 +8,7 @@ import {
   DompicModSourceId,
   DompicModTargetId,
 } from '../../types/dompicWave';
+import { useDompicWaveUi } from './DompicWaveContext';
 import { RotaryKnob } from './RotaryKnob';
 
 interface FilterCardProps {
@@ -36,13 +38,36 @@ export const FilterCard: React.FC<FilterCardProps> = ({
   onDropModSource,
   onRemoveMod,
 }) => {
+  const { trackId, params, bpm, theme } = useDompicWaveUi();
   const num = index + 1;
   const prefix = index === 0 ? 'filter1' : 'filter2';
-  // Keep both filters yellow
-  const accent = index === 0 ? '#FACC15' : '#EAB308';
-  const fillRgba = index === 0 ? 'rgba(250, 204, 21, 0.28)' : 'rgba(234, 179, 8, 0.24)';
+  const accent = theme.filterColor;
+  const modCutoffMarkerRef = useRef<HTMLDivElement>(null);
 
+  const cutoffTargetId = `${prefix}.cutoff` as DompicModTargetId;
+  const hasCutoffMod = mods.some((m) => m.target === cutoffTargetId);
   const cutoffNorm = Math.log(Math.max(20, filter.cutoffHz) / 20) / Math.log(20000 / 20);
+
+  // Live animated cutoff marker on Filter horizontal slider when modulated
+  useEffect(() => {
+    if (!hasCutoffMod || !trackId || !params) {
+      if (modCutoffMarkerRef.current) modCutoffMarkerRef.current.style.opacity = '0';
+      return;
+    }
+    let rafId = 0;
+    const tick = () => {
+      const el = modCutoffMarkerRef.current;
+      if (el) {
+        const delta = dompicModRuntime.computeTargetModDelta(cutoffTargetId, params, trackId, bpm);
+        const effNorm = Math.max(0, Math.min(1, cutoffNorm + delta * 0.65));
+        el.style.opacity = '1';
+        el.style.left = `calc(${(effNorm * 100).toFixed(1)}% - 2px)`;
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [hasCutoffMod, trackId, params, bpm, cutoffNorm, cutoffTargetId]);
 
   const responseCurve = useMemo(() => {
     const w = 240;
@@ -118,9 +143,10 @@ export const FilterCard: React.FC<FilterCardProps> = ({
 
   return (
     <div
-      className={`rounded-md border border-[#243552] bg-[#152036] p-2 flex flex-col justify-between gap-1.5 transition-opacity ${
+      className={`rounded-md border p-2 flex flex-col justify-between gap-1.5 transition-opacity ${
         filter.enabled ? 'opacity-100' : 'opacity-60'
       }`}
+      style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
     >
       {/* Header Row */}
       <div className="flex items-center justify-between gap-2">
@@ -133,15 +159,18 @@ export const FilterCard: React.FC<FilterCardProps> = ({
           <span
             className="w-3 h-3 rounded-full border transition-colors"
             style={{
-              backgroundColor: filter.enabled ? accent : '#0C1424',
-              borderColor: filter.enabled ? '#FEF08A' : '#3B527A',
+              backgroundColor: filter.enabled ? accent : theme.bgDeep,
+              borderColor: filter.enabled ? '#FFFFFF' : theme.borderColor,
               boxShadow: filter.enabled ? `0 0 8px ${accent}` : 'none',
             }}
           />
           <span>FILTER {num}</span>
         </button>
 
-        <div className="h-5 flex-1 max-w-[160px] bg-[#0C1424] border border-[#1E2D45] rounded flex items-center justify-between px-1 text-[10px] text-[#CBD5E1]">
+        <div
+          className="h-5 flex-1 max-w-[160px] border rounded flex items-center justify-between px-1 text-[10px] text-[#CBD5E1]"
+          style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+        >
           <button
             type="button"
             onClick={() => cycleType(-1)}
@@ -162,10 +191,14 @@ export const FilterCard: React.FC<FilterCardProps> = ({
         </div>
       </div>
 
-      {/* Horizontal Cutoff Slider Bar */}
+      {/* Horizontal Cutoff Slider Bar + Live Animated Mod Marker */}
       <div
-        className="h-2.5 bg-[#090F1D] border border-[#1E2D45] rounded-full relative cursor-ew-resize overflow-hidden"
-        data-mod-target={`${prefix}.cutoff`}
+        className="h-2.5 border rounded-full relative cursor-ew-resize overflow-hidden"
+        style={{
+          backgroundColor: theme.bgDeep,
+          borderColor: hasCutoffMod ? theme.modColor : theme.borderColor,
+        }}
+        data-mod-target={cutoffTargetId}
         onDragOver={(e) => {
           if (!draggingModSource) return;
           e.preventDefault();
@@ -173,7 +206,7 @@ export const FilterCard: React.FC<FilterCardProps> = ({
         onDrop={(e) => {
           if (!draggingModSource) return;
           e.preventDefault();
-          onDropModSource(draggingModSource, `${prefix}.cutoff` as DompicModTargetId);
+          onDropModSource(draggingModSource, cutoffTargetId);
         }}
         onPointerDown={(e) => {
           if (e.button !== 0) return;
@@ -191,13 +224,22 @@ export const FilterCard: React.FC<FilterCardProps> = ({
           window.addEventListener('pointermove', onMove);
           window.addEventListener('pointerup', onUp);
         }}
-        title={`Cutoff: ${freqLabel}`}
+        title={`Cutoff: ${freqLabel} · Drag any modulator here`}
       >
         <div
           className="h-full rounded-full"
           style={{
             width: `${Math.max(4, cutoffNorm * 100)}%`,
-            backgroundColor: filter.enabled ? accent : '#3B527A',
+            backgroundColor: filter.enabled ? accent : '#475569',
+          }}
+        />
+        <div
+          ref={modCutoffMarkerRef}
+          className="absolute top-0 bottom-0 w-1 rounded-full pointer-events-none"
+          style={{
+            backgroundColor: theme.modColor,
+            opacity: 0,
+            boxShadow: `0 0 6px ${theme.modColor}`,
           }}
         />
       </div>
@@ -205,7 +247,7 @@ export const FilterCard: React.FC<FilterCardProps> = ({
       {/* Interactive Filter Graph */}
       <div
         onPointerDown={handleGraphDrag}
-        data-mod-target={`${prefix}.cutoff`}
+        data-mod-target={cutoffTargetId}
         onDragOver={(e) => {
           if (!draggingModSource) return;
           e.preventDefault();
@@ -213,14 +255,19 @@ export const FilterCard: React.FC<FilterCardProps> = ({
         onDrop={(e) => {
           if (!draggingModSource) return;
           e.preventDefault();
-          onDropModSource(draggingModSource, `${prefix}.cutoff` as DompicModTargetId);
+          onDropModSource(draggingModSource, cutoffTargetId);
         }}
-        className="h-[68px] bg-[#0C1424] border border-[#1E2D45] rounded relative cursor-crosshair overflow-hidden"
+        className="h-[68px] border rounded relative cursor-crosshair overflow-hidden"
+        style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
         title="Drag horizontally for Cutoff, vertically for Resonance"
       >
         <svg viewBox="0 0 240 84" preserveAspectRatio="none" className="w-full h-full">
-          <line x1={0} y1={38} x2={240} y2={38} stroke="#1D2C46" strokeWidth={1} />
-          <path d={responseCurve.fillPath} fill={filter.enabled ? fillRgba : 'rgba(100,116,139,0.08)'} />
+          <line x1={0} y1={38} x2={240} y2={38} stroke={theme.borderColor} strokeWidth={0.9} opacity={0.7} />
+          <path
+            d={responseCurve.fillPath}
+            fill={filter.enabled ? accent : '#475569'}
+            fillOpacity={filter.enabled ? 0.25 : 0.08}
+          />
           <path
             d={responseCurve.linePath}
             fill="none"
@@ -246,15 +293,19 @@ export const FilterCard: React.FC<FilterCardProps> = ({
               key={btn.key}
               type="button"
               onClick={() => onChange({ [btn.key]: !btn.active } as Partial<DompicFilterParams>)}
-              className={`h-[18px] px-1.5 rounded text-[9px] font-bold tracking-wider border transition-colors ${
-                btn.active
-                  ? 'bg-[#121D33] text-[#F1F5F9]'
-                  : 'bg-[#0C1424] border-[#1E2D45] text-[#64748B] hover:text-[#CBD5E1]'
-              }`}
+              className="h-[18px] px-1.5 rounded text-[9px] font-bold tracking-wider border transition-colors"
               style={
                 btn.active
-                  ? { borderColor: accent, color: accent }
-                  : undefined
+                  ? {
+                      backgroundColor: `${accent}22`,
+                      borderColor: accent,
+                      color: accent,
+                    }
+                  : {
+                      backgroundColor: theme.bgDeep,
+                      borderColor: theme.borderColor,
+                      color: '#64748B',
+                    }
               }
             >
               {btn.label}

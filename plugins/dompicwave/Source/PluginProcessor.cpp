@@ -6,6 +6,41 @@ DompicWaveProcessor::DompicWaveProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "DompicWAVEState", createParameterLayout())
 {
+    getPresetsDir().createDirectory();
+    getWavetablesDir().createDirectory();
+    getDompicWaveLibraryDir().getChildFile ("Standalone").createDirectory();
+}
+
+juce::File DompicWaveProcessor::getDompicWaveLibraryDir()
+{
+    auto appData = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+    for (const auto& id : { juce::String ("com.dompicstudio.daw"), juce::String ("DompicSTUDIO") })
+    {
+        auto cfg = appData.getChildFile (id).getChildFile ("dompic_studio_root.txt");
+        if (cfg.existsAsFile())
+        {
+            auto savedPath = cfg.loadFileAsString().trim();
+            if (savedPath.isNotEmpty())
+            {
+                juce::File savedRoot (savedPath);
+                if (savedRoot.isDirectory())
+                    return savedRoot.getChildFile ("DompicWave");
+            }
+        }
+    }
+
+    auto docsRoot = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("DompicStudio");
+    return docsRoot.getChildFile ("DompicWave");
+}
+
+juce::File DompicWaveProcessor::getPresetsDir()
+{
+    return getDompicWaveLibraryDir().getChildFile ("Presets");
+}
+
+juce::File DompicWaveProcessor::getWavetablesDir()
+{
+    return getDompicWaveLibraryDir().getChildFile ("Wavetables");
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout DompicWaveProcessor::createParameterLayout()

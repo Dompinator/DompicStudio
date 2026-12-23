@@ -432,7 +432,7 @@ export async function exportProjectToAudioFile(
 
     if (track.kind === 'dompicwave') {
       const dwParams = getTrackDompicWaveParams(track);
-      const fxBus = new DompicWaveFxBus(offline, compressor, dwParams.fx, state.bpm, dwParams.masterGain);
+      const fxBus = new DompicWaveFxBus(offline, compressor, dwParams.fx, state.bpm, dwParams.masterGain, dwParams);
       for (const clip of track.clips) {
         const totalClipBeats = getClipTotalBeats(clip);
         const patternLen = Math.max(0.25, clip.lengthBeats);

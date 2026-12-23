@@ -2,16 +2,22 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  Download,
   FolderOpen,
   GripVertical,
   Plus,
+  RotateCcw,
   Save,
+  Settings,
   Trash2,
   X,
 } from 'lucide-react';
 import {
   CustomWavetableDef,
+  DEFAULT_DOMPIC_THEME,
+  DOMPIC_THEME_PRESETS,
   DOMPIC_WAVE_PRESETS,
+  DompicEnvelopeParams,
   DompicFilterParams,
   DompicFxParams,
   DompicLfoParams,
@@ -19,8 +25,10 @@ import {
   DompicModSourceId,
   DompicModTargetId,
   DompicOscParams,
+  DompicRandParams,
   DompicWaveParams,
   DompicWavePresetDef,
+  DompicWaveTheme,
   MOD_SOURCE_META,
   MOD_TARGET_LABELS,
   Track,
@@ -31,17 +39,22 @@ import { audioEngine } from '../../audio/audioEngine';
 import { createId } from '../../utils/music';
 import {
   DompicLibraryStatus,
+  StandaloneExportResult,
   deleteUserWavePreset,
   deleteUserWavetable,
+  exportDompicWaveStandalone,
   getDompicLibraryStatus,
   listUserWavePresets,
   listUserWavetables,
+  loadDompicWaveTheme,
   pickDompicFolderOnPc,
+  saveDompicWaveTheme,
   saveUserWavePreset,
   saveUserWavetable,
   setDompicLibraryRoot,
 } from '../../services/dompicWaveLibrary';
 import { PlayablePiano } from '../PlayablePiano';
+import { DompicWaveUiProvider } from './DompicWaveContext';
 import { RotaryKnob } from './RotaryKnob';
 import { OscillatorCard } from './OscillatorCard';
 import { FilterCard } from './FilterCard';
@@ -53,6 +66,7 @@ import { WavetableEditorModal } from './WavetableEditorModal';
 interface DompicWaveModalProps {
   isOpen: boolean;
   track: Track | null;
+  bpm?: number;
   onClose: () => void;
   onUpdateParams: (trackId: string, next: DompicWaveParams) => void;
   onNoteOn: (track: Track, pitch: number, velocity: number) => void;
@@ -61,9 +75,21 @@ interface DompicWaveModalProps {
 
 type SynthTab = 'voice' | 'effects' | 'matrix';
 
+const THEME_COLOR_FIELDS: Array<{ key: keyof DompicWaveTheme; label: string; hint: string }> = [
+  { key: 'bgPrimary', label: 'Background', hint: 'Main chassis backdrop' },
+  { key: 'bgDeep', label: 'Deep Wells', hint: 'Displays, scopes & recessed slots' },
+  { key: 'bgSurface', label: 'Panel Surface', hint: 'Oscillator, LFO & FX cards' },
+  { key: 'borderColor', label: 'Borders', hint: 'Card outlines & dividers' },
+  { key: 'buttonAccent', label: 'Buttons & Accents', hint: 'Primary buttons, macros & sliders' },
+  { key: 'envLfoColor', label: 'Envelopes & LFOs', hint: 'ENV 1–3, LFO 1–4 & Rand graphs' },
+  { key: 'filterColor', label: 'Filters', hint: 'Filter 1 & 2 curves and controls' },
+  { key: 'modColor', label: 'Live Mod Rings', hint: 'Real-time moving knob indicators' },
+];
+
 export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
   isOpen,
   track,
+  bpm = 120,
   onClose,
   onUpdateParams,
   onNoteOn,
@@ -77,9 +103,12 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
   const [newModSource, setNewModSource] = useState<DompicModSourceId>('lfo1');
   const [newModTarget, setNewModTarget] = useState<DompicModTargetId>('filter1.cutoff');
   const scopeCanvasRef = useRef<HTMLCanvasElement>(null);
-  const [meterLevel, setMeterLevel] = useState(0);
+  const meterLRef = useRef<HTMLDivElement>(null);
+  const meterRRef = useRef<HTMLDivElement>(null);
 
-  // Presets, Wavetables & Desktop DompicStudio Folder State
+  // Theme, Presets, Wavetables, Standalone & Desktop DompicStudio Folder State
+  const [theme, setTheme] = useState<DompicWaveTheme>(DEFAULT_DOMPIC_THEME);
+  const [showSettings, setShowSettings] = useState(false);
   const [libraryStatus, setLibraryStatus] = useState<DompicLibraryStatus | null>(null);
   const [showFolderPrompt, setShowFolderPrompt] = useState(false);
   const [userPresets, setUserPresets] = useState<DompicWavePresetDef[]>([]);
@@ -87,17 +116,26 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
   const [showSavePreset, setShowSavePreset] = useState(false);
   const [savePresetDraft, setSavePresetDraft] = useState('');
   const [editingWaveOscIdx, setEditingWaveOscIdx] = useState<0 | 1 | 2 | null>(null);
-  const [pendingActionAfterFolder, setPendingActionAfterFolder] = useState<'savePreset' | null>(null);
+  const [pendingActionAfterFolder, setPendingActionAfterFolder] = useState<
+    'savePreset' | 'exportStandalone' | null
+  >(null);
+  const [exportNotice, setExportNotice] = useState<{
+    title: string;
+    detail: string;
+    isError?: boolean;
+  } | null>(null);
 
   const refreshLibrary = async () => {
-    const [status, presets, wavetables] = await Promise.all([
+    const [status, presets, wavetables, loadedTheme] = await Promise.all([
       getDompicLibraryStatus(),
       listUserWavePresets(),
       listUserWavetables(),
+      loadDompicWaveTheme(),
     ]);
     setLibraryStatus(status);
     setUserPresets(presets);
     setUserWavetables(wavetables);
+    setTheme(loadedTheme);
     if (status.isDesktop && !status.configured) {
       setShowFolderPrompt(true);
     }
@@ -109,57 +147,121 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (editingWaveOscIdx !== null) setEditingWaveOscIdx(null);
+        else if (showSettings) setShowSettings(false);
         else if (showFolderPrompt) setShowFolderPrompt(false);
         else if (showSavePreset) setShowSavePreset(false);
+        else if (exportNotice) setExportNotice(null);
         else onClose();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, onClose, editingWaveOscIdx, showFolderPrompt, showSavePreset]);
+  }, [isOpen, onClose, editingWaveOscIdx, showSettings, showFolderPrompt, showSavePreset, exportNotice]);
 
-  // Real-time oscilloscope & stereo level meter polling (RED trace on blueish well)
+  // Real-time top-right oscilloscope & stereo meter polling (live keys + song MIDI playback)
   useEffect(() => {
     if (!isOpen || !track) return;
+    audioEngine.ensureDompicWaveAnalyser(track);
+
     let rafId = 0;
-    const dataArray = new Uint8Array(128);
+    let floatBuf: Float32Array<ArrayBuffer> | null = null;
+    let smoothedMeter = 0;
 
     const draw = () => {
       const analyser = audioEngine.getDompicWaveAnalyser(track.id);
       const canvas = scopeCanvasRef.current;
+
       if (canvas) {
         const ctx = canvas.getContext('2d');
         if (ctx) {
           const w = canvas.width;
           const h = canvas.height;
           ctx.clearRect(0, 0, w, h);
-          ctx.fillStyle = '#090F1D';
+          ctx.fillStyle = theme.bgDeep;
           ctx.fillRect(0, 0, w, h);
-          ctx.strokeStyle = '#1E2D45';
+
+          // Center baseline grid
+          ctx.strokeStyle = theme.borderColor;
+          ctx.lineWidth = 1;
           ctx.beginPath();
           ctx.moveTo(0, h / 2);
           ctx.lineTo(w, h / 2);
           ctx.stroke();
 
           if (analyser) {
-            analyser.getByteTimeDomainData(dataArray);
-            let peak = 0;
-            ctx.strokeStyle = '#EF4444';
-            ctx.lineWidth = 1.6;
-            ctx.beginPath();
-            for (let i = 0; i < dataArray.length; i++) {
-              const v = (dataArray[i] - 128) / 128;
-              peak = Math.max(peak, Math.abs(v));
-              const x = (i / (dataArray.length - 1)) * w;
-              const y = h / 2 - v * (h * 0.44);
-              if (i === 0) ctx.moveTo(x, y);
-              else ctx.lineTo(x, y);
+            const fftSize = analyser.fftSize || 2048;
+            if (!floatBuf || floatBuf.length !== fftSize) {
+              floatBuf = new Float32Array(new ArrayBuffer(fftSize * 4));
             }
-            ctx.stroke();
-            setMeterLevel((prev) => Math.max(peak, prev * 0.86));
+            analyser.getFloatTimeDomainData(floatBuf);
+
+            let peak = 0;
+            for (let i = 0; i < floatBuf.length; i++) {
+              const abs = Math.abs(floatBuf[i]);
+              if (abs > peak) peak = abs;
+            }
+
+            if (peak > 0.0012) {
+              // Rising zero-crossing trigger in first half for rock-steady waveform lock
+              const searchLimit = Math.floor(floatBuf.length * 0.5);
+              let triggerIdx = 0;
+              for (let i = 1; i < searchLimit; i++) {
+                if (floatBuf[i - 1] < 0 && floatBuf[i] >= 0) {
+                  triggerIdx = i;
+                  break;
+                }
+              }
+
+              const windowSamples = Math.min(340, floatBuf.length - triggerIdx);
+              const autoGain = Math.min(9, 0.84 / Math.max(peak, 0.095));
+
+              // Subtle fill under waveform
+              ctx.beginPath();
+              ctx.moveTo(0, h / 2);
+              for (let i = 0; i < windowSamples; i++) {
+                const v = Math.max(-1, Math.min(1, floatBuf[triggerIdx + i] * autoGain));
+                const x = (i / Math.max(1, windowSamples - 1)) * w;
+                const y = h / 2 - v * (h * 0.43);
+                ctx.lineTo(x, y);
+              }
+              ctx.lineTo(w, h / 2);
+              ctx.closePath();
+              ctx.fillStyle = `${theme.envLfoColor}2A`;
+              ctx.fill();
+
+              // Crisp themed waveform trace
+              ctx.strokeStyle = theme.envLfoColor;
+              ctx.lineWidth = 1.65;
+              ctx.beginPath();
+              for (let i = 0; i < windowSamples; i++) {
+                const v = Math.max(-1, Math.min(1, floatBuf[triggerIdx + i] * autoGain));
+                const x = (i / Math.max(1, windowSamples - 1)) * w;
+                const y = h / 2 - v * (h * 0.43);
+                if (i === 0) ctx.moveTo(x, y);
+                else ctx.lineTo(x, y);
+              }
+              ctx.stroke();
+            } else {
+              // Quiet rest line
+              ctx.strokeStyle = theme.envLfoColor;
+              ctx.lineWidth = 1.25;
+              ctx.globalAlpha = 0.6;
+              ctx.beginPath();
+              ctx.moveTo(0, h / 2);
+              ctx.lineTo(w, h / 2);
+              ctx.stroke();
+              ctx.globalAlpha = 1;
+            }
+
+            smoothedMeter = Math.max(peak, smoothedMeter * 0.85);
           } else {
-            setMeterLevel((prev) => (prev > 0.01 ? prev * 0.8 : 0));
+            smoothedMeter = smoothedMeter > 0.005 ? smoothedMeter * 0.82 : 0;
           }
+
+          const pctL = Math.min(100, Math.round(smoothedMeter * 165));
+          const pctR = Math.min(100, Math.round(smoothedMeter * 155));
+          if (meterLRef.current) meterLRef.current.style.height = `${pctL}%`;
+          if (meterRRef.current) meterRRef.current.style.height = `${pctR}%`;
         }
       }
       rafId = window.requestAnimationFrame(draw);
@@ -167,7 +269,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
 
     rafId = window.requestAnimationFrame(draw);
     return () => window.cancelAnimationFrame(rafId);
-  }, [isOpen, track?.id]);
+  }, [isOpen, track, theme]);
 
   const params = useMemo(
     () => (track ? getTrackDompicWaveParams(track) : null),
@@ -201,6 +303,18 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
     });
   };
 
+  const updateEnvelope = (idx: 0 | 1 | 2, patch: Partial<DompicEnvelopeParams>) => {
+    commit((cur) => {
+      const nextEnvs = [...cur.envelopes] as DompicWaveParams['envelopes'];
+      nextEnvs[idx] = { ...nextEnvs[idx], ...patch };
+      return {
+        ...cur,
+        env1: idx === 0 ? nextEnvs[0] : cur.env1,
+        envelopes: nextEnvs,
+      };
+    });
+  };
+
   const updateLfo = (idx: 0 | 1 | 2 | 3, patch: Partial<DompicLfoParams>) => {
     commit((cur) => {
       const nextLfos = [...cur.lfos] as DompicWaveParams['lfos'];
@@ -209,8 +323,21 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
     });
   };
 
+  const updateRand = (idx: 0 | 1, patch: Partial<DompicRandParams>) => {
+    commit((cur) => {
+      const nextRands = [...cur.rands] as DompicWaveParams['rands'];
+      nextRands[idx] = { ...nextRands[idx], ...patch };
+      return { ...cur, rands: nextRands };
+    });
+  };
+
   const updateFx = (patch: Partial<DompicFxParams>) => {
     commit((cur) => ({ ...cur, fx: { ...cur.fx, ...patch } }));
+  };
+
+  const applyThemeUpdate = (nextTheme: DompicWaveTheme) => {
+    setTheme(nextTheme);
+    void saveDompicWaveTheme(nextTheme);
   };
 
   const handleDropModSource = (source: DompicModSourceId, target: DompicModTargetId) => {
@@ -250,6 +377,44 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
     return true;
   };
 
+  const runStandaloneExport = async () => {
+    if (!ensureFolderReady()) {
+      setPendingActionAfterFolder('exportStandalone');
+      return;
+    }
+    try {
+      const res: StandaloneExportResult = await exportDompicWaveStandalone(params, theme);
+      if (res.desktopSaved) {
+        const nativeInfo =
+          res.nativeCopied && res.nativeCopied.length > 0
+            ? ` + native VST3/Standalone (${res.nativeCopied.length})`
+            : '';
+        setExportNotice({
+          title: 'Standalone DompicWAVE Exported',
+          detail: `Saved standalone synth & .dompicwave patch${nativeInfo} into ${res.standaloneDir}`,
+        });
+      } else {
+        setExportNotice({
+          title: 'Standalone DompicWAVE Downloaded',
+          detail: 'Downloaded offline Standalone Synth (.html) and .dompicwave patch for external use.',
+        });
+      }
+      await refreshLibrary();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('FOLDER_NOT_CONFIGURED')) {
+        setPendingActionAfterFolder('exportStandalone');
+        setShowFolderPrompt(true);
+      } else {
+        setExportNotice({
+          title: 'Standalone Export Failed',
+          detail: msg,
+          isError: true,
+        });
+      }
+    }
+  };
+
   const handleChoosePcFolder = async () => {
     const chosen = await pickDompicFolderOnPc();
     if (!chosen) return;
@@ -261,6 +426,9 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
       setPendingActionAfterFolder(null);
       setSavePresetDraft(params.presetName === 'Init' ? 'My Preset' : params.presetName);
       setShowSavePreset(true);
+    } else if (pendingActionAfterFolder === 'exportStandalone') {
+      setPendingActionAfterFolder(null);
+      void runStandaloneExport();
     }
   };
 
@@ -274,6 +442,9 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
       setPendingActionAfterFolder(null);
       setSavePresetDraft(params.presetName === 'Init' ? 'My Preset' : params.presetName);
       setShowSavePreset(true);
+    } else if (pendingActionAfterFolder === 'exportStandalone') {
+      setPendingActionAfterFolder(null);
+      void runStandaloneExport();
     }
   };
 
@@ -299,327 +470,426 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
   const isCurrentUserPreset = userPresets.some((p) => p.name === params.presetName);
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2.5"
-      role="dialog"
-      aria-modal="true"
-      aria-label="DompicWAVE Wavetable Synthesizer"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="w-[min(1180px,97vw)] h-[min(740px,93vh)] rounded-xl bg-[#0F172A] border border-[#24344D] shadow-2xl flex flex-col overflow-hidden select-none relative">
-        {/* Top Bar: Logo | VOICE · EFFECTS · MATRIX | < Preset > Save Folder | Master + Scope + Close */}
-        <header className="h-11 shrink-0 px-3 bg-[#0B1220] border-b border-[#1E2D45] flex items-center justify-between gap-3">
-          <div className="flex items-center gap-4">
-            <div className="flex items-center gap-2 shrink-0">
-              <svg width="24" height="24" viewBox="0 0 28 28" aria-hidden="true">
-                <defs>
-                  <linearGradient id="dpwLogoGradRed" x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stopColor="#EF4444" />
-                    <stop offset="100%" stopColor="#F87171" />
-                  </linearGradient>
-                </defs>
-                <path
-                  d="M4 7 L14 23 L24 7 L19 7 L14 15.5 L9 7 Z"
-                  fill="url(#dpwLogoGradRed)"
-                />
-                <path d="M9 12 L14 20 L19 12" fill="none" stroke="#F8FAFC" strokeWidth="1.2" opacity="0.55" />
-              </svg>
-              <span className="text-xs font-bold tracking-wide text-[#F1F5F9] whitespace-nowrap">
-                Dompic<span className="text-[#EF4444]">WAVE</span>
-              </span>
+    <DompicWaveUiProvider value={{ trackId: track.id, params, bpm, theme }}>
+      <div
+        className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2.5"
+        role="dialog"
+        aria-modal="true"
+        aria-label="DompicWAVE Wavetable Synthesizer"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
+        <div
+          className="w-[min(1180px,97vw)] h-[min(740px,93vh)] rounded-xl border shadow-2xl flex flex-col overflow-hidden select-none relative"
+          style={{ backgroundColor: theme.bgPrimary, borderColor: theme.borderColor }}
+        >
+          {/* Top Bar: Logo | VOICE · EFFECTS · MATRIX | < Preset > Save Settings Folder | Download Standalone + Scope + Close */}
+          <header
+            className="h-11 shrink-0 px-3 border-b flex items-center justify-between gap-3"
+            style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+          >
+            <div className="flex items-center gap-4">
+              <div className="flex items-center gap-2 shrink-0">
+                <svg width="24" height="24" viewBox="0 0 28 28" aria-hidden="true">
+                  <path
+                    d="M4 7 L14 23 L24 7 L19 7 L14 15.5 L9 7 Z"
+                    fill={theme.buttonAccent}
+                  />
+                  <path d="M9 12 L14 20 L19 12" fill="none" stroke="#F8FAFC" strokeWidth="1.2" opacity="0.55" />
+                </svg>
+                <span className="text-xs font-bold tracking-wide text-[#F1F5F9] whitespace-nowrap">
+                  Dompic<span style={{ color: theme.buttonAccent }}>WAVE</span>
+                </span>
+              </div>
+
+              <nav className="flex items-center gap-1">
+                {(['voice', 'effects', 'matrix'] as SynthTab[]).map((tab) => {
+                  const active = activeTab === tab;
+                  return (
+                    <button
+                      key={tab}
+                      type="button"
+                      onClick={() => setActiveTab(tab)}
+                      className={`px-3 py-1.5 text-xs font-bold tracking-wider uppercase rounded transition-colors whitespace-nowrap ${
+                        active ? 'border-b-2 text-white' : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                      }`}
+                      style={
+                        active
+                          ? { backgroundColor: theme.bgSurface, borderBottomColor: theme.buttonAccent }
+                          : undefined
+                      }
+                    >
+                      {tab}
+                      {tab === 'matrix' && params.mods.length > 0 ? ` (${params.mods.length})` : ''}
+                    </button>
+                  );
+                })}
+              </nav>
             </div>
 
-            <nav className="flex items-center gap-1">
-              {(['voice', 'effects', 'matrix'] as SynthTab[]).map((tab) => {
-                const active = activeTab === tab;
-                return (
-                  <button
-                    key={tab}
-                    type="button"
-                    onClick={() => setActiveTab(tab)}
-                    className={`px-3 py-1.5 text-xs font-bold tracking-wider uppercase rounded transition-colors whitespace-nowrap ${
-                      active
-                        ? 'text-[#F87171] bg-[#192338] border-b-2 border-[#EF4444]'
-                        : 'text-[#94A3B8] hover:text-[#F1F5F9]'
-                    }`}
-                  >
-                    {tab}
-                    {tab === 'matrix' && params.mods.length > 0 ? ` (${params.mods.length})` : ''}
-                  </button>
-                );
-              })}
-            </nav>
-          </div>
-
-          {/* Center Preset Switcher + Save / Delete / DompicStudio Folder */}
-          <div className="flex items-center gap-1.5">
-            <div className="flex items-center gap-1 bg-[#090F1D] border border-[#1E2D45] rounded-md px-1.5 h-7 min-w-[210px] max-w-[260px]">
-              <button
-                type="button"
-                onClick={() => cyclePreset(-1)}
-                className="text-[#64748B] hover:text-white p-0.5"
-                title="Previous preset"
+            {/* Center Preset Switcher + Save + Settings (Right of Save!) + Delete / Folder */}
+            <div className="flex items-center gap-1.5">
+              <div
+                className="flex items-center gap-1 border rounded-md px-1.5 h-7 min-w-[200px] max-w-[250px]"
+                style={{ backgroundColor: theme.bgPrimary, borderColor: theme.borderColor }}
               >
-                <ChevronLeft className="w-3.5 h-3.5" />
-              </button>
-              <select
-                value={params.presetName}
-                onChange={(e) => {
-                  const found = allPresets.find((p) => p.name === e.target.value);
-                  if (found) {
-                    onUpdateParams(track.id, cloneDompicWaveParams(found.params));
-                  }
-                }}
-                className="flex-1 bg-transparent text-xs font-semibold text-[#F1F5F9] text-center focus:outline-none cursor-pointer"
-                aria-label="Select DompicWAVE preset"
-              >
-                <optgroup label="Factory" className="bg-[#0B1220] text-[#94A3B8]">
-                  {DOMPIC_WAVE_PRESETS.map((p) => (
-                    <option key={p.name} value={p.name} className="bg-[#0B1220] text-[#F1F5F9]">
-                      {p.name}
-                    </option>
-                  ))}
-                </optgroup>
-                {userPresets.length > 0 && (
-                  <optgroup label="DompicStudio Saved" className="bg-[#0B1220] text-[#F87171]">
-                    {userPresets.map((p) => (
-                      <option key={`u_${p.name}`} value={p.name} className="bg-[#0B1220] text-[#F1F5F9]">
+                <button
+                  type="button"
+                  onClick={() => cyclePreset(-1)}
+                  className="text-[#64748B] hover:text-white p-0.5"
+                  title="Previous preset"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <select
+                  value={params.presetName}
+                  onChange={(e) => {
+                    const found = allPresets.find((p) => p.name === e.target.value);
+                    if (found) {
+                      onUpdateParams(track.id, cloneDompicWaveParams(found.params));
+                    }
+                  }}
+                  className="flex-1 bg-transparent text-xs font-semibold text-[#F1F5F9] text-center focus:outline-none cursor-pointer"
+                  aria-label="Select DompicWAVE preset"
+                >
+                  <optgroup label="Factory" className="bg-[#0B1220] text-[#94A3B8]">
+                    {DOMPIC_WAVE_PRESETS.map((p) => (
+                      <option key={p.name} value={p.name} className="bg-[#0B1220] text-[#F1F5F9]">
                         {p.name}
                       </option>
                     ))}
                   </optgroup>
-                )}
-              </select>
-              <button
-                type="button"
-                onClick={() => cyclePreset(1)}
-                className="text-[#64748B] hover:text-white p-0.5"
-                title="Next preset"
-              >
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleOpenSavePreset}
-              className="h-7 px-2.5 rounded bg-[#EF4444] text-white text-[11px] font-bold hover:bg-[#DC2626] flex items-center gap-1 transition-colors"
-              title="Save preset to DompicStudio > DompicWave > Presets"
-            >
-              <Save className="w-3 h-3" />
-              <span>Save</span>
-            </button>
-
-            {isCurrentUserPreset && (
-              <button
-                type="button"
-                onClick={async () => {
-                  await deleteUserWavePreset(params.presetName);
-                  await refreshLibrary();
-                }}
-                className="h-7 w-7 rounded bg-[#152036] border border-[#243552] text-[#94A3B8] hover:text-[#FCA5A5] flex items-center justify-center"
-                title={`Delete saved preset "${params.presetName}"`}
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            )}
-
-            {libraryStatus?.isDesktop && (
-              <button
-                type="button"
-                onClick={() => setShowFolderPrompt(true)}
-                className="h-7 w-7 rounded bg-[#152036] border border-[#243552] text-[#94A3B8] hover:text-white flex items-center justify-center"
-                title={
-                  libraryStatus.rootPath
-                    ? `DompicStudio folder: ${libraryStatus.rootPath}`
-                    : 'Set up DompicStudio folder on PC'
-                }
-              >
-                <FolderOpen className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-
-          {/* Right Master Slider + Live Oscilloscope + Close */}
-          <div className="flex items-center gap-3 shrink-0">
-            <label className="flex items-center gap-2 text-[10px] font-semibold text-[#94A3B8]">
-              <span>OUT</span>
-              <input
-                type="range"
-                min={0.05}
-                max={1}
-                step={0.01}
-                value={params.masterGain}
-                onChange={(e) => commit((cur) => ({ ...cur, masterGain: Number(e.target.value) }))}
-                className="studio-slider w-20 accent-[#EF4444]"
-              />
-            </label>
-
-            <canvas
-              ref={scopeCanvasRef}
-              width={116}
-              height={26}
-              className="rounded border border-[#1E2D45] bg-[#090F1D]"
-              title="Live output oscilloscope"
-            />
-
-            <button
-              type="button"
-              onClick={onClose}
-              className="w-7 h-7 rounded bg-[#152036] border border-[#243552] text-[#94A3B8] hover:text-white hover:bg-[#1E2D4A] flex items-center justify-center transition-colors"
-              title="Close DompicWAVE (Esc)"
-              aria-label="Close DompicWAVE"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </header>
-
-        {/* Save Preset Inline Bar */}
-        {showSavePreset && (
-          <form
-            onSubmit={handleConfirmSavePreset}
-            className="px-4 py-2 bg-[#111C33] border-b border-[#243552] flex items-center justify-between gap-3 shrink-0"
-          >
-            <div className="flex items-center gap-2 text-xs text-[#CBD5E1]">
-              <Save className="w-3.5 h-3.5 text-[#EF4444]" />
-              <span>Save preset to</span>
-              <span className="font-mono text-[11px] text-[#94A3B8]">
-                {libraryStatus?.presetsDir || 'DompicStudio > DompicWave > Presets'}
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                autoFocus
-                value={savePresetDraft}
-                onChange={(e) => setSavePresetDraft(e.target.value)}
-                placeholder="Preset name..."
-                className="h-7 w-52 bg-[#090F1D] border border-[#243552] rounded px-2 text-xs text-white focus:outline-none focus:border-[#EF4444]"
-              />
-              <button
-                type="submit"
-                className="h-7 px-3 rounded bg-[#EF4444] text-white text-xs font-bold hover:bg-[#DC2626]"
-              >
-                Save Preset
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowSavePreset(false)}
-                className="h-7 px-2.5 rounded bg-[#152036] border border-[#243552] text-xs text-[#94A3B8] hover:text-white"
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
-        )}
-
-        {/* Main Workspace Body */}
-        <div className="flex-1 min-h-0 flex overflow-hidden">
-          {/* Far-Left Macros & Output Meter Column (Blueish surface + RED knobs) */}
-          <aside className="w-[92px] shrink-0 bg-[#10192B] border-r border-[#1E2D45] p-1.5 flex flex-col justify-between gap-1.5">
-            <div className="flex flex-col gap-1.5">
-              {params.macros.map((macro, idx) => (
-                <div
-                  key={macro.id}
-                  draggable
-                  onDragStart={(e) => {
-                    e.dataTransfer.setData('text/dompic-mod', macro.id);
-                    setDraggingModSource(macro.id);
-                  }}
-                  onDragEnd={() => setDraggingModSource(null)}
-                  className="rounded border border-[#243552] bg-[#152036] px-1 py-1.5 flex flex-col items-center gap-1 relative group"
-                  title="Turn knob or drag Macro handle onto any target knob"
-                >
-                  <GripVertical className="w-3 h-3 text-[#64748B] group-hover:text-[#F87171] absolute top-1 right-1 cursor-grab" />
-                  <RotaryKnob
-                    label=""
-                    value={macro.value}
-                    min={0}
-                    max={1}
-                    defaultValue={0}
-                    size={36}
-                    accentColor="#EF4444"
-                    formatValue={(v) => `${Math.round(v * 100)}%`}
-                    onChange={(val) =>
-                      commit((cur) => {
-                        const nextMacros = [...cur.macros] as DompicWaveParams['macros'];
-                        nextMacros[idx] = { ...nextMacros[idx], value: val };
-                        return { ...cur, macros: nextMacros };
-                      })
-                    }
-                  />
-                  {editingMacroIdx === idx ? (
-                    <input
-                      type="text"
-                      value={macroDraft}
-                      autoFocus
-                      onChange={(e) => setMacroDraft(e.target.value)}
-                      onBlur={() => {
-                        const clean = macroDraft.trim().slice(0, 10).toUpperCase();
-                        if (clean) {
-                          commit((cur) => {
-                            const nextMacros = [...cur.macros] as DompicWaveParams['macros'];
-                            nextMacros[idx] = { ...nextMacros[idx], name: clean };
-                            return { ...cur, macros: nextMacros };
-                          });
-                        }
-                        setEditingMacroIdx(null);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-                        if (e.key === 'Escape') setEditingMacroIdx(null);
-                      }}
-                      className="w-full bg-[#090F1D] border border-[#EF4444] rounded px-1 text-[9px] text-center text-white focus:outline-none"
-                    />
-                  ) : (
-                    <button
-                      type="button"
-                      onDoubleClick={() => {
-                        setEditingMacroIdx(idx);
-                        setMacroDraft(macro.name);
-                      }}
-                      className="text-[9px] font-bold tracking-wider text-[#CBD5E1] hover:text-[#F87171] truncate max-w-full"
-                      title="Double-click to rename macro"
-                    >
-                      {macro.name}
-                    </button>
+                  {userPresets.length > 0 && (
+                    <optgroup label="DompicStudio Saved" className="bg-[#0B1220] text-[#F87171]">
+                      {userPresets.map((p) => (
+                        <option key={`u_${p.name}`} value={p.name} className="bg-[#0B1220] text-[#F1F5F9]">
+                          {p.name}
+                        </option>
+                      ))}
+                    </optgroup>
                   )}
-                </div>
-              ))}
-            </div>
-
-            {/* Bend Range & Stereo Output Level Meter (Red/Yellow gradient) */}
-            <div className="flex flex-col gap-1.5">
-              <div className="rounded border border-[#243552] bg-[#152036] px-1.5 py-1 text-center">
-                <div className="text-[8px] font-bold text-[#94A3B8] tracking-wider">BEND RANGE</div>
-                <div className="text-[10px] font-mono text-[#F1F5F9] tabular-nums">
-                  ±{params.bendRange} st
-                </div>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => cyclePreset(1)}
+                  className="text-[#64748B] hover:text-white p-0.5"
+                  title="Next preset"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
               </div>
 
-              <div className="h-14 rounded border border-[#243552] bg-[#090F1D] p-1.5 flex items-end justify-center gap-1.5">
-                {[0, 1].map((ch) => {
-                  const pct = Math.min(100, Math.round(meterLevel * (ch === 0 ? 145 : 138)));
-                  return (
-                    <div
-                      key={ch}
-                      className="w-3 h-full rounded-sm bg-[#152036] overflow-hidden flex flex-col justify-end"
-                    >
-                      <div
-                        className="w-full transition-all duration-75 bg-gradient-to-t from-[#DC2626] via-[#EF4444] to-[#FACC15]"
-                        style={{ height: `${pct}%` }}
+              <button
+                type="button"
+                onClick={handleOpenSavePreset}
+                className="h-7 px-2.5 rounded text-white text-[11px] font-bold hover:brightness-110 flex items-center gap-1 transition-all"
+                style={{ backgroundColor: theme.buttonAccent }}
+                title="Save preset to DompicStudio > DompicWave > Presets"
+              >
+                <Save className="w-3 h-3" />
+                <span>Save</span>
+              </button>
+
+              {/* Settings Button directly to the right of SAVE */}
+              <button
+                type="button"
+                onClick={() => setShowSettings(true)}
+                className="h-7 w-7 rounded border text-[#CBD5E1] hover:text-white flex items-center justify-center transition-colors"
+                style={{
+                  backgroundColor: showSettings ? theme.buttonAccent : theme.bgSurface,
+                  borderColor: theme.borderColor,
+                }}
+                title="Theme & Color Settings"
+                aria-label="Theme & Color Settings"
+              >
+                <Settings className="w-3.5 h-3.5" />
+              </button>
+
+              {isCurrentUserPreset && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await deleteUserWavePreset(params.presetName);
+                    await refreshLibrary();
+                  }}
+                  className="h-7 w-7 rounded border text-[#94A3B8] hover:text-[#FCA5A5] flex items-center justify-center"
+                  style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
+                  title={`Delete saved preset "${params.presetName}"`}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+
+              {libraryStatus?.isDesktop && (
+                <button
+                  type="button"
+                  onClick={() => setShowFolderPrompt(true)}
+                  className="h-7 w-7 rounded border text-[#94A3B8] hover:text-white flex items-center justify-center"
+                  style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
+                  title={
+                    libraryStatus.rootPath
+                      ? `DompicStudio folder: ${libraryStatus.rootPath}`
+                      : 'Set up DompicStudio folder on PC'
+                  }
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* Right: Standalone Download (replaces Play, Spacebar handles playback) + Master Slider + Scope + Close */}
+            <div className="flex items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => void runStandaloneExport()}
+                className="h-7 px-2.5 rounded border text-[11px] font-bold flex items-center gap-1.5 text-[#E2E8F0] hover:text-white transition-colors"
+                style={{
+                  backgroundColor: theme.bgSurface,
+                  borderColor: theme.borderColor,
+                }}
+                title="Export Standalone DompicWAVE & .dompicwave patch into DompicStudio > DompicWave > Standalone (Press Spacebar to Play/Stop DAW)"
+              >
+                <Download className="w-3.5 h-3.5" style={{ color: theme.buttonAccent }} />
+                <span>Standalone</span>
+              </button>
+
+              <label className="flex items-center gap-2 text-[10px] font-semibold text-[#94A3B8]">
+                <span>OUT</span>
+                <input
+                  type="range"
+                  min={0.05}
+                  max={1}
+                  step={0.01}
+                  value={params.masterGain}
+                  onChange={(e) => commit((cur) => ({ ...cur, masterGain: Number(e.target.value) }))}
+                  className="studio-slider w-20"
+                  style={{ accentColor: theme.buttonAccent }}
+                />
+              </label>
+
+              <canvas
+                ref={scopeCanvasRef}
+                width={148}
+                height={28}
+                className="rounded border"
+                style={{ borderColor: theme.borderColor, backgroundColor: theme.bgDeep }}
+                title="Live output oscilloscope (notes & song MIDI · Spacebar to Play/Stop)"
+              />
+
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-7 h-7 rounded border text-[#94A3B8] hover:text-white flex items-center justify-center transition-colors"
+                style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
+                title="Close DompicWAVE (Esc)"
+                aria-label="Close DompicWAVE"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </header>
+
+          {/* Save Preset Inline Bar */}
+          {showSavePreset && (
+            <form
+              onSubmit={handleConfirmSavePreset}
+              className="px-4 py-2 border-b flex items-center justify-between gap-3 shrink-0"
+              style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
+            >
+              <div className="flex items-center gap-2 text-xs text-[#CBD5E1]">
+                <Save className="w-3.5 h-3.5" style={{ color: theme.buttonAccent }} />
+                <span>Save preset to</span>
+                <span className="font-mono text-[11px] text-[#94A3B8]">
+                  {libraryStatus?.presetsDir || 'DompicStudio > DompicWave > Presets'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  autoFocus
+                  value={savePresetDraft}
+                  onChange={(e) => setSavePresetDraft(e.target.value)}
+                  placeholder="Preset name..."
+                  className="h-7 w-52 border rounded px-2 text-xs text-white focus:outline-none"
+                  style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+                />
+                <button
+                  type="submit"
+                  className="h-7 px-3 rounded text-white text-xs font-bold hover:brightness-110"
+                  style={{ backgroundColor: theme.buttonAccent }}
+                >
+                  Save Preset
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSavePreset(false)}
+                  className="h-7 px-2.5 rounded border text-xs text-[#94A3B8] hover:text-white"
+                  style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Export Confirmation Inline Banner */}
+          {exportNotice && (
+            <div
+              className="px-4 py-2 border-b flex items-center justify-between gap-3 shrink-0 text-xs"
+              style={{
+                backgroundColor: exportNotice.isError ? '#2A181B' : theme.bgSurface,
+                borderColor: exportNotice.isError ? '#EF4444' : theme.buttonAccent,
+              }}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Download
+                  className="w-3.5 h-3.5 shrink-0"
+                  style={{ color: exportNotice.isError ? '#FCA5A5' : theme.buttonAccent }}
+                />
+                <span className="font-bold text-white shrink-0">{exportNotice.title}:</span>
+                <span className="text-[#CBD5E1] truncate font-mono text-[11px]">
+                  {exportNotice.detail}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setExportNotice(null)}
+                className="text-[#94A3B8] hover:text-white p-0.5 shrink-0"
+                aria-label="Dismiss notice"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Main Workspace Body */}
+          <div className="flex-1 min-h-0 flex overflow-hidden">
+            {/* Far-Left Macros & Output Meter Column */}
+            <aside
+              className="w-[92px] shrink-0 border-r p-1.5 flex flex-col justify-between gap-1.5"
+              style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+            >
+              <div className="flex flex-col gap-1.5">
+                {params.macros.map((macro, idx) => (
+                  <div
+                    key={macro.id}
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData('text/dompic-mod', macro.id);
+                      setDraggingModSource(macro.id);
+                    }}
+                    onDragEnd={() => setDraggingModSource(null)}
+                    className="rounded border px-1 py-1.5 flex flex-col items-center gap-1 relative group"
+                    style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
+                    title="Turn knob or drag Macro handle onto any target knob"
+                  >
+                    <GripVertical className="w-3 h-3 text-[#64748B] group-hover:text-white absolute top-1 right-1 cursor-grab" />
+                    <RotaryKnob
+                      label=""
+                      value={macro.value}
+                      min={0}
+                      max={1}
+                      defaultValue={0}
+                      size={36}
+                      accentColor={theme.buttonAccent}
+                      formatValue={(v) => `${Math.round(v * 100)}%`}
+                      onChange={(val) =>
+                        commit((cur) => {
+                          const nextMacros = [...cur.macros] as DompicWaveParams['macros'];
+                          nextMacros[idx] = { ...nextMacros[idx], value: val };
+                          return { ...cur, macros: nextMacros };
+                        })
+                      }
+                    />
+                    {editingMacroIdx === idx ? (
+                      <input
+                        type="text"
+                        value={macroDraft}
+                        autoFocus
+                        onChange={(e) => setMacroDraft(e.target.value)}
+                        onBlur={() => {
+                          const clean = macroDraft.trim().slice(0, 10).toUpperCase();
+                          if (clean) {
+                            commit((cur) => {
+                              const nextMacros = [...cur.macros] as DompicWaveParams['macros'];
+                              nextMacros[idx] = { ...nextMacros[idx], name: clean };
+                              return { ...cur, macros: nextMacros };
+                            });
+                          }
+                          setEditingMacroIdx(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                          if (e.key === 'Escape') setEditingMacroIdx(null);
+                        }}
+                        className="w-full border rounded px-1 text-[9px] text-center text-white focus:outline-none"
+                        style={{ backgroundColor: theme.bgDeep, borderColor: theme.buttonAccent }}
                       />
-                    </div>
-                  );
-                })}
+                    ) : (
+                      <button
+                        type="button"
+                        onDoubleClick={() => {
+                          setEditingMacroIdx(idx);
+                          setMacroDraft(macro.name);
+                        }}
+                        className="text-[9px] font-bold tracking-wider text-[#CBD5E1] hover:text-white truncate max-w-full"
+                        title="Double-click to rename macro"
+                      >
+                        {macro.name}
+                      </button>
+                    )}
+                  </div>
+                ))}
               </div>
-            </div>
-          </aside>
 
-          {/* Main Tab Content */}
+              {/* Bend Range & Stereo Output Level Meter */}
+              <div className="flex flex-col gap-1.5">
+                <div
+                  className="rounded border px-1.5 py-1 text-center"
+                  style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
+                >
+                  <div className="text-[8px] font-bold text-[#94A3B8] tracking-wider">BEND RANGE</div>
+                  <div className="text-[10px] font-mono text-[#F1F5F9] tabular-nums">
+                    ±{params.bendRange} st
+                  </div>
+                </div>
+
+                <div
+                  className="h-14 rounded border p-1.5 flex items-end justify-center gap-1.5"
+                  style={{ backgroundColor: theme.bgPrimary, borderColor: theme.borderColor }}
+                >
+                  <div
+                    className="w-3 h-full rounded-sm overflow-hidden flex flex-col justify-end"
+                    style={{ backgroundColor: theme.bgSurface }}
+                  >
+                    <div
+                      ref={meterLRef}
+                      className="w-full"
+                      style={{
+                        height: '0%',
+                        background: `linear-gradient(to top, ${theme.buttonAccent}, ${theme.filterColor})`,
+                      }}
+                    />
+                  </div>
+                  <div
+                    className="w-3 h-full rounded-sm overflow-hidden flex flex-col justify-end"
+                    style={{ backgroundColor: theme.bgSurface }}
+                  >
+                    <div
+                      ref={meterRRef}
+                      className="w-full"
+                      style={{
+                        height: '0%',
+                        background: `linear-gradient(to top, ${theme.buttonAccent}, ${theme.filterColor})`,
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+            </aside>
+
+            {/* Main Tab Content */}
           {activeTab === 'voice' ? (
             <div className="flex-1 min-w-0 p-2 grid grid-cols-[1.35fr_1fr] gap-2 overflow-hidden">
               {/* Center-Left: OSC 1, 2, 3 + FILTER 1, 2 */}
@@ -683,27 +953,33 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                 </div>
               </div>
 
-              {/* Right: ENV 1 (Red) + LFO 1..4 (Red) + Voice Globals (Red) */}
+              {/* Right: ENV 1-3 + LFO 1..4 + RAND 1-2 + Velocity + Voice Globals */}
               <div className="flex flex-col gap-1.5 min-h-0">
                 <EnvelopePanel
-                  env={params.env1}
-                  onChange={(patch) =>
-                    commit((cur) => ({ ...cur, env1: { ...cur.env1, ...patch } }))
-                  }
+                  envelopes={params.envelopes}
+                  onChangeEnvelope={updateEnvelope}
                   onStartModDrag={setDraggingModSource}
                   onEndModDrag={() => setDraggingModSource(null)}
                 />
 
                 <LfoPanel
                   lfos={params.lfos}
+                  rands={params.rands}
                   onChangeLfo={updateLfo}
+                  onChangeRand={updateRand}
                   onStartModDrag={setDraggingModSource}
                   onEndModDrag={() => setDraggingModSource(null)}
                 />
 
-                <div className="rounded-md border border-[#243552] bg-[#152036] px-2.5 py-1.5 flex items-center justify-between gap-2 shrink-0">
+                <div
+                  className="rounded-md border px-2.5 py-1.5 flex items-center justify-between gap-2 shrink-0"
+                  style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
+                >
                   <div className="flex items-center gap-1.5">
-                    <div className="bg-[#0C1424] border border-[#1E2D45] rounded px-2 py-1 text-center">
+                    <div
+                      className="border rounded px-2 py-1 text-center"
+                      style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+                    >
                       <select
                         value={params.voices}
                         onChange={(e) =>
@@ -720,7 +996,10 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                       <div className="text-[8px] font-bold text-[#64748B] tracking-wider">VOICES</div>
                     </div>
 
-                    <div className="bg-[#0C1424] border border-[#1E2D45] rounded px-2 py-1 text-center">
+                    <div
+                      className="border rounded px-2 py-1 text-center"
+                      style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+                    >
                       <select
                         value={params.bendRange}
                         onChange={(e) =>
@@ -745,7 +1024,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                     max={1}
                     defaultValue={0.45}
                     size={30}
-                    accentColor="#EF4444"
+                    accentColor={theme.buttonAccent}
                     formatValue={(v) => `${Math.round(v * 100)}%`}
                     onChange={(v) => commit((cur) => ({ ...cur, velTrack: v }))}
                   />
@@ -756,7 +1035,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                     max={1}
                     defaultValue={0.65}
                     size={30}
-                    accentColor="#EF4444"
+                    accentColor={theme.buttonAccent}
                     formatValue={(v) => `${Math.round(v * 100)}%`}
                     onChange={(v) => commit((cur) => ({ ...cur, spread: v }))}
                   />
@@ -767,7 +1046,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                     max={1}
                     defaultValue={0}
                     size={30}
-                    accentColor="#EF4444"
+                    accentColor={theme.buttonAccent}
                     formatValue={(v) => `${Math.round(v * 100)}%`}
                     onChange={(v) => commit((cur) => ({ ...cur, glide: v }))}
                   />
@@ -775,11 +1054,12 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                   <button
                     type="button"
                     onClick={() => commit((cur) => ({ ...cur, legato: !cur.legato }))}
-                    className={`h-7 px-2 rounded border text-[9px] font-bold tracking-wider transition-colors ${
-                      params.legato
-                        ? 'bg-[#231524] border-[#EF4444] text-[#FCA5A5]'
-                        : 'bg-[#0C1424] border-[#1E2D45] text-[#94A3B8] hover:text-white'
-                    }`}
+                    className="h-7 px-2 rounded border text-[9px] font-bold tracking-wider transition-colors"
+                    style={{
+                      backgroundColor: params.legato ? `${theme.buttonAccent}26` : theme.bgDeep,
+                      borderColor: params.legato ? theme.buttonAccent : theme.borderColor,
+                      color: params.legato ? '#FFFFFF' : '#94A3B8',
+                    }}
                   >
                     LEGATO
                   </button>
@@ -788,6 +1068,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
             </div>
           ) : activeTab === 'effects' ? (
             <EffectsRack
+              trackId={track.id}
               fx={params.fx}
               mods={params.mods}
               draggingModSource={draggingModSource}
@@ -798,11 +1079,14 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
           ) : (
             /* MATRIX Tab */
             <div className="flex-1 min-h-0 p-4 flex flex-col gap-3 overflow-y-auto daw-scroll">
-              <div className="flex items-center justify-between gap-4 border-b border-[#1E2D45] pb-3">
+              <div
+                className="flex items-center justify-between gap-4 border-b pb-3"
+                style={{ borderColor: theme.borderColor }}
+              >
                 <div>
                   <h3 className="text-sm font-semibold text-[#F1F5F9]">Modulation Matrix</h3>
                   <p className="text-xs text-[#94A3B8]">
-                    Drag any Macro, ENV 1, or LFO 1–4 onto a knob in Voice/Effects, or add routes below.
+                    Drag any Macro, ENV 1–3, LFO 1–4, RAND 1–2, or VELOCITY onto a knob in Voice/Effects, or add routes below.
                   </p>
                 </div>
 
@@ -810,10 +1094,11 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                   <select
                     value={newModSource}
                     onChange={(e) => setNewModSource(e.target.value as DompicModSourceId)}
-                    className="h-8 bg-[#090F1D] border border-[#1E2D45] rounded px-2 text-xs text-[#F1F5F9]"
+                    className="h-8 border rounded px-2 text-xs text-[#F1F5F9]"
+                    style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
                   >
                     {(Object.keys(MOD_SOURCE_META) as DompicModSourceId[]).map((src) => (
-                      <option key={src} value={src}>
+                      <option key={src} value={src} className="bg-[#0B1220]">
                         {MOD_SOURCE_META[src].label}
                       </option>
                     ))}
@@ -822,10 +1107,11 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                   <select
                     value={newModTarget}
                     onChange={(e) => setNewModTarget(e.target.value as DompicModTargetId)}
-                    className="h-8 bg-[#090F1D] border border-[#1E2D45] rounded px-2 text-xs text-[#F1F5F9]"
+                    className="h-8 border rounded px-2 text-xs text-[#F1F5F9]"
+                    style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
                   >
                     {(Object.keys(MOD_TARGET_LABELS) as DompicModTargetId[]).map((tgt) => (
-                      <option key={tgt} value={tgt}>
+                      <option key={tgt} value={tgt} className="bg-[#0B1220]">
                         {MOD_TARGET_LABELS[tgt]}
                       </option>
                     ))}
@@ -833,7 +1119,8 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                   <button
                     type="button"
                     onClick={() => handleDropModSource(newModSource, newModTarget)}
-                    className="h-8 px-3 rounded bg-[#EF4444] text-white text-xs font-bold hover:bg-[#DC2626] flex items-center gap-1"
+                    className="h-8 px-3 rounded text-white text-xs font-bold hover:brightness-110 flex items-center gap-1"
+                    style={{ backgroundColor: theme.buttonAccent }}
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Add Link</span>
@@ -843,12 +1130,22 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
 
               {params.mods.length === 0 ? (
                 <div className="flex-1 flex items-center justify-center text-xs text-[#94A3B8]">
-                  No active modulations yet. Drag LFO 1 or ENV 1 onto Filter 1 Cutoff or add one above.
+                  No active modulations yet. Drag LFO 1, ENV 1–3, RAND, or VEL onto any knob or add a link above.
                 </div>
               ) : (
-                <div className="divide-y divide-[#1E2D45] border border-[#243552] rounded-md bg-[#152036]">
+                <div
+                  className="divide-y border rounded-md"
+                  style={{
+                    backgroundColor: theme.bgSurface,
+                    borderColor: theme.borderColor,
+                  }}
+                >
                   {params.mods.map((mod) => (
-                    <div key={mod.id} className="px-3 py-2 flex items-center justify-between gap-4 text-xs">
+                    <div
+                      key={mod.id}
+                      className="px-3 py-2 flex items-center justify-between gap-4 text-xs"
+                      style={{ borderColor: theme.borderColor }}
+                    >
                       <div className="flex items-center gap-3 min-w-[240px]">
                         <span
                           className="px-2 py-0.5 rounded text-[10px] font-bold text-white"
@@ -878,7 +1175,8 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                               ),
                             }));
                           }}
-                          className="studio-slider flex-1 accent-[#EF4444]"
+                          className="studio-slider flex-1"
+                          style={{ accentColor: theme.modColor }}
                         />
                         <span className="w-12 text-right font-mono tabular-nums text-[#CBD5E1]">
                           {mod.amount >= 0 ? '+' : ''}
@@ -889,7 +1187,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                       <button
                         type="button"
                         onClick={() => handleRemoveMod(mod.id)}
-                        className="p-1.5 rounded text-[#94A3B8] hover:text-[#FCA5A5] hover:bg-[#0C1424]"
+                        className="p-1.5 rounded text-[#94A3B8] hover:text-[#FCA5A5]"
                         aria-label="Remove modulation route"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -902,8 +1200,11 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
           )}
         </div>
 
-        {/* Bottom Playable Mini Keyboard Bar (ALOT smaller!) */}
-        <footer className="shrink-0 bg-[#0B1220] border-t border-[#1E2D45] px-2 py-1">
+        {/* Bottom Playable Mini Keyboard Bar (Spacebar plays DAW song) */}
+        <footer
+          className="shrink-0 border-t px-2 py-1"
+          style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+        >
           <PlayablePiano
             baseOctave={keyboardOctave}
             octaveCount={4}
@@ -915,13 +1216,138 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
           />
         </footer>
 
+        {/* Theme Customization Settings Modal */}
+        {showSettings && (
+          <div className="absolute inset-0 z-40 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+            <div
+              className="w-full max-w-xl rounded-xl border shadow-2xl p-5 flex flex-col gap-4"
+              style={{ backgroundColor: theme.bgPrimary, borderColor: theme.borderColor }}
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <div
+                    className="w-8 h-8 rounded-lg border flex items-center justify-center"
+                    style={{ backgroundColor: theme.bgSurface, borderColor: theme.buttonAccent }}
+                  >
+                    <Settings className="w-4 h-4" style={{ color: theme.buttonAccent }} />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-[#F1F5F9]">DompicWAVE Theme &amp; Colors</h3>
+                    <p className="text-[11px] text-[#94A3B8]">
+                      Customize envelopes, filters, buttons, backgrounds, and modulation indicator colors.
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowSettings(false)}
+                  className="p-1.5 rounded text-[#94A3B8] hover:text-white"
+                  aria-label="Close theme settings"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Theme Presets */}
+              <div className="flex flex-col gap-1.5">
+                <div className="text-[10px] font-bold tracking-wider uppercase text-[#94A3B8]">
+                  Quick Themes
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {DOMPIC_THEME_PRESETS.map((preset) => (
+                    <button
+                      key={preset.name}
+                      type="button"
+                      onClick={() => applyThemeUpdate({ ...preset.theme })}
+                      className="px-2.5 py-1.5 rounded border text-[11px] font-semibold text-[#E2E8F0] hover:text-white flex items-center gap-2 transition-colors"
+                      style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
+                    >
+                      <span className="flex items-center gap-0.5">
+                        <span
+                          className="w-2.5 h-2.5 rounded-sm"
+                          style={{ backgroundColor: preset.theme.bgPrimary }}
+                        />
+                        <span
+                          className="w-2.5 h-2.5 rounded-sm"
+                          style={{ backgroundColor: preset.theme.buttonAccent }}
+                        />
+                        <span
+                          className="w-2.5 h-2.5 rounded-sm"
+                          style={{ backgroundColor: preset.theme.filterColor }}
+                        />
+                      </span>
+                      <span>{preset.name}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Custom Color Pickers */}
+              <div className="grid grid-cols-2 gap-2.5">
+                {THEME_COLOR_FIELDS.map((field) => (
+                  <label
+                    key={field.key}
+                    className="rounded-lg border px-3 py-2 flex items-center justify-between gap-3 cursor-pointer"
+                    style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-[#F1F5F9]">{field.label}</div>
+                      <div className="text-[10px] text-[#94A3B8] truncate">{field.hint}</div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-[10px] font-mono text-[#CBD5E1] uppercase">
+                        {theme[field.key]}
+                      </span>
+                      <input
+                        type="color"
+                        value={theme[field.key]}
+                        onChange={(e) =>
+                          applyThemeUpdate({ ...theme, [field.key]: e.target.value })
+                        }
+                        className="w-7 h-7 rounded cursor-pointer bg-transparent border-0 p-0"
+                      />
+                    </div>
+                  </label>
+                ))}
+              </div>
+
+              <div className="flex items-center justify-between pt-1">
+                <button
+                  type="button"
+                  onClick={() => applyThemeUpdate({ ...DEFAULT_DOMPIC_THEME })}
+                  className="h-8 px-3 rounded border text-xs font-semibold text-[#CBD5E1] hover:text-white flex items-center gap-1.5"
+                  style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reset to Default</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSettings(false)}
+                  className="h-8 px-4 rounded text-white text-xs font-bold hover:brightness-110"
+                  style={{ backgroundColor: theme.buttonAccent }}
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Desktop DompicStudio Folder Setup Prompt Overlay */}
         {showFolderPrompt && (
           <div className="absolute inset-0 z-40 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="w-full max-w-md rounded-xl bg-[#0F172A] border border-[#243552] shadow-2xl p-5 flex flex-col gap-3">
+            <div
+              className="w-full max-w-md rounded-xl border shadow-2xl p-5 flex flex-col gap-3"
+              style={{ backgroundColor: theme.bgPrimary, borderColor: theme.borderColor }}
+            >
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-lg bg-[#231524] border border-[#EF4444]/60 flex items-center justify-center">
-                  <FolderOpen className="w-5 h-5 text-[#EF4444]" />
+                <div
+                  className="w-9 h-9 rounded-lg border flex items-center justify-center"
+                  style={{ backgroundColor: theme.bgSurface, borderColor: theme.buttonAccent }}
+                >
+                  <FolderOpen className="w-5 h-5" style={{ color: theme.buttonAccent }} />
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-[#F1F5F9]">
@@ -936,19 +1362,24 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
               </div>
 
               <p className="text-xs text-[#CBD5E1] leading-relaxed">
-                Choose where to create (or select) your <span className="font-semibold text-white">DompicStudio</span> folder so your custom presets and drawn wavetables are saved locally on your PC:
+                Choose where to create (or select) your <span className="font-semibold text-white">DompicStudio</span> folder so your presets, wavetables, theme, and standalone exports save locally:
               </p>
 
-              <div className="rounded bg-[#090F1D] border border-[#1E2D45] p-2.5 text-[11px] font-mono text-[#94A3B8] space-y-1">
+              <div
+                className="rounded border p-2.5 text-[11px] font-mono text-[#94A3B8] space-y-1"
+                style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+              >
                 <div>DompicStudio &gt; DompicWave &gt; Presets</div>
                 <div>DompicStudio &gt; DompicWave &gt; Wavetables</div>
+                <div>DompicStudio &gt; DompicWave &gt; Standalone</div>
               </div>
 
               <div className="flex flex-col gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => void handleChoosePcFolder()}
-                  className="h-9 px-4 rounded-md bg-[#EF4444] text-white text-xs font-bold hover:bg-[#DC2626] flex items-center justify-center gap-2"
+                  className="h-9 px-4 rounded-md text-white text-xs font-bold hover:brightness-110 flex items-center justify-center gap-2"
+                  style={{ backgroundColor: theme.buttonAccent }}
                 >
                   <FolderOpen className="w-4 h-4" />
                   <span>Choose Location on PC...</span>
@@ -958,7 +1389,8 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleCreateInSuggestedFolder()}
-                    className="h-8 px-3 rounded-md bg-[#152036] border border-[#243552] text-xs font-semibold text-[#E2E8F0] hover:border-[#EF4444]"
+                    className="h-8 px-3 rounded-md border text-xs font-semibold text-[#E2E8F0] hover:text-white"
+                    style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
                   >
                     Create in {libraryStatus.suggestedParentDir}\DompicStudio
                   </button>
@@ -1012,7 +1444,8 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
             }}
           />
         )}
+        </div>
       </div>
-    </div>
+    </DompicWaveUiProvider>
   );
 };

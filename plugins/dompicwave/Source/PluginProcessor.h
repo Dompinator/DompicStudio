@@ -40,6 +40,9 @@ public:
     juce::MidiKeyboardState keyboardState;
 
     static float evaluateBasicShapes (float wtPos, float phase01) noexcept;
+    static juce::File getDompicWaveLibraryDir();
+    static juce::File getPresetsDir();
+    static juce::File getWavetablesDir();
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();

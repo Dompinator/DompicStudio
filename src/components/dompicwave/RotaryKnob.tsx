@@ -1,5 +1,12 @@
-import React, { useRef, useState } from 'react';
-import { DompicModRoute, DompicModSourceId, DompicModTargetId, MOD_SOURCE_META } from '../../types/dompicWave';
+import React, { useEffect, useRef, useState } from 'react';
+import { dompicModRuntime } from '../../audio/dompicModRuntime';
+import {
+  DompicModRoute,
+  DompicModSourceId,
+  DompicModTargetId,
+  MOD_SOURCE_META,
+} from '../../types/dompicWave';
+import { useDompicWaveUi } from './DompicWaveContext';
 
 interface RotaryKnobProps {
   label: string;
@@ -30,7 +37,7 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
   max,
   defaultValue,
   logarithmic = false,
-  accentColor = '#EF4444',
+  accentColor,
   size = 38,
   disabled = false,
   formatValue,
@@ -41,9 +48,15 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
   onDropModSource,
   onRemoveMod,
 }) => {
+  const { trackId, params, bpm, theme } = useDompicWaveUi();
+  const effectiveAccent = accentColor ?? theme.buttonAccent;
+  const modColor = theme.modColor;
+
   const [isDragging, setIsDragging] = useState(false);
   const [isModOver, setIsModOver] = useState(false);
   const dragStartRef = useRef<{ y: number; norm: number } | null>(null);
+  const liveModArcRef = useRef<SVGPathElement>(null);
+  const liveModDotRef = useRef<SVGCircleElement>(null);
 
   const toNorm = (v: number): number => {
     const clamped = Math.max(min, Math.min(max, v));
@@ -100,6 +113,43 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
   const targetMods = modTargetId
     ? activeMods.filter((m) => m.target === modTargetId)
     : [];
+
+  // Real-time 60fps animated modulation arc & moving indicator dot
+  useEffect(() => {
+    if (!modTargetId || targetMods.length === 0 || !trackId || !params) {
+      if (liveModArcRef.current) liveModArcRef.current.setAttribute('d', '');
+      if (liveModDotRef.current) liveModDotRef.current.setAttribute('opacity', '0');
+      return;
+    }
+
+    let rafId = 0;
+    const updateLiveMod = () => {
+      const modDelta = dompicModRuntime.computeTargetModDelta(modTargetId, params, trackId, bpm);
+      const liveAngle = Math.max(
+        startAngle,
+        Math.min(endAngle, currentAngle + modDelta * totalSweep * 0.75)
+      );
+
+      if (liveModArcRef.current) {
+        const d = Math.abs(liveAngle - currentAngle) >= 0.8
+          ? describeArc(currentAngle, liveAngle, r + 1.4)
+          : '';
+        liveModArcRef.current.setAttribute('d', d);
+      }
+
+      if (liveModDotRef.current) {
+        const pos = polarToCartesian(liveAngle, r + 1.4);
+        liveModDotRef.current.setAttribute('cx', pos.x.toFixed(2));
+        liveModDotRef.current.setAttribute('cy', pos.y.toFixed(2));
+        liveModDotRef.current.setAttribute('opacity', Math.abs(modDelta) > 0.008 ? '1' : '0.45');
+      }
+
+      rafId = window.requestAnimationFrame(updateLiveMod);
+    };
+
+    rafId = window.requestAnimationFrame(updateLiveMod);
+    return () => window.cancelAnimationFrame(rafId);
+  });
 
   const handlePointerDown = (e: React.PointerEvent) => {
     if (disabled) return;
@@ -190,14 +240,16 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
       <div
         onPointerDown={handlePointerDown}
         onDoubleClick={handleDoubleClick}
-        className={`relative cursor-ns-resize rounded-full transition-shadow ${
-          isModOver
-            ? 'ring-2 ring-[#EF4444] shadow-[0_0_12px_rgba(239,68,68,0.5)]'
+        className="relative cursor-ns-resize rounded-full transition-shadow"
+        style={{
+          width: size,
+          height: size,
+          boxShadow: isModOver
+            ? `0 0 0 2px ${modColor}, 0 0 12px ${modColor}`
             : draggingModSource && modTargetId
-            ? 'ring-1 ring-[#EF4444]/45'
-            : ''
-        }`}
-        style={{ width: size, height: size }}
+            ? `0 0 0 1px ${modColor}`
+            : undefined,
+        }}
       >
         <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
           {/* Knob well */}
@@ -205,8 +257,8 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
             cx={cx}
             cy={cy}
             r={r - 3.5}
-            fill="#0C1424"
-            stroke="#243552"
+            fill={theme.bgDeep}
+            stroke={theme.borderColor}
             strokeWidth={1}
           />
           {/* Background arc */}
@@ -214,37 +266,61 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
             <path
               d={trackArc}
               fill="none"
-              stroke="#243552"
+              stroke={theme.borderColor}
               strokeWidth={2.4}
               strokeLinecap="round"
             />
           )}
-          {/* Modulation ring(s) */}
-          {targetMods.map((mod, idx) => {
+          {/* Subtle Max Modulation Range Guide Arcs */}
+          {targetMods.map((mod) => {
             const modTargetAngle = Math.max(
               startAngle,
               Math.min(endAngle, currentAngle + mod.amount * totalSweep * 0.75)
             );
-            const modArc = describeArc(currentAngle, modTargetAngle, r + 1.2);
+            const modArc = describeArc(currentAngle, modTargetAngle, r + 1.4);
             if (!modArc) return null;
             return (
               <path
                 key={mod.id}
                 d={modArc}
                 fill="none"
-                stroke={MOD_SOURCE_META[mod.source].color}
-                strokeWidth={idx === 0 ? 2 : 1.5}
+                stroke={modColor}
+                strokeWidth={1.6}
                 strokeLinecap="round"
-                opacity={0.9}
+                opacity={0.28}
               />
             );
           })}
+          {/* Live Real-Time Animated Modulation Arc + Sweeping Indicator Dot */}
+          {targetMods.length > 0 && (
+            <>
+              <path
+                ref={liveModArcRef}
+                d=""
+                fill="none"
+                stroke={modColor}
+                strokeWidth={2.4}
+                strokeLinecap="round"
+                opacity={0.95}
+              />
+              <circle
+                ref={liveModDotRef}
+                cx={cx}
+                cy={cy}
+                r={2.4}
+                fill="#FFFFFF"
+                stroke={modColor}
+                strokeWidth={1.3}
+                opacity={0}
+              />
+            </>
+          )}
           {/* Active value arc */}
           {valueArc && (
             <path
               d={valueArc}
               fill="none"
-              stroke={accentColor}
+              stroke={effectiveAccent}
               strokeWidth={2.6}
               strokeLinecap="round"
             />
@@ -263,8 +339,8 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
 
         {targetMods.length > 0 && (
           <span
-            className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full text-[8px] font-bold flex items-center justify-center text-white pointer-events-none"
-            style={{ backgroundColor: MOD_SOURCE_META[targetMods[0].source].color }}
+            className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full text-[8px] font-bold flex items-center justify-center text-[#090F1D] pointer-events-none"
+            style={{ backgroundColor: modColor }}
           >
             {targetMods.length}
           </span>

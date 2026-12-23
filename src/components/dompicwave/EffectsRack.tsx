@@ -1,6 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, Plus, Trash2 } from 'lucide-react';
+import { audioEngine } from '../../audio/audioEngine';
 import {
+  DompicDistortionMode,
   DompicEqBand,
   DompicEqBandType,
   DompicFxId,
@@ -10,9 +12,11 @@ import {
   DompicModSourceId,
   DompicModTargetId,
 } from '../../types/dompicWave';
+import { useDompicWaveUi } from './DompicWaveContext';
 import { RotaryKnob } from './RotaryKnob';
 
 interface EffectsRackProps {
+  trackId: string;
   fx: DompicFxParams;
   mods: DompicModRoute[];
   draggingModSource: DompicModSourceId | null;
@@ -24,7 +28,10 @@ interface EffectsRackProps {
 const DELAY_TEMPOS: DompicLfoTempo[] = ['1/1', '1/2', '1/4', '1/8', '1/16'];
 
 const AVAILABLE_EFFECTS: Array<{ id: DompicFxId; label: string; summary: string }> = [
-  { id: 'eq', label: 'EQ (6-Dot Parametric)', summary: '6 interactive frequency & resonance dots' },
+  { id: 'eq', label: 'EQ (6-Dot Parametric)', summary: '6 interactive frequency & resonance dots + live spectrum' },
+  { id: 'distortion', label: 'Distortion', summary: 'Soft Clip, Hard Clip, Wavefold & Bitcrush saturation' },
+  { id: 'chorus', label: 'Chorus', summary: '2/4-voice stereo shimmer & detune ensemble' },
+  { id: 'phaser', label: 'Phaser', summary: '4/6-stage sweeping allpass notch filter' },
   { id: 'compressor', label: 'Compressor', summary: 'Dynamics threshold, ratio, attack & release' },
   { id: 'delay', label: 'Delay', summary: 'Tempo-synced stereo / ping-pong echo' },
   { id: 'reverb', label: 'Reverb', summary: 'Lush room / hall decay & damping' },
@@ -36,6 +43,13 @@ const EQ_BAND_TYPES: Array<{ id: DompicEqBandType; label: string }> = [
   { id: 'highshelf', label: 'High Shelf' },
   { id: 'highpass', label: 'Low Cut' },
   { id: 'lowpass', label: 'High Cut' },
+];
+
+const DIST_MODES: Array<{ id: DompicDistortionMode; label: string }> = [
+  { id: 'softClip', label: 'Soft Clip' },
+  { id: 'hardClip', label: 'Hard Clip' },
+  { id: 'fold', label: 'Wavefold' },
+  { id: 'bitcrush', label: 'Bitcrush' },
 ];
 
 const LOG_MIN = Math.log10(20);
@@ -77,12 +91,12 @@ function evalBandDb(band: DompicEqBand, freqHz: number): number {
     }
     return Math.min(12, Math.max(0, qScale - 0.7) * 3.5 * Math.exp(-logRatio * logRatio * 6));
   }
-  // peaking bell
   const d = logRatio * qScale * 1.45;
   return band.gainDb * Math.exp(-d * d);
 }
 
 export const EffectsRack: React.FC<EffectsRackProps> = ({
+  trackId,
   fx,
   mods,
   draggingModSource,
@@ -90,11 +104,143 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
   onDropModSource,
   onRemoveMod,
 }) => {
+  const { theme } = useDompicWaveUi();
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [selectedEqDot, setSelectedEqDot] = useState(0);
+  const eqBoxRef = useRef<HTMLDivElement>(null);
+  const eqCanvasRef = useRef<HTMLCanvasElement>(null);
+  const [eqSize, setEqSize] = useState({ w: 960, h: 144 });
 
+  const accent = theme.buttonAccent;
   const chain: DompicFxId[] = Array.isArray(fx.chain) ? fx.chain : [];
+  const hasEq = chain.includes('eq');
   const unusedEffects = AVAILABLE_EFFECTS.filter((e) => !chain.includes(e.id));
+
+  useEffect(() => {
+    if (!hasEq) return;
+    const el = eqBoxRef.current;
+    if (!el) return;
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 40 && rect.height > 40) {
+        setEqSize({ w: Math.round(rect.width), h: Math.round(rect.height) });
+      }
+    };
+    updateSize();
+    const ro = new ResizeObserver(updateSize);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasEq]);
+
+  // Live 60fps FFT spectrum analyzer behind the 6-dot EQ curve
+  useEffect(() => {
+    if (!hasEq) return;
+    let rafId = 0;
+    let freqData: Uint8Array<ArrayBuffer> | null = null;
+    const numCols = Math.max(120, Math.floor(eqSize.w / 3));
+    const smooth = new Float32Array(numCols);
+    const peakHold = new Float32Array(numCols);
+
+    const renderFrame = () => {
+      const canvas = eqCanvasRef.current;
+      const analyser = audioEngine.getDompicWaveAnalyser(trackId);
+      if (canvas) {
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          const w = canvas.width;
+          const h = canvas.height;
+          ctx.clearRect(0, 0, w, h);
+
+          let hasEnergy = false;
+          if (analyser) {
+            const binCount = analyser.frequencyBinCount;
+            if (!freqData || freqData.length !== binCount) {
+              freqData = new Uint8Array(new ArrayBuffer(binCount));
+            }
+            analyser.getByteFrequencyData(freqData);
+            const sampleRate = analyser.context.sampleRate || 48000;
+            const fftSize = analyser.fftSize || binCount * 2;
+            const hzPerBin = sampleRate / fftSize;
+
+            for (let i = 0; i < numCols; i++) {
+              const t0 = i / (numCols - 1);
+              const t1 = Math.min(1, (i + 1) / (numCols - 1));
+              const f0 = Math.pow(10, LOG_MIN + t0 * (LOG_MAX - LOG_MIN));
+              const f1 = Math.pow(10, LOG_MIN + t1 * (LOG_MAX - LOG_MIN));
+              const exactBin = f0 / hzPerBin;
+              const lo = Math.max(0, Math.min(binCount - 1, Math.floor(exactBin)));
+              const hi = Math.max(lo, Math.min(binCount - 1, Math.ceil(f1 / hzPerBin)));
+
+              let raw = 0;
+              if (hi <= lo + 1) {
+                const frac = Math.max(0, Math.min(1, exactBin - lo));
+                const nextIdx = Math.min(binCount - 1, lo + 1);
+                raw = freqData[lo] * (1 - frac) + freqData[nextIdx] * frac;
+              } else {
+                for (let b = lo; b <= hi; b++) {
+                  if (freqData[b] > raw) raw = freqData[b];
+                }
+              }
+
+              const norm = Math.pow(Math.max(0, Math.min(1, raw / 255)), 0.85);
+              smooth[i] = norm > smooth[i] ? smooth[i] + (norm - smooth[i]) * 0.58 : smooth[i] * 0.84;
+              peakHold[i] = norm > peakHold[i] ? norm : Math.max(smooth[i], peakHold[i] - 0.006);
+              if (smooth[i] > 0.004 || peakHold[i] > 0.006) hasEnergy = true;
+            }
+          } else {
+            for (let i = 0; i < numCols; i++) {
+              smooth[i] *= 0.8;
+              peakHold[i] *= 0.85;
+              if (smooth[i] > 0.004) hasEnergy = true;
+            }
+          }
+
+          if (hasEnergy) {
+            const bottomY = h - 1;
+            const usableH = h - 10;
+
+            ctx.beginPath();
+            for (let i = 0; i < numCols; i++) {
+              const x = (i / (numCols - 1)) * w;
+              const y = bottomY - peakHold[i] * usableH;
+              if (i === 0) ctx.moveTo(x, y);
+              else ctx.lineTo(x, y);
+            }
+            ctx.strokeStyle = 'rgba(251, 191, 36, 0.36)';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.moveTo(0, bottomY);
+            for (let i = 0; i < numCols; i++) {
+              const x = (i / (numCols - 1)) * w;
+              const y = bottomY - smooth[i] * usableH;
+              ctx.lineTo(x, y);
+            }
+            ctx.lineTo(w, bottomY);
+            ctx.closePath();
+            ctx.fillStyle = `${accent}44`;
+            ctx.fill();
+
+            ctx.beginPath();
+            for (let i = 0; i < numCols; i++) {
+              const x = (i / (numCols - 1)) * w;
+              const y = bottomY - smooth[i] * usableH;
+              if (i === 0) ctx.moveTo(x, y);
+              else ctx.lineTo(x, y);
+            }
+            ctx.strokeStyle = accent;
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+          }
+        }
+      }
+      rafId = window.requestAnimationFrame(renderFrame);
+    };
+
+    rafId = window.requestAnimationFrame(renderFrame);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [trackId, hasEq, eqSize.w, eqSize.h, accent]);
 
   const addEffect = (id: DompicFxId) => {
     if (!chain.includes(id)) {
@@ -127,12 +273,11 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
     onChangeFx({ eq: { ...fx.eq, bands: nextBands } });
   };
 
-  // 6-Dot EQ Frequency Curve
   const eqCurve = useMemo(() => {
-    const w = 620;
-    const h = 132;
+    const w = eqSize.w;
+    const h = eqSize.h;
     const midY = h / 2;
-    const steps = 96;
+    const steps = 112;
     const pts: string[] = [];
 
     for (let i = 0; i <= steps; i++) {
@@ -160,9 +305,34 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
     }));
 
     return { w, h, midY, linePath, fillPath, dots };
-  }, [fx.eq.bands]);
+  }, [fx.eq.bands, eqSize.w, eqSize.h]);
 
-  // Compressor Transfer Curve
+  const distPath = useMemo(() => {
+    const w = 180;
+    const h = 72;
+    const pts: string[] = [];
+    for (let i = 0; i <= 48; i++) {
+      const xNorm = i / 48;
+      const xIn = xNorm * 2 - 1;
+      let yOut = xIn;
+      const d = fx.distortion.drive;
+      if (fx.distortion.mode === 'hardClip') {
+        yOut = Math.max(-0.92, Math.min(0.92, xIn * (1 + d * 12))) / 0.92;
+      } else if (fx.distortion.mode === 'fold') {
+        yOut = Math.sin(xIn * (1 + d * 6) * 1.4);
+      } else if (fx.distortion.mode === 'bitcrush') {
+        const lvl = Math.max(2, Math.round(18 - d * 15));
+        yOut = Math.round(Math.max(-1, Math.min(1, xIn * (1 + d * 3))) * lvl) / lvl;
+      } else {
+        yOut = Math.tanh(xIn * (1 + d * 10)) / Math.tanh(1 + d * 10);
+      }
+      const px = xNorm * w;
+      const py = h / 2 - yOut * (h * 0.42);
+      pts.push(`${i === 0 ? 'M' : 'L'} ${px.toFixed(1)} ${py.toFixed(1)}`);
+    }
+    return pts.join(' ');
+  }, [fx.distortion.mode, fx.distortion.drive]);
+
   const compPath = useMemo(() => {
     const w = 180;
     const h = 72;
@@ -181,7 +351,6 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
     return pts.join(' ');
   }, [fx.compressor.thresholdDb, fx.compressor.ratio]);
 
-  // Reverb Envelope Curve
   const revPath = useMemo(() => {
     const w = 300;
     const h = 72;
@@ -213,7 +382,6 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
 
     const onMove = (ev: PointerEvent) => {
       if (ev.altKey || ev.shiftKey) {
-        // Fine resonance adjustment when Alt/Shift held
         const qDelta = (startY - ev.clientY) / 16;
         updateEqBand(bandIdx, {
           q: Math.max(0.3, Math.min(12, startBand.q + qDelta)),
@@ -223,7 +391,7 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
       const nx = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
       const ny = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height));
       const freqHz = normXToFreq(nx);
-      const gainDb = Math.max(-18, Math.min(18, (0.5 - ny) * 36 * (132 / 108)));
+      const gainDb = Math.max(-18, Math.min(18, (0.5 - ny) * 36 * (eqSize.h / Math.max(60, eqSize.h - 24))));
       updateEqBand(bandIdx, { freqHz, gainDb });
     };
 
@@ -237,17 +405,39 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
 
   const activeDot = fx.eq.bands[selectedEqDot] ?? fx.eq.bands[0];
 
+  const renderToggleLamp = (on: boolean) => (
+    <span
+      className="w-3 h-3 rounded-full border transition-all"
+      style={
+        on
+          ? {
+              backgroundColor: accent,
+              borderColor: '#FFFFFF',
+              boxShadow: `0 0 8px ${accent}`,
+            }
+          : {
+              backgroundColor: theme.bgDeep,
+              borderColor: theme.borderColor,
+            }
+      }
+    />
+  );
+
   return (
     <div className="flex-1 min-h-0 p-3 flex flex-col gap-2.5 overflow-hidden">
       {/* Top Toolbar: + Add Effect Button */}
-      <div className="flex items-center justify-between gap-3 shrink-0 pb-1 border-b border-[#1E2D45]">
+      <div
+        className="flex items-center justify-between gap-3 shrink-0 pb-1.5 border-b"
+        style={{ borderColor: theme.borderColor }}
+      >
         <div className="flex items-center gap-2">
           <div className="relative">
             <button
               type="button"
               disabled={unusedEffects.length === 0}
               onClick={() => setAddMenuOpen((v) => !v)}
-              className="h-8 px-3 rounded-md bg-[#EF4444] text-white text-xs font-bold hover:bg-[#DC2626] disabled:opacity-40 flex items-center gap-1.5 transition-colors"
+              className="h-8 px-3 rounded-md text-white text-xs font-bold disabled:opacity-40 flex items-center gap-1.5 transition-colors"
+              style={{ backgroundColor: accent }}
             >
               <Plus className="w-4 h-4" />
               <span>Add Effect</span>
@@ -255,13 +445,16 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
             </button>
 
             {addMenuOpen && unusedEffects.length > 0 && (
-              <div className="absolute left-0 top-9 z-30 w-64 rounded-lg bg-[#10192B] border border-[#243552] shadow-2xl py-1">
+              <div
+                className="absolute left-0 top-9 z-30 w-72 rounded-lg border shadow-2xl py-1"
+                style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+              >
                 {unusedEffects.map((eff) => (
                   <button
                     key={eff.id}
                     type="button"
                     onClick={() => addEffect(eff.id)}
-                    className="w-full px-3 py-2 text-left hover:bg-[#192640] transition-colors flex flex-col"
+                    className="w-full px-3 py-2 text-left hover:bg-white/5 transition-colors flex flex-col"
                   >
                     <span className="text-xs font-semibold text-[#F1F5F9]">{eff.label}</span>
                     <span className="text-[10px] text-[#94A3B8]">{eff.summary}</span>
@@ -272,28 +465,32 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
           </div>
           <span className="text-xs text-[#94A3B8]">
             {chain.length === 0
-              ? 'No effects active — click + Add Effect to insert EQ, Compressor, Delay, or Reverb.'
-              : `${chain.length} effect${chain.length === 1 ? '' : 's'} in chain`}
+              ? 'No effects active — click + Add Effect to insert EQ, Distortion, Chorus, Phaser, Compressor, Delay, or Reverb.'
+              : `${chain.length} effect${chain.length === 1 ? '' : 's'} in chain (ordered top to bottom)`}
           </span>
         </div>
       </div>
 
       {/* Scrollable Vertical FX Chain List */}
       {chain.length === 0 ? (
-        <div className="flex-1 rounded-lg border border-dashed border-[#243552] bg-[#0C1424]/70 flex flex-col items-center justify-center gap-3 p-6 text-center">
+        <div
+          className="flex-1 rounded-lg border border-dashed flex flex-col items-center justify-center gap-3 p-6 text-center"
+          style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+        >
           <p className="text-sm font-semibold text-[#E2E8F0]">Empty Effects Chain</p>
           <p className="text-xs text-[#94A3B8] max-w-md">
-            Start clean or click <span className="text-[#F87171] font-semibold">+ Add Effect</span> to stack EQ (6 resonance dots), Compressor, Delay, or Reverb.
+            Start clean or add any mix of EQ, Distortion, Chorus, Phaser, Compressor, Delay, and Reverb.
           </p>
-          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1 max-w-xl">
             {AVAILABLE_EFFECTS.map((eff) => (
               <button
                 key={eff.id}
                 type="button"
                 onClick={() => addEffect(eff.id)}
-                className="h-8 px-3 rounded-md bg-[#152036] border border-[#243552] hover:border-[#EF4444] text-xs font-semibold text-[#F1F5F9] flex items-center gap-1.5 transition-colors"
+                className="h-8 px-3 rounded-md border text-xs font-semibold text-[#F1F5F9] flex items-center gap-1.5 transition-colors"
+                style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
               >
-                <Plus className="w-3.5 h-3.5 text-[#EF4444]" />
+                <Plus className="w-3.5 h-3.5" style={{ color: accent }} />
                 <span>{eff.label.split(' ')[0]}</span>
               </button>
             ))}
@@ -303,13 +500,13 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
         <div className="flex-1 min-h-0 flex flex-col gap-2.5 overflow-y-auto daw-scroll pr-1">
           {chain.map((fxId, chainIdx) => {
             const HeaderActions = (
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
                   disabled={chainIdx === 0}
                   onClick={() => moveEffect(chainIdx, -1)}
-                  className="p-1 rounded text-[#94A3B8] hover:text-white disabled:opacity-30 hover:bg-[#0C1424]"
-                  title="Move up"
+                  className="p-1 rounded text-[#94A3B8] hover:text-white disabled:opacity-30 hover:bg-black/20"
+                  title="Move effect earlier in signal chain"
                 >
                   <ArrowUp className="w-3.5 h-3.5" />
                 </button>
@@ -317,15 +514,15 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                   type="button"
                   disabled={chainIdx === chain.length - 1}
                   onClick={() => moveEffect(chainIdx, 1)}
-                  className="p-1 rounded text-[#94A3B8] hover:text-white disabled:opacity-30 hover:bg-[#0C1424]"
-                  title="Move down"
+                  className="p-1 rounded text-[#94A3B8] hover:text-white disabled:opacity-30 hover:bg-black/20"
+                  title="Move effect later in signal chain"
                 >
                   <ArrowDown className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
                   onClick={() => removeEffect(fxId)}
-                  className="p-1 rounded text-[#94A3B8] hover:text-[#FCA5A5] hover:bg-[#0C1424]"
+                  className="p-1 rounded text-[#94A3B8] hover:text-[#FCA5A5] hover:bg-black/20"
                   title="Remove effect from chain"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
@@ -337,9 +534,10 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
               return (
                 <div
                   key="eq"
-                  className={`rounded-md border border-[#243552] bg-[#152036] p-3 flex flex-col gap-2.5 shrink-0 transition-opacity ${
+                  className={`rounded-md border p-3 flex flex-col gap-2.5 shrink-0 transition-opacity ${
                     fx.eq.enabled ? 'opacity-100' : 'opacity-55'
                   }`}
+                  style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
                 >
                   <div className="flex items-center justify-between">
                     <button
@@ -347,13 +545,7 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                       onClick={() => onChangeFx({ eq: { ...fx.eq, enabled: !fx.eq.enabled } })}
                       className="flex items-center gap-2 text-xs font-bold tracking-wider text-[#F1F5F9]"
                     >
-                      <span
-                        className={`w-3 h-3 rounded-full border ${
-                          fx.eq.enabled
-                            ? 'bg-[#EF4444] border-[#FCA5A5] shadow-[0_0_8px_rgba(239,68,68,0.7)]'
-                            : 'bg-[#0C1424] border-[#3B527A]'
-                        }`}
-                      />
+                      {renderToggleLamp(fx.eq.enabled)}
                       <span>EQ · 6 BANDS</span>
                     </button>
 
@@ -365,30 +557,41 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                     </div>
                   </div>
 
-                  {/* 6-Dot Interactive Frequency Graph */}
-                  <div className="h-[132px] bg-[#0C1424] border border-[#1E2D45] rounded overflow-hidden relative">
-                    <svg viewBox={`0 0 ${eqCurve.w} ${eqCurve.h}`} className="w-full h-full">
+                  {/* 6-Dot Interactive Frequency Graph + Live Active Sound Spectrum */}
+                  <div
+                    ref={eqBoxRef}
+                    className="h-[144px] border rounded overflow-hidden relative"
+                    style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+                  >
+                    <canvas
+                      ref={eqCanvasRef}
+                      width={eqSize.w}
+                      height={eqSize.h}
+                      className="absolute inset-0 w-full h-full pointer-events-none"
+                    />
+                    <svg viewBox={`0 0 ${eqCurve.w} ${eqCurve.h}`} className="relative z-10 w-full h-full">
                       {[50, 100, 200, 500, 1000, 2000, 5000, 10000].map((hz) => {
                         const x = freqToNormX(hz) * eqCurve.w;
                         return (
                           <g key={hz}>
-                            <line x1={x} y1={0} x2={x} y2={eqCurve.h} stroke="#17243B" strokeWidth={1} />
-                            <text x={x + 3} y={11} fill="#475569" fontSize="9" fontFamily="monospace">
+                            <line x1={x} y1={0} x2={x} y2={eqCurve.h} stroke={theme.borderColor} strokeWidth={0.8} opacity={0.6} />
+                            <text x={x + 3} y={11} fill="#64748B" fontSize="9" fontFamily="monospace">
                               {hz >= 1000 ? `${hz / 1000}k` : hz}
                             </text>
                           </g>
                         );
                       })}
-                      <line x1={0} y1={eqCurve.midY} x2={eqCurve.w} y2={eqCurve.midY} stroke="#243552" strokeWidth={1.2} />
+                      <line x1={0} y1={eqCurve.midY} x2={eqCurve.w} y2={eqCurve.midY} stroke={theme.borderColor} strokeWidth={1.1} />
 
                       <path
                         d={eqCurve.fillPath}
-                        fill={fx.eq.enabled ? 'rgba(239, 68, 68, 0.24)' : 'rgba(100,116,139,0.08)'}
+                        fill={fx.eq.enabled ? accent : '#475569'}
+                        fillOpacity={fx.eq.enabled ? 0.22 : 0.08}
                       />
                       <path
                         d={eqCurve.linePath}
                         fill="none"
-                        stroke={fx.eq.enabled ? '#F87171' : '#475569'}
+                        stroke={fx.eq.enabled ? accent : '#475569'}
                         strokeWidth={2}
                       />
 
@@ -412,9 +615,9 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                               cx={d.x}
                               cy={d.y}
                               r={isSel ? 11 : 8.5}
-                              fill={isSel ? '#EF4444' : '#0F172A'}
-                              stroke="#FCA5A5"
-                              strokeWidth={isSel ? 2.2 : 1.5}
+                              fill={isSel ? accent : theme.bgDeep}
+                              stroke="#FFFFFF"
+                              strokeWidth={isSel ? 2 : 1.3}
                             />
                             <text
                               x={d.x}
@@ -432,19 +635,23 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                     </svg>
                   </div>
 
-                  {/* Dot Selector + Selected Band Freq/Gain/Resonance + All 6 Resonance Quick Strip */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 bg-[#0C1424] border border-[#1E2D45] rounded p-2">
+                  {/* Dot Selector + Freq/Gain/Resonance + All 6 Resonance Strip */}
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-3 border rounded p-2"
+                    style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+                  >
                     <div className="flex items-center gap-1">
                       {fx.eq.bands.map((b, idx) => (
                         <button
                           key={b.id}
                           type="button"
                           onClick={() => setSelectedEqDot(idx)}
-                          className={`px-2 py-1 rounded text-[10px] font-mono border transition-colors ${
+                          className="px-2 py-1 rounded text-[10px] font-mono border transition-colors"
+                          style={
                             selectedEqDot === idx
-                              ? 'bg-[#EF4444] border-[#FCA5A5] text-white font-bold'
-                              : 'bg-[#152036] border-[#243552] text-[#94A3B8] hover:text-white'
-                          }`}
+                              ? { backgroundColor: accent, borderColor: '#FFFFFF', color: '#FFFFFF', fontWeight: 700 }
+                              : { backgroundColor: theme.bgSurface, borderColor: theme.borderColor, color: '#94A3B8' }
+                          }
                           title={`Dot ${idx + 1}: ${Math.round(b.freqHz)} Hz · Gain ${b.gainDb.toFixed(1)} dB · Res Q ${b.q.toFixed(2)}`}
                         >
                           D{idx + 1}
@@ -456,7 +663,8 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                         onChange={(e) =>
                           updateEqBand(selectedEqDot, { type: e.target.value as DompicEqBandType })
                         }
-                        className="ml-2 h-7 bg-[#152036] border border-[#243552] rounded px-2 text-[11px] text-[#F1F5F9] focus:outline-none"
+                        className="ml-2 h-7 border rounded px-2 text-[11px] text-[#F1F5F9] focus:outline-none"
+                        style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
                       >
                         {EQ_BAND_TYPES.map((t) => (
                           <option key={t.id} value={t.id}>
@@ -474,7 +682,7 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                         max={20000}
                         logarithmic
                         size={32}
-                        accentColor="#EF4444"
+                        accentColor={accent}
                         formatValue={(v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${Math.round(v)}Hz`)}
                         onChange={(v) => updateEqBand(selectedEqDot, { freqHz: v })}
                       />
@@ -485,7 +693,7 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                         max={18}
                         defaultValue={0}
                         size={32}
-                        accentColor="#EF4444"
+                        accentColor={accent}
                         formatValue={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}dB`}
                         onChange={(v) => updateEqBand(selectedEqDot, { gainDb: v })}
                       />
@@ -497,14 +705,16 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                         defaultValue={1}
                         logarithmic
                         size={32}
-                        accentColor="#EF4444"
+                        accentColor={accent}
                         formatValue={(v) => v.toFixed(2)}
                         onChange={(v) => updateEqBand(selectedEqDot, { q: v })}
                       />
                     </div>
 
-                    {/* All 6 Dots Resonance Quick Adjust */}
-                    <div className="flex items-center gap-2 border-l border-[#1E2D45] pl-3">
+                    <div
+                      className="flex items-center gap-2 border-l pl-3"
+                      style={{ borderColor: theme.borderColor }}
+                    >
                       {fx.eq.bands.map((b, idx) => (
                         <RotaryKnob
                           key={`q_${b.id}`}
@@ -515,7 +725,7 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                           defaultValue={idx === 0 || idx === 5 ? 0.75 : 1}
                           logarithmic
                           size={26}
-                          accentColor={selectedEqDot === idx ? '#F87171' : '#EF4444'}
+                          accentColor={accent}
                           formatValue={(v) => v.toFixed(1)}
                           onChange={(v) => {
                             setSelectedEqDot(idx);
@@ -529,13 +739,326 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
               );
             }
 
+            if (fxId === 'distortion') {
+              return (
+                <div
+                  key="distortion"
+                  className={`rounded-md border p-3 flex items-center justify-between gap-4 shrink-0 transition-opacity ${
+                    fx.distortion.enabled ? 'opacity-100' : 'opacity-55'
+                  }`}
+                  style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
+                >
+                  <div className="flex items-center gap-3 min-w-[230px]">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeFx({ distortion: { ...fx.distortion, enabled: !fx.distortion.enabled } })
+                      }
+                      className="flex items-center gap-2 text-xs font-bold tracking-wider text-[#F1F5F9]"
+                    >
+                      {renderToggleLamp(fx.distortion.enabled)}
+                      <span>DISTORTION</span>
+                    </button>
+
+                    <select
+                      value={fx.distortion.mode}
+                      onChange={(e) =>
+                        onChangeFx({
+                          distortion: { ...fx.distortion, mode: e.target.value as DompicDistortionMode },
+                        })
+                      }
+                      className="h-6 border rounded px-1.5 text-[10px] text-[#F1F5F9] focus:outline-none"
+                      style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+                    >
+                      {DIST_MODES.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+
+                    <div
+                      className="w-24 h-12 border rounded overflow-hidden px-1"
+                      style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+                    >
+                      <svg viewBox="0 0 180 72" className="w-full h-full">
+                        <line x1={0} y1={36} x2={180} y2={36} stroke={theme.borderColor} strokeDasharray="3 3" strokeWidth={1} />
+                        <path
+                          d={distPath}
+                          fill="none"
+                          stroke={fx.distortion.enabled ? accent : '#475569'}
+                          strokeWidth={2.2}
+                        />
+                      </svg>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-5">
+                    <RotaryKnob
+                      label="DRIVE"
+                      value={fx.distortion.drive}
+                      min={0}
+                      max={1}
+                      defaultValue={0.42}
+                      size={34}
+                      accentColor={accent}
+                      formatValue={(v) => `${Math.round(v * 100)}%`}
+                      onChange={(v) => onChangeFx({ distortion: { ...fx.distortion, drive: v } })}
+                      modTargetId="fx.distortionDrive"
+                      activeMods={mods}
+                      draggingModSource={draggingModSource}
+                      onDropModSource={onDropModSource}
+                      onRemoveMod={onRemoveMod}
+                    />
+                    <RotaryKnob
+                      label="TONE"
+                      value={fx.distortion.toneHz}
+                      min={600}
+                      max={18000}
+                      defaultValue={6800}
+                      logarithmic
+                      size={34}
+                      accentColor={accent}
+                      formatValue={(v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${Math.round(v)}Hz`)}
+                      onChange={(v) => onChangeFx({ distortion: { ...fx.distortion, toneHz: v } })}
+                    />
+                    <RotaryKnob
+                      label="MIX"
+                      value={fx.distortion.mix}
+                      min={0}
+                      max={1}
+                      defaultValue={0.65}
+                      size={34}
+                      accentColor={accent}
+                      formatValue={(v) => `${Math.round(v * 100)}%`}
+                      onChange={(v) => onChangeFx({ distortion: { ...fx.distortion, mix: v } })}
+                      modTargetId="fx.distortionMix"
+                      activeMods={mods}
+                      draggingModSource={draggingModSource}
+                      onDropModSource={onDropModSource}
+                      onRemoveMod={onRemoveMod}
+                    />
+                  </div>
+
+                  {HeaderActions}
+                </div>
+              );
+            }
+
+            if (fxId === 'chorus') {
+              return (
+                <div
+                  key="chorus"
+                  className={`rounded-md border p-3 flex items-center justify-between gap-4 shrink-0 transition-opacity ${
+                    fx.chorus.enabled ? 'opacity-100' : 'opacity-55'
+                  }`}
+                  style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
+                >
+                  <div className="flex items-center gap-3 min-w-[200px]">
+                    <button
+                      type="button"
+                      onClick={() => onChangeFx({ chorus: { ...fx.chorus, enabled: !fx.chorus.enabled } })}
+                      className="flex items-center gap-2 text-xs font-bold tracking-wider text-[#F1F5F9]"
+                    >
+                      {renderToggleLamp(fx.chorus.enabled)}
+                      <span>CHORUS</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeFx({ chorus: { ...fx.chorus, voices: fx.chorus.voices === 4 ? 2 : 4 } })
+                      }
+                      className="h-6 px-2 rounded text-[10px] font-mono border text-[#E2E8F0]"
+                      style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+                    >
+                      {fx.chorus.voices} Voices
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-4">
+                    <RotaryKnob
+                      label="RATE"
+                      value={fx.chorus.rateHz}
+                      min={0.1}
+                      max={6}
+                      defaultValue={0.85}
+                      logarithmic
+                      size={34}
+                      accentColor={accent}
+                      formatValue={(v) => `${v.toFixed(2)}Hz`}
+                      onChange={(v) => onChangeFx({ chorus: { ...fx.chorus, rateHz: v } })}
+                    />
+                    <RotaryKnob
+                      label="DEPTH"
+                      value={fx.chorus.depth}
+                      min={0}
+                      max={1}
+                      defaultValue={0.48}
+                      size={34}
+                      accentColor={accent}
+                      formatValue={(v) => `${Math.round(v * 100)}%`}
+                      onChange={(v) => onChangeFx({ chorus: { ...fx.chorus, depth: v } })}
+                    />
+                    <RotaryKnob
+                      label="DELAY"
+                      value={fx.chorus.delayMs}
+                      min={4}
+                      max={28}
+                      defaultValue={12}
+                      size={34}
+                      accentColor={accent}
+                      formatValue={(v) => `${v.toFixed(0)}ms`}
+                      onChange={(v) => onChangeFx({ chorus: { ...fx.chorus, delayMs: v } })}
+                    />
+                    <RotaryKnob
+                      label="FEEDBACK"
+                      value={fx.chorus.feedback}
+                      min={0}
+                      max={0.75}
+                      defaultValue={0.18}
+                      size={34}
+                      accentColor={accent}
+                      formatValue={(v) => `${Math.round(v * 100)}%`}
+                      onChange={(v) => onChangeFx({ chorus: { ...fx.chorus, feedback: v } })}
+                    />
+                    <RotaryKnob
+                      label="MIX"
+                      value={fx.chorus.mix}
+                      min={0}
+                      max={1}
+                      defaultValue={0.42}
+                      size={34}
+                      accentColor={accent}
+                      formatValue={(v) => `${Math.round(v * 100)}%`}
+                      onChange={(v) => onChangeFx({ chorus: { ...fx.chorus, mix: v } })}
+                      modTargetId="fx.chorusMix"
+                      activeMods={mods}
+                      draggingModSource={draggingModSource}
+                      onDropModSource={onDropModSource}
+                      onRemoveMod={onRemoveMod}
+                    />
+                  </div>
+
+                  {HeaderActions}
+                </div>
+              );
+            }
+
+            if (fxId === 'phaser') {
+              return (
+                <div
+                  key="phaser"
+                  className={`rounded-md border p-3 flex items-center justify-between gap-4 shrink-0 transition-opacity ${
+                    fx.phaser.enabled ? 'opacity-100' : 'opacity-55'
+                  }`}
+                  style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
+                >
+                  <div className="flex items-center gap-3 min-w-[200px]">
+                    <button
+                      type="button"
+                      onClick={() => onChangeFx({ phaser: { ...fx.phaser, enabled: !fx.phaser.enabled } })}
+                      className="flex items-center gap-2 text-xs font-bold tracking-wider text-[#F1F5F9]"
+                    >
+                      {renderToggleLamp(fx.phaser.enabled)}
+                      <span>PHASER</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeFx({ phaser: { ...fx.phaser, stages: fx.phaser.stages === 6 ? 4 : 6 } })
+                      }
+                      className="h-6 px-2 rounded text-[10px] font-mono border text-[#E2E8F0]"
+                      style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+                    >
+                      {fx.phaser.stages} Stages
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-4">
+                    <RotaryKnob
+                      label="RATE"
+                      value={fx.phaser.rateHz}
+                      min={0.05}
+                      max={6}
+                      defaultValue={0.55}
+                      logarithmic
+                      size={34}
+                      accentColor={accent}
+                      formatValue={(v) => `${v.toFixed(2)}Hz`}
+                      onChange={(v) => onChangeFx({ phaser: { ...fx.phaser, rateHz: v } })}
+                      modTargetId="fx.phaserRate"
+                      activeMods={mods}
+                      draggingModSource={draggingModSource}
+                      onDropModSource={onDropModSource}
+                      onRemoveMod={onRemoveMod}
+                    />
+                    <RotaryKnob
+                      label="DEPTH"
+                      value={fx.phaser.depth}
+                      min={0}
+                      max={1}
+                      defaultValue={0.62}
+                      size={34}
+                      accentColor={accent}
+                      formatValue={(v) => `${Math.round(v * 100)}%`}
+                      onChange={(v) => onChangeFx({ phaser: { ...fx.phaser, depth: v } })}
+                    />
+                    <RotaryKnob
+                      label="CENTER"
+                      value={fx.phaser.centerHz}
+                      min={120}
+                      max={4500}
+                      defaultValue={950}
+                      logarithmic
+                      size={34}
+                      accentColor={accent}
+                      formatValue={(v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${Math.round(v)}Hz`)}
+                      onChange={(v) => onChangeFx({ phaser: { ...fx.phaser, centerHz: v } })}
+                    />
+                    <RotaryKnob
+                      label="FEEDBACK"
+                      value={fx.phaser.feedback}
+                      min={0}
+                      max={0.82}
+                      defaultValue={0.45}
+                      size={34}
+                      accentColor={accent}
+                      formatValue={(v) => `${Math.round(v * 100)}%`}
+                      onChange={(v) => onChangeFx({ phaser: { ...fx.phaser, feedback: v } })}
+                    />
+                    <RotaryKnob
+                      label="MIX"
+                      value={fx.phaser.mix}
+                      min={0}
+                      max={1}
+                      defaultValue={0.5}
+                      size={34}
+                      accentColor={accent}
+                      formatValue={(v) => `${Math.round(v * 100)}%`}
+                      onChange={(v) => onChangeFx({ phaser: { ...fx.phaser, mix: v } })}
+                      modTargetId="fx.phaserMix"
+                      activeMods={mods}
+                      draggingModSource={draggingModSource}
+                      onDropModSource={onDropModSource}
+                      onRemoveMod={onRemoveMod}
+                    />
+                  </div>
+
+                  {HeaderActions}
+                </div>
+              );
+            }
+
             if (fxId === 'compressor') {
               return (
                 <div
                   key="compressor"
-                  className={`rounded-md border border-[#243552] bg-[#152036] p-3 flex items-center justify-between gap-4 shrink-0 transition-opacity ${
+                  className={`rounded-md border p-3 flex items-center justify-between gap-4 shrink-0 transition-opacity ${
                     fx.compressor.enabled ? 'opacity-100' : 'opacity-55'
                   }`}
+                  style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
                 >
                   <div className="flex items-center gap-3 min-w-[200px]">
                     <button
@@ -545,22 +1068,19 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                       }
                       className="flex items-center gap-2 text-xs font-bold tracking-wider text-[#F1F5F9]"
                     >
-                      <span
-                        className={`w-3 h-3 rounded-full border ${
-                          fx.compressor.enabled
-                            ? 'bg-[#EF4444] border-[#FCA5A5] shadow-[0_0_8px_rgba(239,68,68,0.7)]'
-                            : 'bg-[#0C1424] border-[#3B527A]'
-                        }`}
-                      />
+                      {renderToggleLamp(fx.compressor.enabled)}
                       <span>COMPRESSOR</span>
                     </button>
-                    <div className="w-28 h-14 bg-[#0C1424] border border-[#1E2D45] rounded overflow-hidden px-1">
+                    <div
+                      className="w-28 h-14 border rounded overflow-hidden px-1"
+                      style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+                    >
                       <svg viewBox="0 0 180 72" className="w-full h-full">
-                        <line x1={0} y1={68} x2={180} y2={4} stroke="#1D2C46" strokeDasharray="3 3" strokeWidth={1} />
+                        <line x1={0} y1={68} x2={180} y2={4} stroke={theme.borderColor} strokeDasharray="3 3" strokeWidth={1} />
                         <path
                           d={compPath}
                           fill="none"
-                          stroke={fx.compressor.enabled ? '#EF4444' : '#475569'}
+                          stroke={fx.compressor.enabled ? accent : '#475569'}
                           strokeWidth={2.2}
                         />
                       </svg>
@@ -575,7 +1095,7 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                       max={0}
                       defaultValue={-16}
                       size={34}
-                      accentColor="#EF4444"
+                      accentColor={accent}
                       formatValue={(v) => `${v.toFixed(0)}dB`}
                       onChange={(v) => onChangeFx({ compressor: { ...fx.compressor, thresholdDb: v } })}
                     />
@@ -586,7 +1106,7 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                       max={20}
                       defaultValue={3.2}
                       size={34}
-                      accentColor="#EF4444"
+                      accentColor={accent}
                       formatValue={(v) => `${v.toFixed(1)}:1`}
                       onChange={(v) => onChangeFx({ compressor: { ...fx.compressor, ratio: v } })}
                     />
@@ -597,7 +1117,7 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                       max={100}
                       defaultValue={12}
                       size={34}
-                      accentColor="#EF4444"
+                      accentColor={accent}
                       formatValue={(v) => `${Math.round(v)}ms`}
                       onChange={(v) => onChangeFx({ compressor: { ...fx.compressor, attackMs: v } })}
                     />
@@ -608,7 +1128,7 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                       max={500}
                       defaultValue={140}
                       size={34}
-                      accentColor="#EF4444"
+                      accentColor={accent}
                       formatValue={(v) => `${Math.round(v)}ms`}
                       onChange={(v) => onChangeFx({ compressor: { ...fx.compressor, releaseMs: v } })}
                     />
@@ -619,7 +1139,7 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                       max={24}
                       defaultValue={2.5}
                       size={34}
-                      accentColor="#EF4444"
+                      accentColor={accent}
                       formatValue={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}dB`}
                       onChange={(v) => onChangeFx({ compressor: { ...fx.compressor, gainDb: v } })}
                     />
@@ -634,34 +1154,30 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
               return (
                 <div
                   key="delay"
-                  className={`rounded-md border border-[#243552] bg-[#152036] p-3 flex items-center justify-between gap-4 shrink-0 transition-opacity ${
+                  className={`rounded-md border p-3 flex items-center justify-between gap-4 shrink-0 transition-opacity ${
                     fx.delay.enabled ? 'opacity-100' : 'opacity-55'
                   }`}
+                  style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
                 >
-                  <div className="flex items-center gap-3 min-w-[240px]">
+                  <div className="flex items-center gap-3 min-w-[230px]">
                     <button
                       type="button"
                       onClick={() => onChangeFx({ delay: { ...fx.delay, enabled: !fx.delay.enabled } })}
                       className="flex items-center gap-2 text-xs font-bold tracking-wider text-[#F1F5F9]"
                     >
-                      <span
-                        className={`w-3 h-3 rounded-full border ${
-                          fx.delay.enabled
-                            ? 'bg-[#EF4444] border-[#FCA5A5] shadow-[0_0_8px_rgba(239,68,68,0.7)]'
-                            : 'bg-[#0C1424] border-[#3B527A]'
-                        }`}
-                      />
+                      {renderToggleLamp(fx.delay.enabled)}
                       <span>DELAY</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => onChangeFx({ delay: { ...fx.delay, pingPong: !fx.delay.pingPong } })}
-                      className={`h-6 px-2 rounded text-[10px] font-semibold border transition-colors ${
+                      className="h-6 px-2 rounded text-[10px] font-semibold border transition-colors"
+                      style={
                         fx.delay.pingPong
-                          ? 'bg-[#231524] border-[#EF4444] text-[#FCA5A5]'
-                          : 'bg-[#0C1424] border-[#1E2D45] text-[#94A3B8]'
-                      }`}
+                          ? { backgroundColor: `${accent}22`, borderColor: accent, color: '#F8FAFC' }
+                          : { backgroundColor: theme.bgDeep, borderColor: theme.borderColor, color: '#94A3B8' }
+                      }
                     >
                       {fx.delay.pingPong ? 'Ping-Pong' : 'Stereo'}
                     </button>
@@ -671,7 +1187,8 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                       onChange={(e) =>
                         onChangeFx({ delay: { ...fx.delay, tempo: e.target.value as DompicLfoTempo } })
                       }
-                      className="h-6 bg-[#0C1424] border border-[#1E2D45] rounded px-1.5 text-[10px] font-mono text-[#F1F5F9] focus:outline-none"
+                      className="h-6 border rounded px-1.5 text-[10px] font-mono text-[#F1F5F9] focus:outline-none"
+                      style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
                     >
                       {DELAY_TEMPOS.map((t) => (
                         <option key={t} value={t}>
@@ -689,7 +1206,7 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                       max={0.88}
                       defaultValue={0.32}
                       size={34}
-                      accentColor="#EF4444"
+                      accentColor={accent}
                       formatValue={(v) => `${Math.round(v * 100)}%`}
                       onChange={(v) => onChangeFx({ delay: { ...fx.delay, feedback: v } })}
                     />
@@ -701,7 +1218,7 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                       defaultValue={3800}
                       logarithmic
                       size={34}
-                      accentColor="#EF4444"
+                      accentColor={accent}
                       formatValue={(v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${Math.round(v)}Hz`)}
                       onChange={(v) => onChangeFx({ delay: { ...fx.delay, cutoffHz: v } })}
                     />
@@ -712,7 +1229,7 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                       max={1}
                       defaultValue={0.22}
                       size={34}
-                      accentColor="#EF4444"
+                      accentColor={accent}
                       formatValue={(v) => `${Math.round(v * 100)}%`}
                       onChange={(v) => onChangeFx({ delay: { ...fx.delay, mix: v } })}
                       modTargetId="fx.delayMix"
@@ -732,9 +1249,10 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
             return (
               <div
                 key="reverb"
-                className={`rounded-md border border-[#243552] bg-[#152036] p-3 flex items-center justify-between gap-4 shrink-0 transition-opacity ${
+                className={`rounded-md border p-3 flex items-center justify-between gap-4 shrink-0 transition-opacity ${
                   fx.reverb.enabled ? 'opacity-100' : 'opacity-55'
                 }`}
+                style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
               >
                 <div className="flex items-center gap-3 min-w-[200px]">
                   <button
@@ -742,25 +1260,23 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                     onClick={() => onChangeFx({ reverb: { ...fx.reverb, enabled: !fx.reverb.enabled } })}
                     className="flex items-center gap-2 text-xs font-bold tracking-wider text-[#F1F5F9]"
                   >
-                    <span
-                      className={`w-3 h-3 rounded-full border ${
-                        fx.reverb.enabled
-                          ? 'bg-[#EF4444] border-[#FCA5A5] shadow-[0_0_8px_rgba(239,68,68,0.7)]'
-                          : 'bg-[#0C1424] border-[#3B527A]'
-                      }`}
-                    />
+                    {renderToggleLamp(fx.reverb.enabled)}
                     <span>REVERB</span>
                   </button>
-                  <div className="w-28 h-14 bg-[#0C1424] border border-[#1E2D45] rounded overflow-hidden">
+                  <div
+                    className="w-28 h-14 border rounded overflow-hidden"
+                    style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+                  >
                     <svg viewBox="0 0 300 72" preserveAspectRatio="none" className="w-full h-full">
                       <path
                         d={revPath.fillPath}
-                        fill={fx.reverb.enabled ? 'rgba(239, 68, 68, 0.24)' : 'rgba(100,116,139,0.08)'}
+                        fill={fx.reverb.enabled ? accent : '#475569'}
+                        fillOpacity={fx.reverb.enabled ? 0.22 : 0.08}
                       />
                       <path
                         d={revPath.linePath}
                         fill="none"
-                        stroke={fx.reverb.enabled ? '#EF4444' : '#475569'}
+                        stroke={fx.reverb.enabled ? accent : '#475569'}
                         strokeWidth={2}
                       />
                     </svg>
@@ -775,7 +1291,7 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                     max={1}
                     defaultValue={0.58}
                     size={34}
-                    accentColor="#EF4444"
+                    accentColor={accent}
                     formatValue={(v) => `${Math.round(v * 100)}%`}
                     onChange={(v) => onChangeFx({ reverb: { ...fx.reverb, size: v } })}
                   />
@@ -786,7 +1302,7 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                     max={6}
                     defaultValue={1.9}
                     size={34}
-                    accentColor="#EF4444"
+                    accentColor={accent}
                     formatValue={(v) => `${v.toFixed(1)}s`}
                     onChange={(v) => onChangeFx({ reverb: { ...fx.reverb, decaySec: v } })}
                   />
@@ -797,7 +1313,7 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                     max={1}
                     defaultValue={0.45}
                     size={34}
-                    accentColor="#EF4444"
+                    accentColor={accent}
                     formatValue={(v) => `${Math.round(v * 100)}%`}
                     onChange={(v) => onChangeFx({ reverb: { ...fx.reverb, damping: v } })}
                   />
@@ -809,7 +1325,7 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                     defaultValue={160}
                     logarithmic
                     size={34}
-                    accentColor="#EF4444"
+                    accentColor={accent}
                     formatValue={(v) => `${Math.round(v)}Hz`}
                     onChange={(v) => onChangeFx({ reverb: { ...fx.reverb, lowCutHz: v } })}
                   />
@@ -820,7 +1336,7 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                     max={1}
                     defaultValue={0.24}
                     size={34}
-                    accentColor="#EF4444"
+                    accentColor={accent}
                     formatValue={(v) => `${Math.round(v * 100)}%`}
                     onChange={(v) => onChangeFx({ reverb: { ...fx.reverb, mix: v } })}
                     modTargetId="fx.reverbMix"

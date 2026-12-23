@@ -86,14 +86,17 @@ fn default_suggested_parent(app: &tauri::AppHandle) -> String {
     String::new()
 }
 
-fn ensure_dompicwave_subdirs(root: &Path) -> Result<(PathBuf, PathBuf), String> {
+fn ensure_dompicwave_subdirs(root: &Path) -> Result<(PathBuf, PathBuf, PathBuf), String> {
     let presets = root.join("DompicWave").join("Presets");
     let wavetables = root.join("DompicWave").join("Wavetables");
+    let standalone = root.join("DompicWave").join("Standalone");
     fs::create_dir_all(&presets)
         .map_err(|e| format!("Failed to create Presets folder: {}", e))?;
     fs::create_dir_all(&wavetables)
         .map_err(|e| format!("Failed to create Wavetables folder: {}", e))?;
-    Ok((presets, wavetables))
+    fs::create_dir_all(&standalone)
+        .map_err(|e| format!("Failed to create Standalone folder: {}", e))?;
+    Ok((presets, wavetables, standalone))
 }
 
 fn resolve_studio_root(app: &tauri::AppHandle) -> Option<PathBuf> {
@@ -140,13 +143,14 @@ fn resolve_studio_root(app: &tauri::AppHandle) -> Option<PathBuf> {
 fn dompic_get_library_status(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     let suggested_parent = default_suggested_parent(&app);
     if let Some(root) = resolve_studio_root(&app) {
-        let (presets_dir, wavetables_dir) = ensure_dompicwave_subdirs(&root)?;
+        let (presets_dir, wavetables_dir, standalone_dir) = ensure_dompicwave_subdirs(&root)?;
         return Ok(serde_json::json!({
             "isDesktop": true,
             "configured": true,
             "rootPath": root.to_string_lossy(),
             "presetsDir": presets_dir.to_string_lossy(),
             "wavetablesDir": wavetables_dir.to_string_lossy(),
+            "standaloneDir": standalone_dir.to_string_lossy(),
             "suggestedParentDir": suggested_parent
         }));
     }
@@ -157,6 +161,7 @@ fn dompic_get_library_status(app: tauri::AppHandle) -> Result<serde_json::Value,
         "rootPath": serde_json::Value::Null,
         "presetsDir": serde_json::Value::Null,
         "wavetablesDir": serde_json::Value::Null,
+        "standaloneDir": serde_json::Value::Null,
         "suggestedParentDir": suggested_parent
     }))
 }
@@ -215,7 +220,7 @@ fn dompic_set_library_root(app: tauri::AppHandle, folder_path: String) -> Result
     };
 
     fs::create_dir_all(&root).map_err(|e| format!("Failed to create DompicStudio folder: {}", e))?;
-    let (presets_dir, wavetables_dir) = ensure_dompicwave_subdirs(&root)?;
+    let (presets_dir, wavetables_dir, standalone_dir) = ensure_dompicwave_subdirs(&root)?;
 
     let cfg_path = library_config_file(&app)?;
     fs::write(&cfg_path, root.to_string_lossy().as_bytes())
@@ -227,6 +232,7 @@ fn dompic_set_library_root(app: tauri::AppHandle, folder_path: String) -> Result
         "rootPath": root.to_string_lossy(),
         "presetsDir": presets_dir.to_string_lossy(),
         "wavetablesDir": wavetables_dir.to_string_lossy(),
+        "standaloneDir": standalone_dir.to_string_lossy(),
         "suggestedParentDir": default_suggested_parent(&app)
     }))
 }
@@ -257,7 +263,7 @@ fn dompic_list_wave_presets(app: tauri::AppHandle) -> Result<Vec<String>, String
     let Some(root) = resolve_studio_root(&app) else {
         return Ok(Vec::new());
     };
-    let (presets_dir, _) = ensure_dompicwave_subdirs(&root)?;
+    let (presets_dir, _, _) = ensure_dompicwave_subdirs(&root)?;
     read_json_dir(&presets_dir)
 }
 
@@ -265,7 +271,7 @@ fn dompic_list_wave_presets(app: tauri::AppHandle) -> Result<Vec<String>, String
 fn dompic_save_wave_preset(app: tauri::AppHandle, name: String, json_content: String) -> Result<String, String> {
     let root = resolve_studio_root(&app)
         .ok_or_else(|| "DompicStudio folder has not been created yet.".to_string())?;
-    let (presets_dir, _) = ensure_dompicwave_subdirs(&root)?;
+    let (presets_dir, _, _) = ensure_dompicwave_subdirs(&root)?;
     let safe = sanitize_stem(&name);
     let target = presets_dir.join(format!("{}.json", safe));
     fs::write(&target, json_content.as_bytes())
@@ -278,7 +284,7 @@ fn dompic_delete_wave_preset(app: tauri::AppHandle, name: String) -> Result<(), 
     let Some(root) = resolve_studio_root(&app) else {
         return Ok(());
     };
-    let (presets_dir, _) = ensure_dompicwave_subdirs(&root)?;
+    let (presets_dir, _, _) = ensure_dompicwave_subdirs(&root)?;
     let safe = sanitize_stem(&name);
     let target = presets_dir.join(format!("{}.json", safe));
     if target.exists() {
@@ -292,7 +298,7 @@ fn dompic_list_wave_wavetables(app: tauri::AppHandle) -> Result<Vec<String>, Str
     let Some(root) = resolve_studio_root(&app) else {
         return Ok(Vec::new());
     };
-    let (_, wavetables_dir) = ensure_dompicwave_subdirs(&root)?;
+    let (_, wavetables_dir, _) = ensure_dompicwave_subdirs(&root)?;
     read_json_dir(&wavetables_dir)
 }
 
@@ -300,7 +306,7 @@ fn dompic_list_wave_wavetables(app: tauri::AppHandle) -> Result<Vec<String>, Str
 fn dompic_save_wave_wavetable(app: tauri::AppHandle, name: String, json_content: String) -> Result<String, String> {
     let root = resolve_studio_root(&app)
         .ok_or_else(|| "DompicStudio folder has not been created yet.".to_string())?;
-    let (_, wavetables_dir) = ensure_dompicwave_subdirs(&root)?;
+    let (_, wavetables_dir, _) = ensure_dompicwave_subdirs(&root)?;
     let safe = sanitize_stem(&name);
     let target = wavetables_dir.join(format!("{}.json", safe));
     fs::write(&target, json_content.as_bytes())
@@ -313,13 +319,145 @@ fn dompic_delete_wave_wavetable(app: tauri::AppHandle, name: String) -> Result<(
     let Some(root) = resolve_studio_root(&app) else {
         return Ok(());
     };
-    let (_, wavetables_dir) = ensure_dompicwave_subdirs(&root)?;
+    let (_, wavetables_dir, _) = ensure_dompicwave_subdirs(&root)?;
     let safe = sanitize_stem(&name);
     let target = wavetables_dir.join(format!("{}.json", safe));
     if target.exists() {
         fs::remove_file(&target).map_err(|e| format!("Failed to delete wavetable: {}", e))?;
     }
     Ok(())
+}
+
+#[tauri::command]
+fn dompic_load_wave_theme(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    if let Some(root) = resolve_studio_root(&app) {
+        let theme_file = root.join("DompicWave").join("theme.json");
+        if theme_file.exists() {
+            if let Ok(content) = fs::read_to_string(&theme_file) {
+                return Ok(Some(content));
+            }
+        }
+    }
+    if let Ok(cfg_dir) = app.path().app_config_dir() {
+        let fallback = cfg_dir.join("dompic_wave_theme.json");
+        if fallback.exists() {
+            if let Ok(content) = fs::read_to_string(&fallback) {
+                return Ok(Some(content));
+            }
+        }
+    }
+    Ok(None)
+}
+
+#[tauri::command]
+fn dompic_save_wave_theme(app: tauri::AppHandle, json_content: String) -> Result<String, String> {
+    if let Ok(cfg_dir) = app.path().app_config_dir() {
+        let _ = fs::create_dir_all(&cfg_dir);
+        let _ = fs::write(cfg_dir.join("dompic_wave_theme.json"), json_content.as_bytes());
+    }
+    if let Some(root) = resolve_studio_root(&app) {
+        let _ = ensure_dompicwave_subdirs(&root)?;
+        let theme_file = root.join("DompicWave").join("theme.json");
+        fs::write(&theme_file, json_content.as_bytes())
+            .map_err(|e| format!("Failed to save theme file: {}", e))?;
+        return Ok(theme_file.to_string_lossy().to_string());
+    }
+    Ok(String::new())
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    if !src.exists() {
+        return Ok(());
+    }
+    fs::create_dir_all(dst).map_err(|e| format!("Failed to create directory: {}", e))?;
+    for entry in fs::read_dir(src).map_err(|e| format!("Failed to read directory: {}", e))?.flatten() {
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if from.is_dir() {
+            copy_dir_recursive(&from, &to)?;
+        } else {
+            fs::copy(&from, &to).map_err(|e| format!("Failed to copy file: {}", e))?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn dompic_export_standalone(
+    app: tauri::AppHandle,
+    name: String,
+    preset_json: String,
+    standalone_html: String,
+) -> Result<serde_json::Value, String> {
+    let root = resolve_studio_root(&app)
+        .ok_or_else(|| "FOLDER_NOT_CONFIGURED".to_string())?;
+    let (presets_dir, _, standalone_dir) = ensure_dompicwave_subdirs(&root)?;
+    let safe = sanitize_stem(&name);
+
+    let html_path = standalone_dir.join(format!("{} - DompicWAVE Standalone.html", safe));
+    let patch_path = standalone_dir.join(format!("{}.dompicwave", safe));
+    let preset_path = presets_dir.join(format!("{}.json", safe));
+
+    fs::write(&html_path, standalone_html.as_bytes())
+        .map_err(|e| format!("Failed to write standalone HTML synth: {}", e))?;
+    fs::write(&patch_path, preset_json.as_bytes())
+        .map_err(|e| format!("Failed to write standalone patch: {}", e))?;
+    let _ = fs::write(&preset_path, preset_json.as_bytes());
+
+    // If native JUCE Standalone EXE or VST3 bundle exists alongside the app or repo build, copy into Standalone folder
+    let mut native_copied: Vec<String> = Vec::new();
+    let mut search_bases: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            search_bases.push(dir.to_path_buf());
+            search_bases.push(dir.join("plugins").join("dompicwave"));
+        }
+    }
+    if let Ok(res_dir) = app.path().resource_dir() {
+        search_bases.push(res_dir.clone());
+        search_bases.push(res_dir.join("plugins").join("dompicwave"));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        search_bases.push(cwd.join("plugins").join("dompicwave").join("build").join("DompicWAVE_artefacts").join("Release"));
+        search_bases.push(cwd.join("plugins").join("dompicwave").join("build").join("DompicWAVE_artefacts").join("Debug"));
+    }
+
+    for base in search_bases {
+        let exe_cand = base.join("Standalone").join("DompicWAVE.exe");
+        if exe_cand.is_file() {
+            let dst = standalone_dir.join("DompicWAVE.exe");
+            if fs::copy(&exe_cand, &dst).is_ok() {
+                native_copied.push(dst.to_string_lossy().to_string());
+                break;
+            }
+        }
+    }
+
+    for base in [
+        app.path().resource_dir().ok(),
+        std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())),
+        std::env::current_dir().ok().map(|d| d.join("plugins").join("dompicwave").join("build").join("DompicWAVE_artefacts").join("Release")),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let vst_cand = base.join("VST3").join("DompicWAVE.vst3");
+        if vst_cand.exists() {
+            let dst = standalone_dir.join("DompicWAVE.vst3");
+            if copy_dir_recursive(&vst_cand, &dst).is_ok() {
+                native_copied.push(dst.to_string_lossy().to_string());
+                break;
+            }
+        }
+    }
+
+    Ok(serde_json::json!({
+        "standaloneDir": standalone_dir.to_string_lossy(),
+        "htmlPath": html_path.to_string_lossy(),
+        "patchPath": patch_path.to_string_lossy(),
+        "presetPath": preset_path.to_string_lossy(),
+        "nativeCopied": native_copied
+    }))
 }
 
 #[tauri::command]
@@ -433,7 +571,10 @@ fn main() {
             dompic_delete_wave_preset,
             dompic_list_wave_wavetables,
             dompic_save_wave_wavetable,
-            dompic_delete_wave_wavetable
+            dompic_delete_wave_wavetable,
+            dompic_load_wave_theme,
+            dompic_save_wave_theme,
+            dompic_export_standalone
         ])
         .setup(|app| {
             let child = spawn_vst_host(app);

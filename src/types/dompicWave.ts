@@ -77,24 +77,35 @@ export type DompicModSourceId =
   | 'macro3'
   | 'macro4'
   | 'env1'
+  | 'env2'
+  | 'env3'
   | 'lfo1'
   | 'lfo2'
   | 'lfo3'
-  | 'lfo4';
+  | 'lfo4'
+  | 'rand1'
+  | 'rand2'
+  | 'velocity';
 
 export type DompicModTargetId =
   | 'osc1.wtPos'
   | 'osc1.level'
   | 'osc1.pan'
   | 'osc1.unisonDetune'
+  | 'osc1.warpAmount'
+  | 'osc1.pitchSemis'
   | 'osc2.wtPos'
   | 'osc2.level'
   | 'osc2.pan'
   | 'osc2.unisonDetune'
+  | 'osc2.warpAmount'
+  | 'osc2.pitchSemis'
   | 'osc3.wtPos'
   | 'osc3.level'
   | 'osc3.pan'
   | 'osc3.unisonDetune'
+  | 'osc3.warpAmount'
+  | 'osc3.pitchSemis'
   | 'filter1.cutoff'
   | 'filter1.resonance'
   | 'filter1.drive'
@@ -103,6 +114,11 @@ export type DompicModTargetId =
   | 'filter2.resonance'
   | 'filter2.drive'
   | 'filter2.mix'
+  | 'fx.distortionDrive'
+  | 'fx.distortionMix'
+  | 'fx.chorusMix'
+  | 'fx.phaserRate'
+  | 'fx.phaserMix'
   | 'fx.delayMix'
   | 'fx.reverbMix';
 
@@ -111,6 +127,16 @@ export interface DompicModRoute {
   source: DompicModSourceId;
   target: DompicModTargetId;
   amount: number; // -1..1
+}
+
+export type DompicRandStyle = 'perlin' | 'sampleHold';
+
+export interface DompicRandParams {
+  id: 'rand1' | 'rand2';
+  style: DompicRandStyle;
+  tempo: DompicLfoTempo;
+  sync: boolean;
+  stereo: boolean;
 }
 
 export type DompicEqBandType = 'lowshelf' | 'peaking' | 'highshelf' | 'highpass' | 'lowpass';
@@ -144,6 +170,36 @@ export interface DompicCompressorParams {
   gainDb: number; // -12..24
 }
 
+export type DompicDistortionMode = 'softClip' | 'hardClip' | 'fold' | 'bitcrush';
+
+export interface DompicDistortionParams {
+  enabled: boolean;
+  mode: DompicDistortionMode;
+  drive: number; // 0..1
+  toneHz: number; // 600..18000
+  mix: number; // 0..1
+}
+
+export interface DompicChorusParams {
+  enabled: boolean;
+  rateHz: number; // 0.1..6
+  depth: number; // 0..1
+  feedback: number; // 0..0.75
+  delayMs: number; // 4..28
+  voices: 2 | 4;
+  mix: number; // 0..1
+}
+
+export interface DompicPhaserParams {
+  enabled: boolean;
+  rateHz: number; // 0.05..6
+  depth: number; // 0..1
+  centerHz: number; // 120..4500
+  feedback: number; // 0..0.85
+  stages: 4 | 6;
+  mix: number; // 0..1
+}
+
 export interface DompicDelayParams {
   enabled: boolean;
   tempo: DompicLfoTempo;
@@ -162,12 +218,22 @@ export interface DompicReverbParams {
   mix: number; // 0..1
 }
 
-export type DompicFxId = 'eq' | 'compressor' | 'delay' | 'reverb';
+export type DompicFxId =
+  | 'eq'
+  | 'compressor'
+  | 'distortion'
+  | 'chorus'
+  | 'phaser'
+  | 'delay'
+  | 'reverb';
 
 export interface DompicFxParams {
   chain: DompicFxId[]; // Ordered list of effects added to the rack
   eq: DompicEqParams;
   compressor: DompicCompressorParams;
+  distortion: DompicDistortionParams;
+  chorus: DompicChorusParams;
+  phaser: DompicPhaserParams;
   delay: DompicDelayParams;
   reverb: DompicReverbParams;
 }
@@ -178,7 +244,9 @@ export interface DompicWaveParams {
   oscillators: [DompicOscParams, DompicOscParams, DompicOscParams];
   filters: [DompicFilterParams, DompicFilterParams];
   env1: DompicEnvelopeParams;
+  envelopes: [DompicEnvelopeParams, DompicEnvelopeParams, DompicEnvelopeParams];
   lfos: [DompicLfoParams, DompicLfoParams, DompicLfoParams, DompicLfoParams];
+  rands: [DompicRandParams, DompicRandParams];
   mods: DompicModRoute[];
   fx: DompicFxParams;
   voices: number; // 1..16
@@ -189,6 +257,84 @@ export interface DompicWaveParams {
   legato: boolean;
   masterGain: number; // 0..1
 }
+
+export interface DompicWaveTheme {
+  bgPrimary: string;
+  bgDeep: string;
+  bgSurface: string;
+  borderColor: string;
+  buttonAccent: string;
+  envLfoColor: string;
+  filterColor: string;
+  modColor: string;
+}
+
+export const DEFAULT_DOMPIC_THEME: DompicWaveTheme = {
+  bgPrimary: '#0F172A',
+  bgDeep: '#090F1D',
+  bgSurface: '#152036',
+  borderColor: '#243552',
+  buttonAccent: '#EF4444',
+  envLfoColor: '#EF4444',
+  filterColor: '#FACC15',
+  modColor: '#38BDF8',
+};
+
+export const DOMPIC_THEME_PRESETS: Array<{ name: string; theme: DompicWaveTheme }> = [
+  { name: 'Dompic Blue & Red', theme: DEFAULT_DOMPIC_THEME },
+  {
+    name: 'Cobalt Ice',
+    theme: {
+      bgPrimary: '#0B1324',
+      bgDeep: '#060B16',
+      bgSurface: '#121E36',
+      borderColor: '#1E3356',
+      buttonAccent: '#38BDF8',
+      envLfoColor: '#22D3EE',
+      filterColor: '#FACC15',
+      modColor: '#60A5FA',
+    },
+  },
+  {
+    name: 'Cyber Violet',
+    theme: {
+      bgPrimary: '#131026',
+      bgDeep: '#0B0918',
+      bgSurface: '#1D1838',
+      borderColor: '#312A5C',
+      buttonAccent: '#A855F7',
+      envLfoColor: '#EC4899',
+      filterColor: '#F59E0B',
+      modColor: '#38BDF8',
+    },
+  },
+  {
+    name: 'Emerald Lab',
+    theme: {
+      bgPrimary: '#0B1716',
+      bgDeep: '#060E0D',
+      bgSurface: '#122422',
+      borderColor: '#1F3B37',
+      buttonAccent: '#10B981',
+      envLfoColor: '#34D399',
+      filterColor: '#FACC15',
+      modColor: '#38BDF8',
+    },
+  },
+  {
+    name: 'Solar Flare',
+    theme: {
+      bgPrimary: '#16121A',
+      bgDeep: '#0D0A10',
+      bgSurface: '#211B29',
+      borderColor: '#382E45',
+      buttonAccent: '#F97316',
+      envLfoColor: '#EF4444',
+      filterColor: '#FDE047',
+      modColor: '#38BDF8',
+    },
+  },
+];
 
 export interface CustomWavetableDef {
   id: string;
@@ -308,16 +454,44 @@ export function evaluateCustomWaveSample(samples: number[], phase01: number): nu
   return (samples[i0] ?? 0) * (1 - frac) + (samples[i1] ?? 0) * frac;
 }
 
+export function applyWarpToPhase(
+  phase01: number,
+  warpMode: DompicWarpMode,
+  warpAmount: number
+): number {
+  const p = ((phase01 % 1) + 1) % 1;
+  const amt = Math.max(0, Math.min(1, warpAmount));
+  if (warpMode === 'none' || amt <= 0.001) return p;
+
+  if (warpMode === 'sync') {
+    const ratio = 1 + amt * 4.5;
+    return (p * ratio) % 1;
+  }
+  if (warpMode === 'bend') {
+    const exp = Math.pow(3.6, amt * 2 - 1);
+    return Math.pow(p, exp);
+  }
+  if (warpMode === 'pwm') {
+    const split = 0.5 - amt * 0.42;
+    if (p < split) return (p / Math.max(0.05, split)) * 0.5;
+    return 0.5 + ((p - split) / Math.max(0.05, 1 - split)) * 0.5;
+  }
+  if (warpMode === 'fm') {
+    return (p + amt * 0.35 * Math.sin(p * Math.PI * 4)) % 1;
+  }
+  return p;
+}
+
 export function evaluateOscSample(osc: DompicOscParams, phase01: number): number {
+  const warped = applyWarpToPhase(phase01 + (osc.phase - 0.5), osc.warpMode, osc.warpAmount);
   if (osc.customWave && osc.customWave.length >= 16) {
-    return evaluateCustomWaveSample(osc.customWave, phase01);
+    return evaluateCustomWaveSample(osc.customWave, warped);
   }
   if (osc.wavetableId === 'init') {
-    // Clean initial sawtooth
-    const p = ((phase01 % 1) + 1) % 1;
+    const p = ((warped % 1) + 1) % 1;
     return p < 0.5 ? p * 2 : p * 2 - 2;
   }
-  return evaluateBasicShapesSample(osc.wtPos, phase01);
+  return evaluateBasicShapesSample(osc.wtPos, warped);
 }
 
 export function getBasicShapesLabel(wtPos: number): string {
@@ -358,15 +532,20 @@ export const MOD_SOURCE_META: Record<
   DompicModSourceId,
   { label: string; short: string; color: string }
 > = {
-  macro1: { label: 'Macro 1', short: 'M1', color: '#EF4444' },
-  macro2: { label: 'Macro 2', short: 'M2', color: '#EF4444' },
-  macro3: { label: 'Macro 3', short: 'M3', color: '#EF4444' },
-  macro4: { label: 'Macro 4', short: 'M4', color: '#EF4444' },
-  env1: { label: 'Env 1', short: 'E1', color: '#F87171' },
-  lfo1: { label: 'LFO 1', short: 'L1', color: '#F87171' },
-  lfo2: { label: 'LFO 2', short: 'L2', color: '#F87171' },
-  lfo3: { label: 'LFO 3', short: 'L3', color: '#F87171' },
-  lfo4: { label: 'LFO 4', short: 'L4', color: '#F87171' },
+  macro1: { label: 'Macro 1', short: 'M1', color: '#38BDF8' },
+  macro2: { label: 'Macro 2', short: 'M2', color: '#38BDF8' },
+  macro3: { label: 'Macro 3', short: 'M3', color: '#38BDF8' },
+  macro4: { label: 'Macro 4', short: 'M4', color: '#38BDF8' },
+  env1: { label: 'Env 1', short: 'E1', color: '#38BDF8' },
+  env2: { label: 'Env 2', short: 'E2', color: '#38BDF8' },
+  env3: { label: 'Env 3', short: 'E3', color: '#38BDF8' },
+  lfo1: { label: 'LFO 1', short: 'L1', color: '#38BDF8' },
+  lfo2: { label: 'LFO 2', short: 'L2', color: '#38BDF8' },
+  lfo3: { label: 'LFO 3', short: 'L3', color: '#38BDF8' },
+  lfo4: { label: 'LFO 4', short: 'L4', color: '#38BDF8' },
+  rand1: { label: 'Rand 1', short: 'R1', color: '#38BDF8' },
+  rand2: { label: 'Rand 2', short: 'R2', color: '#38BDF8' },
+  velocity: { label: 'Velocity', short: 'VEL', color: '#38BDF8' },
 };
 
 export const MOD_TARGET_LABELS: Record<DompicModTargetId, string> = {
@@ -374,14 +553,20 @@ export const MOD_TARGET_LABELS: Record<DompicModTargetId, string> = {
   'osc1.level': 'Osc 1 Level',
   'osc1.pan': 'Osc 1 Pan',
   'osc1.unisonDetune': 'Osc 1 Detune',
+  'osc1.warpAmount': 'Osc 1 Warp',
+  'osc1.pitchSemis': 'Osc 1 Pitch',
   'osc2.wtPos': 'Osc 2 Wavetable',
   'osc2.level': 'Osc 2 Level',
   'osc2.pan': 'Osc 2 Pan',
   'osc2.unisonDetune': 'Osc 2 Detune',
+  'osc2.warpAmount': 'Osc 2 Warp',
+  'osc2.pitchSemis': 'Osc 2 Pitch',
   'osc3.wtPos': 'Osc 3 Wavetable',
   'osc3.level': 'Osc 3 Level',
   'osc3.pan': 'Osc 3 Pan',
   'osc3.unisonDetune': 'Osc 3 Detune',
+  'osc3.warpAmount': 'Osc 3 Warp',
+  'osc3.pitchSemis': 'Osc 3 Pitch',
   'filter1.cutoff': 'Filter 1 Cutoff',
   'filter1.resonance': 'Filter 1 Res',
   'filter1.drive': 'Filter 1 Drive',
@@ -390,6 +575,11 @@ export const MOD_TARGET_LABELS: Record<DompicModTargetId, string> = {
   'filter2.resonance': 'Filter 2 Res',
   'filter2.drive': 'Filter 2 Drive',
   'filter2.mix': 'Filter 2 Mix',
+  'fx.distortionDrive': 'Distortion Drive',
+  'fx.distortionMix': 'Distortion Mix',
+  'fx.chorusMix': 'Chorus Mix',
+  'fx.phaserRate': 'Phaser Rate',
+  'fx.phaserMix': 'Phaser Mix',
   'fx.delayMix': 'Delay Mix',
   'fx.reverbMix': 'Reverb Mix',
 };
@@ -492,6 +682,11 @@ function createInitBaseParams(): DompicWaveParams {
       sustain: 0.85,
       release: 0.25,
     },
+    envelopes: [
+      { delay: 0, attack: 0.005, hold: 0, decay: 0.35, sustain: 0.85, release: 0.25 },
+      { delay: 0, attack: 0.015, hold: 0, decay: 0.45, sustain: 0.35, release: 0.32 },
+      { delay: 0, attack: 0.08, hold: 0.05, decay: 0.9, sustain: 0.55, release: 0.6 },
+    ],
     lfos: [
       {
         id: 'lfo1',
@@ -534,6 +729,10 @@ function createInitBaseParams(): DompicWaveParams {
         points: getPresetLfoPoints('square'),
       },
     ],
+    rands: [
+      { id: 'rand1', style: 'perlin', tempo: '1/4', sync: true, stereo: false },
+      { id: 'rand2', style: 'sampleHold', tempo: '1/8', sync: true, stereo: true },
+    ],
     mods: [],
     fx: {
       chain: [],
@@ -548,6 +747,31 @@ function createInitBaseParams(): DompicWaveParams {
         attackMs: 12,
         releaseMs: 140,
         gainDb: 2.5,
+      },
+      distortion: {
+        enabled: true,
+        mode: 'softClip',
+        drive: 0.42,
+        toneHz: 6800,
+        mix: 0.65,
+      },
+      chorus: {
+        enabled: true,
+        rateHz: 0.85,
+        depth: 0.48,
+        feedback: 0.18,
+        delayMs: 12,
+        voices: 4,
+        mix: 0.42,
+      },
+      phaser: {
+        enabled: true,
+        rateHz: 0.55,
+        depth: 0.62,
+        centerHz: 950,
+        feedback: 0.45,
+        stages: 4,
+        mix: 0.5,
       },
       delay: {
         enabled: true,
@@ -608,7 +832,6 @@ export function normalizeDompicWaveParams(partial?: Partial<DompicWaveParams>): 
       id: idx + 1,
     })) as DompicEqParams['bands'];
   } else if (partialEq && typeof partialEq.lowGainDb === 'number') {
-    // Migrate legacy 3-band EQ into 6-band EQ
     normalizedBands[0].freqHz = partialEq.lowFreqHz ?? 80;
     normalizedBands[0].gainDb = partialEq.lowGainDb ?? 0;
     normalizedBands[3].freqHz = partialEq.midFreqHz ?? 1400;
@@ -622,17 +845,32 @@ export function normalizeDompicWaveParams(partial?: Partial<DompicWaveParams>): 
   if (Array.isArray(partial.fx?.chain)) {
     normalizedChain = partial.fx.chain.filter(
       (id): id is DompicFxId =>
-        id === 'eq' || id === 'compressor' || id === 'delay' || id === 'reverb'
+        id === 'eq' ||
+        id === 'compressor' ||
+        id === 'distortion' ||
+        id === 'chorus' ||
+        id === 'phaser' ||
+        id === 'delay' ||
+        id === 'reverb'
     );
   } else if (partial.fx) {
-    // Legacy patch without chain array: infer from enabled flags
     const inferred: DompicFxId[] = [];
     if (partial.fx.eq?.enabled) inferred.push('eq');
     if (partial.fx.compressor?.enabled) inferred.push('compressor');
+    if (partial.fx.distortion?.enabled) inferred.push('distortion');
+    if (partial.fx.chorus?.enabled) inferred.push('chorus');
+    if (partial.fx.phaser?.enabled) inferred.push('phaser');
     if (partial.fx.delay?.enabled) inferred.push('delay');
     if (partial.fx.reverb?.enabled) inferred.push('reverb');
     normalizedChain = inferred;
   }
+
+  const normalizedEnv1 = { ...base.env1, ...(partial.env1 ?? {}) };
+  const normalizedEnvelopes: [DompicEnvelopeParams, DompicEnvelopeParams, DompicEnvelopeParams] = [
+    partial.envelopes?.[0] ? { ...base.envelopes[0], ...partial.envelopes[0] } : normalizedEnv1,
+    partial.envelopes?.[1] ? { ...base.envelopes[1], ...partial.envelopes[1] } : base.envelopes[1],
+    partial.envelopes?.[2] ? { ...base.envelopes[2], ...partial.envelopes[2] } : base.envelopes[2],
+  ];
 
   return {
     ...base,
@@ -648,12 +886,17 @@ export function normalizeDompicWaveParams(partial?: Partial<DompicWaveParams>): 
       ...base.filters[idx],
       ...f,
     })) as DompicWaveParams['filters'],
-    env1: { ...base.env1, ...(partial.env1 ?? {}) },
+    env1: normalizedEnvelopes[0],
+    envelopes: normalizedEnvelopes,
     lfos: (partial.lfos?.length === 4 ? partial.lfos : base.lfos).map((l, idx) => ({
       ...base.lfos[idx],
       ...l,
       points: Array.isArray(l.points) && l.points.length >= 2 ? l.points : base.lfos[idx].points,
     })) as DompicWaveParams['lfos'],
+    rands: (partial.rands?.length === 2 ? partial.rands : base.rands).map((r, idx) => ({
+      ...base.rands[idx],
+      ...r,
+    })) as DompicWaveParams['rands'],
     mods: Array.isArray(partial.mods) ? partial.mods : base.mods,
     fx: {
       chain: normalizedChain,
@@ -662,6 +905,9 @@ export function normalizeDompicWaveParams(partial?: Partial<DompicWaveParams>): 
         bands: normalizedBands,
       },
       compressor: { ...base.fx.compressor, ...(partial.fx?.compressor ?? {}) },
+      distortion: { ...base.fx.distortion, ...(partial.fx?.distortion ?? {}) },
+      chorus: { ...base.fx.chorus, ...(partial.fx?.chorus ?? {}) },
+      phaser: { ...base.fx.phaser, ...(partial.fx?.phaser ?? {}) },
       delay: { ...base.fx.delay, ...(partial.fx?.delay ?? {}) },
       reverb: { ...base.fx.reverb, ...(partial.fx?.reverb ?? {}) },
     },

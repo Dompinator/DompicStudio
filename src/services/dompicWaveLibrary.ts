@@ -1,9 +1,12 @@
 import {
   CustomWavetableDef,
+  DEFAULT_DOMPIC_THEME,
   DompicWaveParams,
   DompicWavePresetDef,
+  DompicWaveTheme,
   normalizeDompicWaveParams,
 } from '../types/dompicWave';
+import { buildDompicWaveStandaloneHtml } from './dompicWaveStandaloneHtml';
 
 export interface DompicLibraryStatus {
   isDesktop: boolean;
@@ -11,6 +14,7 @@ export interface DompicLibraryStatus {
   rootPath: string | null;
   presetsDir: string | null;
   wavetablesDir: string | null;
+  standaloneDir: string | null;
   suggestedParentDir: string;
 }
 
@@ -20,6 +24,8 @@ interface TauriInternals {
 
 const LS_PRESETS_KEY = 'dompicwave_user_presets_v1';
 const LS_WAVETABLES_KEY = 'dompicwave_user_wavetables_v1';
+
+const LS_THEME_KEY = 'dompicwave_theme_v1';
 
 function getTauriInvoke(): TauriInternals['invoke'] | null {
   const tauri = (window as unknown as { __TAURI_INTERNALS__?: TauriInternals })
@@ -40,6 +46,7 @@ export async function getDompicLibraryStatus(): Promise<DompicLibraryStatus> {
       rootPath: null,
       presetsDir: null,
       wavetablesDir: null,
+      standaloneDir: null,
       suggestedParentDir: '',
     };
   }
@@ -62,6 +69,7 @@ export async function setDompicLibraryRoot(folderPath: string): Promise<DompicLi
       rootPath: null,
       presetsDir: null,
       wavetablesDir: null,
+      standaloneDir: null,
       suggestedParentDir: '',
     };
   }
@@ -215,4 +223,99 @@ export async function deleteUserWavetable(name: string): Promise<void> {
   const existing = await listUserWavetables();
   const filtered = existing.filter((w) => w.name.toLowerCase() !== name.trim().toLowerCase());
   localStorage.setItem(LS_WAVETABLES_KEY, JSON.stringify(filtered));
+}
+
+export async function loadDompicWaveTheme(): Promise<DompicWaveTheme> {
+  const invoke = getTauriInvoke();
+  if (invoke) {
+    try {
+      const raw = (await invoke('dompic_load_wave_theme')) as string | null;
+      if (raw) {
+        return { ...DEFAULT_DOMPIC_THEME, ...(JSON.parse(raw) as Partial<DompicWaveTheme>) };
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+  try {
+    const raw = localStorage.getItem(LS_THEME_KEY);
+    if (raw) {
+      return { ...DEFAULT_DOMPIC_THEME, ...(JSON.parse(raw) as Partial<DompicWaveTheme>) };
+    }
+  } catch {
+    // Ignore malformed local theme
+  }
+  return { ...DEFAULT_DOMPIC_THEME };
+}
+
+export async function saveDompicWaveTheme(theme: DompicWaveTheme): Promise<void> {
+  const clean: DompicWaveTheme = { ...DEFAULT_DOMPIC_THEME, ...theme };
+  localStorage.setItem(LS_THEME_KEY, JSON.stringify(clean));
+  const invoke = getTauriInvoke();
+  if (invoke) {
+    try {
+      await invoke('dompic_save_wave_theme', {
+        jsonContent: JSON.stringify(clean, null, 2),
+      });
+    } catch {
+      // Saved in localStorage already
+    }
+  }
+}
+
+export interface StandaloneExportResult {
+  desktopSaved: boolean;
+  standaloneDir?: string;
+  htmlPath?: string;
+  patchPath?: string;
+  nativeCopied?: string[];
+}
+
+export async function exportDompicWaveStandalone(
+  params: DompicWaveParams,
+  theme: DompicWaveTheme
+): Promise<StandaloneExportResult> {
+  const cleanName = (params.presetName || 'DompicWAVE').trim() || 'DompicWAVE';
+  const normalized = normalizeDompicWaveParams({ ...params, presetName: cleanName });
+  const presetJson = JSON.stringify(normalized, null, 2);
+  const standaloneHtml = buildDompicWaveStandaloneHtml(normalized, theme);
+
+  const invoke = getTauriInvoke();
+  if (invoke) {
+    const res = (await invoke('dompic_export_standalone', {
+      name: cleanName,
+      presetJson,
+      standaloneHtml,
+    })) as {
+      standaloneDir: string;
+      htmlPath: string;
+      patchPath: string;
+      nativeCopied?: string[];
+    };
+    return {
+      desktopSaved: true,
+      standaloneDir: res.standaloneDir,
+      htmlPath: res.htmlPath,
+      patchPath: res.patchPath,
+      nativeCopied: res.nativeCopied ?? [],
+    };
+  }
+
+  // Web mode: trigger offline Standalone HTML app + .dompicwave patch downloads
+  const safeSlug = cleanName.replace(/[\\/:*?"<>|]+/g, '_');
+  const dlHtml = document.createElement('a');
+  dlHtml.href = URL.createObjectURL(new Blob([standaloneHtml], { type: 'text/html' }));
+  dlHtml.download = `${safeSlug} - DompicWAVE Standalone.html`;
+  dlHtml.click();
+  setTimeout(() => URL.revokeObjectURL(dlHtml.href), 5000);
+
+  const dlPatch = document.createElement('a');
+  dlPatch.href = URL.createObjectURL(new Blob([presetJson], { type: 'application/json' }));
+  dlPatch.download = `${safeSlug}.dompicwave`;
+  setTimeout(() => {
+    dlPatch.click();
+    setTimeout(() => URL.revokeObjectURL(dlPatch.href), 5000);
+  }, 250);
+
+  return { desktopSaved: false };
 }

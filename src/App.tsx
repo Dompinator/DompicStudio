@@ -1122,8 +1122,16 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.code !== 'Space') return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
       e.preventDefault();
       handleTogglePlay();
     };
@@ -2842,6 +2850,7 @@ export default function App() {
       <DompicWaveModal
         isOpen={Boolean(dompicWaveTrackId)}
         track={state.tracks.find((t) => t.id === dompicWaveTrackId) ?? null}
+        bpm={state.bpm}
         onClose={() => setDompicWaveTrackId(null)}
         onUpdateParams={handleUpdateDompicWaveParams}
         onNoteOn={handleNoteOn}

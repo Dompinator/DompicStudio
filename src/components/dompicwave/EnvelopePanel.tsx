@@ -1,21 +1,29 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { GripVertical } from 'lucide-react';
+import { dompicModRuntime, evaluateEnvelopeLevel } from '../../audio/dompicModRuntime';
 import { DompicEnvelopeParams, DompicModSourceId } from '../../types/dompicWave';
+import { useDompicWaveUi } from './DompicWaveContext';
 import { RotaryKnob } from './RotaryKnob';
 
 interface EnvelopePanelProps {
-  env: DompicEnvelopeParams;
-  onChange: (patch: Partial<DompicEnvelopeParams>) => void;
+  envelopes: [DompicEnvelopeParams, DompicEnvelopeParams, DompicEnvelopeParams];
+  onChangeEnvelope: (index: 0 | 1 | 2, patch: Partial<DompicEnvelopeParams>) => void;
   onStartModDrag: (source: DompicModSourceId) => void;
   onEndModDrag: () => void;
 }
 
 export const EnvelopePanel: React.FC<EnvelopePanelProps> = ({
-  env,
-  onChange,
+  envelopes,
+  onChangeEnvelope,
   onStartModDrag,
   onEndModDrag,
 }) => {
+  const { trackId, theme } = useDompicWaveUi();
+  const [activeIdx, setActiveIdx] = useState<0 | 1 | 2>(0);
+  const env = envelopes[activeIdx] ?? envelopes[0];
+  const liveDotRef = useRef<SVGCircleElement>(null);
+
+  const envCol = theme.envLfoColor;
   const totalTime = Math.max(
     1.2,
     env.delay + env.attack + env.hold + env.decay + env.release + 0.4
@@ -23,7 +31,7 @@ export const EnvelopePanel: React.FC<EnvelopePanelProps> = ({
 
   const geometry = useMemo(() => {
     const w = 320;
-    const h = 92;
+    const h = 86;
     const padX = 8;
     const padY = 8;
     const innerW = w - padX * 2;
@@ -48,8 +56,62 @@ export const EnvelopePanel: React.FC<EnvelopePanelProps> = ({
     const linePath = `M ${p0.x} ${p0.y} L ${pDelay.x} ${pDelay.y} L ${pPeak.x} ${pPeak.y} L ${pHold.x} ${pHold.y} L ${pSus.x} ${pSus.y} L ${pRel.x} ${pRel.y}`;
     const fillPath = `${linePath} L ${pRel.x} ${toY(0)} L ${p0.x} ${toY(0)} Z`;
 
-    return { w, h, innerW, innerH, padX, padY, pPeak, pSus, pRel, linePath, fillPath };
+    return {
+      w,
+      h,
+      innerW,
+      innerH,
+      padX,
+      padY,
+      tDecay,
+      pPeak,
+      pSus,
+      pRel,
+      linePath,
+      fillPath,
+    };
   }, [env, totalTime]);
+
+  // Animate playback cursor dot along active envelope curve when notes play
+  useEffect(() => {
+    if (!trackId) return;
+    let rafId = 0;
+
+    const animateDot = () => {
+      const dot = liveDotRef.current;
+      if (dot) {
+        const now = performance.now();
+        const voice = dompicModRuntime.getLatestVoice(trackId, now);
+        if (voice) {
+          const elapsed = (now - voice.startPerfMs) / 1000;
+          const relElapsed =
+            voice.releasePerfMs !== null && now >= voice.releasePerfMs
+              ? (now - voice.releasePerfMs) / 1000
+              : null;
+          const lvl = evaluateEnvelopeLevel(env, elapsed, relElapsed);
+          const timeOnGraph =
+            relElapsed !== null
+              ? geometry.tDecay + Math.min(env.release, relElapsed)
+              : Math.min(geometry.tDecay, elapsed);
+          const cx = geometry.padX + (timeOnGraph / totalTime) * geometry.innerW;
+          const cy = geometry.padY + (1 - lvl) * geometry.innerH;
+          if (relElapsed !== null && relElapsed > env.release + 0.05) {
+            dot.setAttribute('opacity', '0');
+          } else {
+            dot.setAttribute('cx', cx.toFixed(1));
+            dot.setAttribute('cy', cy.toFixed(1));
+            dot.setAttribute('opacity', '1');
+          }
+        } else {
+          dot.setAttribute('opacity', '0');
+        }
+      }
+      rafId = window.requestAnimationFrame(animateDot);
+    };
+
+    rafId = window.requestAnimationFrame(animateDot);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [trackId, env, geometry, totalTime]);
 
   const startDragHandle = (
     e: React.PointerEvent,
@@ -67,13 +129,16 @@ export const EnvelopePanel: React.FC<EnvelopePanelProps> = ({
       const ny = Math.max(0, Math.min(1, 1 - (ev.clientY - rect.top) / rect.height));
       const timeAtX = nx * totalTime;
       if (mode === 'attack') {
-        onChange({ attack: Math.max(0.003, Math.min(4, timeAtX - env.delay)) });
+        onChangeEnvelope(activeIdx, { attack: Math.max(0.003, Math.min(4, timeAtX - env.delay)) });
       } else if (mode === 'decaySustain') {
         const dec = Math.max(0.01, Math.min(5, timeAtX - (env.delay + env.attack + env.hold)));
-        onChange({ decay: dec, sustain: ny });
+        onChangeEnvelope(activeIdx, { decay: dec, sustain: ny });
       } else {
-        const rel = Math.max(0.01, Math.min(5, timeAtX - (env.delay + env.attack + env.hold + env.decay)));
-        onChange({ release: rel });
+        const rel = Math.max(
+          0.01,
+          Math.min(5, timeAtX - (env.delay + env.attack + env.hold + env.decay))
+        );
+        onChangeEnvelope(activeIdx, { release: rel });
       }
     };
 
@@ -86,30 +151,57 @@ export const EnvelopePanel: React.FC<EnvelopePanelProps> = ({
   };
 
   return (
-    <div className="rounded-md border border-[#243552] bg-[#152036] flex overflow-hidden">
-      {/* Left ENV 1 Tab + Drag Handle (RED) */}
-      <div className="w-[62px] shrink-0 bg-[#10192B] border-r border-[#243552] flex flex-col justify-between p-1.5">
-        <div
-          draggable
-          onDragStart={(e) => {
-            e.dataTransfer.setData('text/dompic-mod', 'env1');
-            onStartModDrag('env1');
-          }}
-          onDragEnd={onEndModDrag}
-          className="px-1.5 py-2 rounded bg-[#231524] border border-[#EF4444]/60 text-[#F87171] text-[10px] font-bold flex items-center justify-between cursor-grab active:cursor-grabbing select-none"
-          title="Drag ENV 1 onto any knob (like Filter Cutoff) to modulate it"
-        >
-          <span>ENV 1</span>
-          <GripVertical className="w-3 h-3 opacity-80" />
-        </div>
-        <div className="text-[9px] text-[#64748B] leading-tight px-0.5">
-          Drag onto knobs
-        </div>
+    <div
+      className="rounded-md border flex overflow-hidden shrink-0"
+      style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
+    >
+      {/* Left Switchable & Draggable ENV 1 · ENV 2 · ENV 3 Tabs */}
+      <div
+        className="w-[64px] shrink-0 border-r flex flex-col p-1 gap-1"
+        style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+      >
+        {([0, 1, 2] as const).map((idx) => {
+          const isActive = activeIdx === idx;
+          const modId = `env${idx + 1}` as DompicModSourceId;
+          return (
+            <div
+              key={modId}
+              draggable
+              onDragStart={(e) => {
+                e.dataTransfer.setData('text/dompic-mod', modId);
+                onStartModDrag(modId);
+              }}
+              onDragEnd={onEndModDrag}
+              onClick={() => setActiveIdx(idx)}
+              className="flex-1 rounded px-1.5 py-1 text-[10px] font-bold flex items-center justify-between cursor-pointer select-none border transition-colors"
+              style={
+                isActive
+                  ? {
+                      backgroundColor: `${envCol}22`,
+                      borderColor: envCol,
+                      color: '#F8FAFC',
+                    }
+                  : {
+                      backgroundColor: theme.bgPrimary,
+                      borderColor: theme.borderColor,
+                      color: '#94A3B8',
+                    }
+              }
+              title={`Click to edit ENV ${idx + 1} · Drag onto any knob to modulate`}
+            >
+              <span>ENV {idx + 1}</span>
+              <GripVertical className="w-3 h-3 opacity-70 cursor-grab" />
+            </div>
+          );
+        })}
       </div>
 
-      {/* Right Graph + 6 Red Knobs */}
-      <div className="flex-1 min-w-0 p-2 flex flex-col justify-between gap-2">
-        <div className="h-[88px] bg-[#0C1424] border border-[#1E2D45] rounded overflow-hidden relative">
+      {/* Right Graph + 6 Knobs */}
+      <div className="flex-1 min-w-0 p-2 flex flex-col justify-between gap-1.5">
+        <div
+          className="h-[80px] border rounded overflow-hidden relative"
+          style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+        >
           <svg viewBox={`0 0 ${geometry.w} ${geometry.h}`} className="w-full h-full">
             {[0.25, 0.5, 0.75].map((x) => (
               <line
@@ -118,20 +210,33 @@ export const EnvelopePanel: React.FC<EnvelopePanelProps> = ({
                 y1={0}
                 x2={x * geometry.w}
                 y2={geometry.h}
-                stroke="#1D2C46"
-                strokeWidth={1}
+                stroke={theme.borderColor}
+                strokeWidth={0.8}
+                opacity={0.7}
               />
             ))}
-            <path d={geometry.fillPath} fill="rgba(239, 68, 68, 0.24)" />
-            <path d={geometry.linePath} fill="none" stroke="#EF4444" strokeWidth={2} />
+            <path d={geometry.fillPath} fill={envCol} fillOpacity={0.22} />
+            <path d={geometry.linePath} fill="none" stroke={envCol} strokeWidth={2} />
+
+            {/* Live animated voice position dot */}
+            <circle
+              ref={liveDotRef}
+              cx={0}
+              cy={0}
+              r={3.5}
+              fill="#FFFFFF"
+              stroke={theme.modColor}
+              strokeWidth={1.6}
+              opacity={0}
+            />
 
             {/* Draggable Attack Peak */}
             <circle
               cx={geometry.pPeak.x}
               cy={geometry.pPeak.y}
-              r={4.5}
-              fill="#0C1424"
-              stroke="#F87171"
+              r={4.2}
+              fill={theme.bgDeep}
+              stroke={envCol}
               strokeWidth={2}
               className="cursor-ew-resize"
               onPointerDown={(e) => startDragHandle(e, 'attack')}
@@ -140,9 +245,9 @@ export const EnvelopePanel: React.FC<EnvelopePanelProps> = ({
             <circle
               cx={geometry.pSus.x}
               cy={geometry.pSus.y}
-              r={4.5}
-              fill="#0C1424"
-              stroke="#F87171"
+              r={4.2}
+              fill={theme.bgDeep}
+              stroke={envCol}
               strokeWidth={2}
               className="cursor-move"
               onPointerDown={(e) => startDragHandle(e, 'decaySustain')}
@@ -151,9 +256,9 @@ export const EnvelopePanel: React.FC<EnvelopePanelProps> = ({
             <circle
               cx={geometry.pRel.x}
               cy={geometry.pRel.y}
-              r={4.5}
-              fill="#0C1424"
-              stroke="#F87171"
+              r={4.2}
+              fill={theme.bgDeep}
+              stroke={envCol}
               strokeWidth={2}
               className="cursor-ew-resize"
               onPointerDown={(e) => startDragHandle(e, 'release')}
@@ -168,10 +273,10 @@ export const EnvelopePanel: React.FC<EnvelopePanelProps> = ({
             min={0}
             max={2}
             defaultValue={0}
-            size={32}
-            accentColor="#EF4444"
+            size={30}
+            accentColor={envCol}
             formatValue={(v) => `${(v * 1000).toFixed(0)}ms`}
-            onChange={(v) => onChange({ delay: v })}
+            onChange={(v) => onChangeEnvelope(activeIdx, { delay: v })}
           />
           <RotaryKnob
             label="ATTACK"
@@ -180,10 +285,10 @@ export const EnvelopePanel: React.FC<EnvelopePanelProps> = ({
             max={3}
             defaultValue={0.005}
             logarithmic
-            size={32}
-            accentColor="#EF4444"
+            size={30}
+            accentColor={envCol}
             formatValue={(v) => (v < 1 ? `${(v * 1000).toFixed(0)}ms` : `${v.toFixed(2)}s`)}
-            onChange={(v) => onChange({ attack: v })}
+            onChange={(v) => onChangeEnvelope(activeIdx, { attack: v })}
           />
           <RotaryKnob
             label="HOLD"
@@ -191,10 +296,10 @@ export const EnvelopePanel: React.FC<EnvelopePanelProps> = ({
             min={0}
             max={2}
             defaultValue={0}
-            size={32}
-            accentColor="#EF4444"
+            size={30}
+            accentColor={envCol}
             formatValue={(v) => `${(v * 1000).toFixed(0)}ms`}
-            onChange={(v) => onChange({ hold: v })}
+            onChange={(v) => onChangeEnvelope(activeIdx, { hold: v })}
           />
           <RotaryKnob
             label="DECAY"
@@ -203,10 +308,10 @@ export const EnvelopePanel: React.FC<EnvelopePanelProps> = ({
             max={4}
             defaultValue={0.35}
             logarithmic
-            size={32}
-            accentColor="#EF4444"
+            size={30}
+            accentColor={envCol}
             formatValue={(v) => (v < 1 ? `${(v * 1000).toFixed(0)}ms` : `${v.toFixed(2)}s`)}
-            onChange={(v) => onChange({ decay: v })}
+            onChange={(v) => onChangeEnvelope(activeIdx, { decay: v })}
           />
           <RotaryKnob
             label="SUSTAIN"
@@ -214,10 +319,10 @@ export const EnvelopePanel: React.FC<EnvelopePanelProps> = ({
             min={0}
             max={1}
             defaultValue={0.85}
-            size={32}
-            accentColor="#EF4444"
+            size={30}
+            accentColor={envCol}
             formatValue={(v) => `${Math.round(v * 100)}%`}
-            onChange={(v) => onChange({ sustain: v })}
+            onChange={(v) => onChangeEnvelope(activeIdx, { sustain: v })}
           />
           <RotaryKnob
             label="RELEASE"
@@ -226,10 +331,10 @@ export const EnvelopePanel: React.FC<EnvelopePanelProps> = ({
             max={4}
             defaultValue={0.25}
             logarithmic
-            size={32}
-            accentColor="#EF4444"
+            size={30}
+            accentColor={envCol}
             formatValue={(v) => (v < 1 ? `${(v * 1000).toFixed(0)}ms` : `${v.toFixed(2)}s`)}
-            onChange={(v) => onChange({ release: v })}
+            onChange={(v) => onChangeEnvelope(activeIdx, { release: v })}
           />
         </div>
       </div>
