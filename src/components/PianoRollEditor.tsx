@@ -25,6 +25,14 @@ interface PianoRollEditorProps {
   onCreateClip: (trackId: string) => void;
   onAuditionNoteOn: (track: Track, pitch: number) => void;
   onAuditionNoteOff: (track: Track, pitch: number) => void;
+  onSeekBeat: (beat: number) => void;
+  onUpdateNotesBatch?: (
+    trackId: string,
+    clipId: string,
+    updates: Array<{ id: string; patch: Partial<MidiNote> }>
+  ) => void;
+  onDeleteNotesBatch?: (trackId: string, clipId: string, noteIds: string[]) => void;
+  onAddNotesBatch?: (trackId: string, clipId: string, notes: Array<Omit<MidiNote, 'id'>>) => string[];
 }
 
 const MIN_PITCH = 36; // C2
@@ -42,6 +50,18 @@ type NoteDragState = {
   origPitch: number;
   origDuration: number;
   moved: boolean;
+  groupItems?: Array<{
+    id: string;
+    origStartBeat: number;
+    origPitch: number;
+  }>;
+};
+
+type MarqueeRect = {
+  startX: number;
+  startY: number;
+  currentX: number;
+  currentY: number;
 };
 
 export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
@@ -58,14 +78,29 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
   onCreateClip,
   onAuditionNoteOn,
   onAuditionNoteOff,
+  onSeekBeat,
+  onUpdateNotesBatch,
+  onDeleteNotesBatch,
+  onAddNotesBatch,
 }) => {
-  const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
+  const [selectedNoteIds, setSelectedNoteIds] = useState<Set<string>>(new Set());
   const [dragState, setDragState] = useState<NoteDragState | null>(null);
+  const [marquee, setMarquee] = useState<MarqueeRect | null>(null);
+  const [isScrubbingRuler, setIsScrubbingRuler] = useState(false);
   const [lastDurationBeats, setLastDurationBeats] = useState(0.5);
   const justDraggedRef = useRef(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const rulerRef = useRef<HTMLDivElement>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const hasCenteredRef = useRef(false);
   const activeKeyPitchRef = useRef<number | null>(null);
+  const clipboardNotesRef = useRef<Array<Omit<MidiNote, 'id'>>>([]);
+
+  // Clear selection when switching clips
+  useEffect(() => {
+    setSelectedNoteIds(new Set());
+  }, [clip?.id]);
 
   const pitches = useMemo(() => {
     const arr: number[] = [];
@@ -81,6 +116,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
     hasCenteredRef.current = true;
   }, [clip]);
 
+  // Note move & resize dragging (supports moving multiple selected notes together)
   useEffect(() => {
     if (!dragState || !track || !clip) return;
 
@@ -96,15 +132,45 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
       const minStep = Math.min(0.125, snapBeats);
 
       if (dragState.type === 'move') {
-        const nextPitch = Math.max(MIN_PITCH, Math.min(MAX_PITCH, dragState.origPitch + deltaSemis));
-        const nextStart = Math.max(
-          0,
-          Math.min(clip.lengthBeats - minStep, snapBeat(dragState.origStartBeat + deltaBeats, snapBeats))
-        );
-        onUpdateNote(track.id, clip.id, dragState.noteId, {
-          pitch: nextPitch,
-          startBeat: nextStart,
-        });
+        const items = dragState.groupItems;
+        if (items && items.length > 1 && onUpdateNotesBatch) {
+          const snappedDeltaBeats = snapBeat(deltaBeats, snapBeats);
+          // Clamp shared delta so no note leaves the clip or pitch range
+          let minAllowedBeatDelta = -Infinity;
+          let maxAllowedBeatDelta = Infinity;
+          let minAllowedPitchDelta = -Infinity;
+          let maxAllowedPitchDelta = Infinity;
+          for (const it of items) {
+            minAllowedBeatDelta = Math.max(minAllowedBeatDelta, -it.origStartBeat);
+            maxAllowedBeatDelta = Math.min(maxAllowedBeatDelta, clip.lengthBeats - minStep - it.origStartBeat);
+            minAllowedPitchDelta = Math.max(minAllowedPitchDelta, MIN_PITCH - it.origPitch);
+            maxAllowedPitchDelta = Math.min(maxAllowedPitchDelta, MAX_PITCH - it.origPitch);
+          }
+          const appliedBeatDelta = Math.max(minAllowedBeatDelta, Math.min(maxAllowedBeatDelta, snappedDeltaBeats));
+          const appliedPitchDelta = Math.max(minAllowedPitchDelta, Math.min(maxAllowedPitchDelta, deltaSemis));
+
+          onUpdateNotesBatch(
+            track.id,
+            clip.id,
+            items.map((it) => ({
+              id: it.id,
+              patch: {
+                startBeat: Math.max(0, it.origStartBeat + appliedBeatDelta),
+                pitch: Math.max(MIN_PITCH, Math.min(MAX_PITCH, it.origPitch + appliedPitchDelta)),
+              },
+            }))
+          );
+        } else {
+          const nextPitch = Math.max(MIN_PITCH, Math.min(MAX_PITCH, dragState.origPitch + deltaSemis));
+          const nextStart = Math.max(
+            0,
+            Math.min(clip.lengthBeats - minStep, snapBeat(dragState.origStartBeat + deltaBeats, snapBeats))
+          );
+          onUpdateNote(track.id, clip.id, dragState.noteId, {
+            pitch: nextPitch,
+            startBeat: nextStart,
+          });
+        }
       } else if (dragState.type === 'resize-right') {
         const rawDur = dragState.origDuration + deltaBeats;
         const maxDur = Math.max(minStep, clip.lengthBeats - dragState.origStartBeat);
@@ -142,23 +208,180 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
       window.removeEventListener('pointerup', handleUp);
       window.removeEventListener('pointercancel', handleUp);
     };
-  }, [dragState, track, clip, snapBeats, onUpdateNote]);
+  }, [dragState, track, clip, snapBeats, onUpdateNote, onUpdateNotesBatch]);
 
-  // Delete selected note via Delete / Backspace
+  // Scrubbable timeline beat ruler inside the MIDI editor
   useEffect(() => {
-    if (!track || !clip || !selectedNoteId) return;
+    if (!isScrubbingRuler || !clip) return;
+
+    const scrubToClientX = (clientX: number, freehand: boolean) => {
+      const ruler = rulerRef.current;
+      if (!ruler) return;
+      const rect = ruler.getBoundingClientRect();
+      const x = Math.max(0, Math.min(rect.width, clientX - rect.left));
+      const rawLocal = Math.max(0, Math.min(clip.lengthBeats, x / BEAT_WIDTH_PX));
+      const localBeat = freehand ? rawLocal : Math.min(clip.lengthBeats, snapBeat(rawLocal, Math.min(0.25, snapBeats)));
+      onSeekBeat(clip.startBeat + localBeat);
+    };
+
+    const handleMove = (e: PointerEvent) => scrubToClientX(e.clientX, e.shiftKey);
+    const handleUp = () => setIsScrubbingRuler(false);
+
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleUp);
+    return () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleUp);
+    };
+  }, [isScrubbingRuler, clip, snapBeats, onSeekBeat]);
+
+  // Shift + mouse drag marquee box selection inside the Piano Roll
+  useEffect(() => {
+    if (!marquee || !clip) return;
+
+    const computeSelection = (rect: MarqueeRect) => {
+      const minX = Math.min(rect.startX, rect.currentX);
+      const maxX = Math.max(rect.startX, rect.currentX);
+      const minY = Math.min(rect.startY, rect.currentY);
+      const maxY = Math.max(rect.startY, rect.currentY);
+      const matched = new Set<string>();
+      for (const note of clip.notes) {
+        const rowIdx = MAX_PITCH - note.pitch;
+        const left = note.startBeat * BEAT_WIDTH_PX;
+        const right = left + Math.max(20, note.durationBeats * BEAT_WIDTH_PX);
+        const top = rowIdx * ROW_HEIGHT;
+        const bottom = top + ROW_HEIGHT;
+        if (right >= minX && left <= maxX && bottom >= minY && top <= maxY) {
+          matched.add(note.id);
+        }
+      }
+      setSelectedNoteIds(matched);
+    };
+
+    const handleMove = (e: PointerEvent) => {
+      const grid = gridRef.current;
+      if (!grid) return;
+      const rect = grid.getBoundingClientRect();
+      const next: MarqueeRect = {
+        ...marquee,
+        currentX: Math.max(0, Math.min(rect.width, e.clientX - rect.left)),
+        currentY: Math.max(0, Math.min(rect.height, e.clientY - rect.top)),
+      };
+      setMarquee(next);
+      computeSelection(next);
+    };
+
+    const handleUp = () => {
+      justDraggedRef.current = true;
+      window.setTimeout(() => {
+        justDraggedRef.current = false;
+      }, 80);
+      setMarquee(null);
+    };
+
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleUp);
+    return () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleUp);
+    };
+  }, [marquee, clip]);
+
+  // Keyboard shortcuts for MIDI notes (Delete/Backspace, Ctrl+C, Ctrl+V) when Piano Roll is focused
+  useEffect(() => {
+    if (!track || !clip) return;
+
     const handleKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (e.key === 'Delete' || e.key === 'Backspace') {
+      const root = rootRef.current;
+      const isFocusedInRoll = Boolean(root && root.contains(document.activeElement));
+      if (!isFocusedInRoll) return;
+
+      const isMod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+
+      if (isMod && key === 'c' && selectedNoteIds.size > 0) {
+        const chosen = clip.notes.filter((n) => selectedNoteIds.has(n.id));
+        if (chosen.length === 0) return;
         e.preventDefault();
-        onDeleteNote(track.id, clip.id, selectedNoteId);
-        setSelectedNoteId(null);
+        const minBeat = Math.min(...chosen.map((n) => n.startBeat));
+        clipboardNotesRef.current = chosen.map((n) => ({
+          pitch: n.pitch,
+          startBeat: n.startBeat - minBeat,
+          durationBeats: n.durationBeats,
+          velocity: n.velocity,
+        }));
+        return;
+      }
+
+      if (isMod && key === 'v' && clipboardNotesRef.current.length > 0) {
+        e.preventDefault();
+        const rawLocal = playheadBeat - clip.startBeat;
+        const pasteBase =
+          rawLocal >= 0 && rawLocal < clip.lengthBeats
+            ? snapBeat(rawLocal, snapBeats)
+            : 0;
+        const payload = clipboardNotesRef.current
+          .map((n) => ({
+            ...n,
+            startBeat: Math.max(0, pasteBase + n.startBeat),
+          }))
+          .filter((n) => n.startBeat < clip.lengthBeats);
+        if (payload.length === 0) return;
+        if (onAddNotesBatch) {
+          const newIds = onAddNotesBatch(track.id, clip.id, payload);
+          setSelectedNoteIds(new Set(newIds));
+        } else {
+          payload.forEach((n) => onAddNote(track.id, clip.id, n));
+        }
+        return;
+      }
+
+      if (isMod && key === 'd' && selectedNoteIds.size > 0) {
+        const chosen = clip.notes.filter((n) => selectedNoteIds.has(n.id));
+        if (chosen.length === 0) return;
+        e.preventDefault();
+        const minBeat = Math.min(...chosen.map((n) => n.startBeat));
+        const maxEnd = Math.max(...chosen.map((n) => n.startBeat + n.durationBeats));
+        const shift = Math.max(snapBeats, maxEnd - minBeat);
+        const payload = chosen
+          .map((n) => ({
+            pitch: n.pitch,
+            startBeat: n.startBeat + shift,
+            durationBeats: n.durationBeats,
+            velocity: n.velocity,
+          }))
+          .filter((n) => n.startBeat < clip.lengthBeats);
+        if (payload.length === 0) return;
+        if (onAddNotesBatch) {
+          const newIds = onAddNotesBatch(track.id, clip.id, payload);
+          setSelectedNoteIds(new Set(newIds));
+        } else {
+          payload.forEach((n) => onAddNote(track.id, clip.id, n));
+        }
+        return;
+      }
+
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedNoteIds.size > 0) {
+        e.preventDefault();
+        const ids = Array.from(selectedNoteIds);
+        if (onDeleteNotesBatch) {
+          onDeleteNotesBatch(track.id, clip.id, ids);
+        } else {
+          ids.forEach((id) => onDeleteNote(track.id, clip.id, id));
+        }
+        setSelectedNoteIds(new Set());
       }
     };
+
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [track, clip, selectedNoteId, onDeleteNote]);
+  }, [track, clip, selectedNoteIds, playheadBeat, snapBeats, onDeleteNote, onDeleteNotesBatch, onAddNote, onAddNotesBatch]);
 
   if (!track) {
     return (
@@ -230,7 +453,16 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
   };
 
   return (
-    <div className="h-full flex flex-col min-h-0 select-none">
+    <div
+      ref={rootRef}
+      tabIndex={-1}
+      onPointerDown={() => {
+        if (rootRef.current && !rootRef.current.contains(document.activeElement)) {
+          rootRef.current.focus({ preventScroll: true });
+        }
+      }}
+      className="h-full flex flex-col min-h-0 select-none outline-none"
+    >
       {/* Piano Roll Mini Toolbar */}
       <div className="h-9 shrink-0 px-3 bg-[#15181E] border-b border-[#2B303A] flex items-center justify-between gap-3 overflow-x-auto">
         <div className="flex items-center gap-3 text-xs shrink-0">
@@ -365,8 +597,26 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
 
           {/* Right Note Grid */}
           <div className="relative" style={{ width: totalWidth }}>
-            {/* Clip Beat Ruler */}
-            <div className="h-6 sticky top-0 z-10 bg-[#15181E] border-b border-[#2B303A] flex">
+            {/* Clip Beat Ruler (click or drag to scrub playhead) */}
+            <div
+              ref={rulerRef}
+              onPointerDown={(e) => {
+                if (e.button !== 0) return;
+                e.preventDefault();
+                e.stopPropagation();
+                rootRef.current?.focus({ preventScroll: true });
+                const rect = e.currentTarget.getBoundingClientRect();
+                const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+                const rawLocal = Math.max(0, Math.min(clip.lengthBeats, x / BEAT_WIDTH_PX));
+                const localBeat = e.shiftKey
+                  ? rawLocal
+                  : Math.min(clip.lengthBeats, snapBeat(rawLocal, Math.min(0.25, snapBeats)));
+                onSeekBeat(clip.startBeat + localBeat);
+                setIsScrubbingRuler(true);
+              }}
+              title="Click or drag to move playhead (hold Shift for free scrub)"
+              className="h-6 sticky top-0 z-10 bg-[#15181E] border-b border-[#2B303A] flex cursor-ew-resize"
+            >
               {Array.from({ length: Math.ceil(clip.lengthBeats) }, (_, b) => {
                 const isBarStart = b % BEATS_PER_BAR === 0;
                 const width = Math.min(1, clip.lengthBeats - b) * BEAT_WIDTH_PX;
@@ -388,9 +638,26 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
 
             {/* Horizontal Pitch Rows + Vertical Grid Lines */}
             <div
+              ref={gridRef}
               className="relative cursor-crosshair"
               style={{ width: totalWidth, height: totalHeight }}
-              onClick={handleGridClick}
+              onPointerDown={(e) => {
+                if (e.button !== 0 || !e.shiftKey) return;
+                if ((e.target as HTMLElement).closest('[data-note="true"]')) return;
+                e.preventDefault();
+                e.stopPropagation();
+                rootRef.current?.focus({ preventScroll: true });
+                const rect = e.currentTarget.getBoundingClientRect();
+                const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+                const y = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+                setMarquee({ startX: x, startY: y, currentX: x, currentY: y });
+                setSelectedNoteIds(new Set());
+              }}
+              onClick={(e) => {
+                if (e.shiftKey) return;
+                setSelectedNoteIds(new Set());
+                handleGridClick(e);
+              }}
             >
               {pitches.map((pitch) => {
                 const black = isBlackKey(pitch);
@@ -430,7 +697,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
               {clip.notes.map((note) => {
                 const rowIdx = MAX_PITCH - note.pitch;
                 if (rowIdx < 0 || rowIdx >= pitches.length) return null;
-                const isSelected = note.id === selectedNoteId;
+                const isSelected = selectedNoteIds.has(note.id);
                 const left = note.startBeat * BEAT_WIDTH_PX;
                 const width = Math.max(20, note.durationBeats * BEAT_WIDTH_PX);
                 const top = rowIdx * ROW_HEIGHT;
@@ -441,27 +708,55 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
                     data-note="true"
                     onClick={(e) => {
                       e.stopPropagation();
-                      setSelectedNoteId(note.id);
                       if (e.altKey) {
                         onDeleteNote(track.id, clip.id, note.id);
-                        setSelectedNoteId(null);
+                        setSelectedNoteIds((prev) => {
+                          const next = new Set(prev);
+                          next.delete(note.id);
+                          return next;
+                        });
                       }
                     }}
                     onDoubleClick={(e) => {
                       e.stopPropagation();
                       onDeleteNote(track.id, clip.id, note.id);
-                      setSelectedNoteId(null);
+                      setSelectedNoteIds((prev) => {
+                        const next = new Set(prev);
+                        next.delete(note.id);
+                        return next;
+                      });
                     }}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
                       onDeleteNote(track.id, clip.id, note.id);
-                      setSelectedNoteId(null);
+                      setSelectedNoteIds((prev) => {
+                        const next = new Set(prev);
+                        next.delete(note.id);
+                        return next;
+                      });
                     }}
                     onPointerDown={(e) => {
                       if (e.button !== 0) return;
                       e.stopPropagation();
-                      setSelectedNoteId(note.id);
+                      rootRef.current?.focus({ preventScroll: true });
+
+                      let nextSelected: Set<string>;
+                      if (e.shiftKey) {
+                        nextSelected = new Set(selectedNoteIds);
+                        if (nextSelected.has(note.id)) {
+                          nextSelected.delete(note.id);
+                        } else {
+                          nextSelected.add(note.id);
+                        }
+                        setSelectedNoteIds(nextSelected);
+                      } else if (selectedNoteIds.has(note.id)) {
+                        nextSelected = selectedNoteIds;
+                      } else {
+                        nextSelected = new Set([note.id]);
+                        setSelectedNoteIds(nextSelected);
+                      }
+
                       onAuditionNoteOn(track, note.pitch);
                       window.setTimeout(() => onAuditionNoteOff(track, note.pitch), 140);
 
@@ -474,6 +769,17 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
                           ? 'resize-left'
                           : 'move';
 
+                      const groupItems =
+                        type === 'move' && nextSelected.size > 1
+                          ? clip.notes
+                              .filter((n) => nextSelected.has(n.id))
+                              .map((n) => ({
+                                id: n.id,
+                                origStartBeat: n.startBeat,
+                                origPitch: n.pitch,
+                              }))
+                          : undefined;
+
                       setDragState({
                         type,
                         noteId: note.id,
@@ -483,10 +789,11 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
                         origPitch: note.pitch,
                         origDuration: note.durationBeats,
                         moved: false,
+                        groupItems,
                       });
                     }}
                     className={`group/note absolute rounded-[3px] flex items-center px-2 text-[10px] font-mono text-[#111317] font-medium cursor-grab active:cursor-grabbing overflow-hidden ${
-                      isSelected ? 'ring-1 ring-[#ECEEF2] z-10' : 'ring-1 ring-black/40'
+                      isSelected ? 'ring-2 ring-[#ECEEF2] z-10 shadow-md' : 'ring-1 ring-black/40'
                     }`}
                     style={{
                       left,
@@ -495,7 +802,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
                       height: ROW_HEIGHT - 2,
                       backgroundColor: track.color,
                     }}
-                    title="Drag body to move · Drag left/right edge to extend or shorten · Double-click or right-click to delete"
+                    title="Drag body to move · Shift+drag empty grid to multi-select · Ctrl+C / Ctrl+V copy/paste · Double-click or right-click to delete"
                   >
                     {/* Left Resize Handle */}
                     <div
@@ -517,6 +824,19 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
                   </div>
                 );
               })}
+
+              {/* Shift+Drag Selection Marquee */}
+              {marquee && (
+                <div
+                  className="absolute border border-[#4E8CC7] bg-[#4E8CC7]/15 pointer-events-none z-30 rounded-[2px]"
+                  style={{
+                    left: Math.min(marquee.startX, marquee.currentX),
+                    top: Math.min(marquee.startY, marquee.currentY),
+                    width: Math.abs(marquee.currentX - marquee.startX),
+                    height: Math.abs(marquee.currentY - marquee.startY),
+                  }}
+                />
+              )}
 
               {/* Playhead inside Piano Roll (wraps smoothly during looped repeats) */}
               {showPlayhead && (

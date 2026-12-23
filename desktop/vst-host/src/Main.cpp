@@ -1,5 +1,7 @@
 #include "VstHostEngine.h"
+#include <atomic>
 #include <cstring>
+#include <thread>
 
 namespace
 {
@@ -56,6 +58,9 @@ public:
         signalThreadShouldExit();
         listener.close();
         stopThread (1500);
+        // Briefly wait for in-flight HTTP worker threads so they never touch a destroyed engine
+        for (int i = 0; i < 40 && activeWorkers.load() > 0; ++i)
+            juce::Thread::sleep (50);
     }
 
     void run() override
@@ -68,11 +73,23 @@ public:
 
         while (! threadShouldExit())
         {
-            std::unique_ptr<juce::StreamingSocket> client (listener.waitForNextConnection());
-            if (client == nullptr || threadShouldExit())
+            juce::StreamingSocket* rawClient = listener.waitForNextConnection();
+            if (rawClient == nullptr || threadShouldExit())
+            {
+                delete rawClient;
                 break;
+            }
 
-            handleClient (*client);
+            std::shared_ptr<juce::StreamingSocket> client (rawClient);
+            activeWorkers.fetch_add (1);
+            std::thread ([this, client]() {
+                struct WorkerGuard
+                {
+                    std::atomic<int>& counter;
+                    ~WorkerGuard() { counter.fetch_sub (1); }
+                } guard { activeWorkers };
+                handleClient (*client);
+            }).detach();
         }
     }
 
@@ -192,67 +209,70 @@ private:
 
         if (method == "POST" && path == "/api/track/load-plugin")
         {
+            struct LoadState
+            {
+                bool ok = false;
+                bool stateRestored = false;
+                juce::String pluginName;
+                juce::String errMsg;
+                juce::WaitableEvent done;
+            };
+            auto st = std::make_shared<LoadState>();
             auto trackId = body.getProperty ("trackId", "").toString();
             auto pluginPath = body.getProperty ("path", "").toString();
             auto projectId = body.getProperty ("projectId", "").toString();
-            bool ok = false;
-            bool stateRestored = false;
-            juce::String pluginName;
-            juce::String errMsg;
 
-            juce::WaitableEvent done;
-            juce::MessageManager::callAsync ([&]() {
-                ok = engine.loadPluginOnTrack (trackId, pluginPath, projectId, pluginName, stateRestored, errMsg);
-                done.signal();
+            juce::MessageManager::callAsync ([this, st, trackId, pluginPath, projectId]() {
+                st->ok = engine.loadPluginOnTrack (trackId, pluginPath, projectId, st->pluginName, st->stateRestored, st->errMsg);
+                st->done.signal();
             });
-            done.wait (20000);
+            st->done.wait (20000);
 
-            d->setProperty ("ok", ok);
-            if (ok)
+            d->setProperty ("ok", st->ok);
+            if (st->ok)
             {
-                d->setProperty ("pluginName", pluginName);
-                d->setProperty ("stateRestored", stateRestored);
+                d->setProperty ("pluginName", st->pluginName);
+                d->setProperty ("stateRestored", st->stateRestored);
             }
             else
             {
-                d->setProperty ("error", errMsg.isNotEmpty() ? errMsg : "Timed out loading VST3 plugin.");
+                d->setProperty ("error", st->errMsg.isNotEmpty() ? st->errMsg : "Timed out loading VST3 plugin.");
             }
             return obj;
         }
 
         if (method == "POST" && path == "/api/track/save-state")
         {
+            struct SaveState { bool ok = false; int bytes = 0; juce::WaitableEvent done; };
+            auto st = std::make_shared<SaveState>();
             auto trackId = body.getProperty ("trackId", "").toString();
             auto projectId = body.getProperty ("projectId", "").toString();
-            bool ok = false;
-            int bytes = 0;
 
-            juce::WaitableEvent done;
-            juce::MessageManager::callAsync ([&]() {
-                ok = engine.saveTrackState (trackId, projectId, bytes);
-                done.signal();
+            juce::MessageManager::callAsync ([this, st, trackId, projectId]() {
+                st->ok = engine.saveTrackState (trackId, projectId, st->bytes);
+                st->done.signal();
             });
-            done.wait (10000);
+            st->done.wait (10000);
 
-            d->setProperty ("ok", ok);
-            d->setProperty ("bytes", bytes);
+            d->setProperty ("ok", st->ok);
+            d->setProperty ("bytes", st->bytes);
             return obj;
         }
 
         if (method == "POST" && path == "/api/tracks/save-states")
         {
+            struct SaveAllState { int savedCount = 0; juce::WaitableEvent done; };
+            auto st = std::make_shared<SaveAllState>();
             auto projectId = body.getProperty ("projectId", "").toString();
-            int savedCount = 0;
 
-            juce::WaitableEvent done;
-            juce::MessageManager::callAsync ([&]() {
-                savedCount = engine.saveAllTrackStates (projectId);
-                done.signal();
+            juce::MessageManager::callAsync ([this, st, projectId]() {
+                st->savedCount = engine.saveAllTrackStates (projectId);
+                st->done.signal();
             });
-            done.wait (15000);
+            st->done.wait (15000);
 
             d->setProperty ("ok", true);
-            d->setProperty ("savedCount", savedCount);
+            d->setProperty ("savedCount", st->savedCount);
             return obj;
         }
 
@@ -371,7 +391,8 @@ private:
             int vel = int (body.getProperty ("velocity", 100));
             bool isOn = bool (body.getProperty ("isNoteOn", true));
             int ch = int (body.getProperty ("channel", 1));
-            engine.pushMidiNote (trackId, note, vel, isOn, ch);
+            double delayMs = double (body.getProperty ("delayMs", 0.0));
+            engine.pushMidiNote (trackId, note, vel, isOn, ch, delayMs);
             d->setProperty ("ok", true);
             return obj;
         }
@@ -398,7 +419,8 @@ private:
                         int vel = int (ev.getProperty ("velocity", 100));
                         bool isOn = bool (ev.getProperty ("isNoteOn", true));
                         int ch = int (ev.getProperty ("channel", 1));
-                        engine.pushMidiNote (trackId, note, vel, isOn, ch);
+                        double delayMs = double (ev.getProperty ("delayMs", 0.0));
+                        engine.pushMidiNote (trackId, note, vel, isOn, ch, delayMs);
                     }
                 }
             }
@@ -423,6 +445,7 @@ private:
 
     VstHostEngine& engine;
     juce::StreamingSocket listener;
+    std::atomic<int> activeWorkers { 0 };
 };
 
 class KlangVstHostApp : public juce::JUCEApplication

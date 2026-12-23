@@ -1,4 +1,5 @@
 #include "VstHostEngine.h"
+#include <algorithm>
 #include <cmath>
 
 namespace
@@ -151,6 +152,7 @@ bool restoreInstanceStateFromFile (juce::AudioPluginInstance& instance,
 void emitAllNotesOffLocked (TrackSlot& slot)
 {
     slot.pendingMidi.clear();
+    slot.scheduledMidi.clear();
     // Send explicit noteOff for every pitch we previously turned on (required by Vital & other synths)
     for (int key : slot.activeNotes)
     {
@@ -464,6 +466,7 @@ void PluginEditorWindow::timerCallback()
 //==============================================================================
 VstHostEngine::VstHostEngine()
 {
+    dueMidiScratch.reserve (256);
     formatManager.addDefaultFormats();
 
     auto err = deviceManager.initialiseWithDefaultDevices (0, 2);
@@ -670,6 +673,7 @@ bool VstHostEngine::loadPluginOnTrack (const juce::String& trackId,
             instance->enableAllBuses();
         }
 
+        instance->setPlayHead (&playHead);
         instance->setNonRealtime (false);
         instance->setRateAndBufferSizeDetails (sr, bs);
         instance->prepareToPlay (sr, bs);
@@ -690,6 +694,7 @@ bool VstHostEngine::loadPluginOnTrack (const juce::String& trackId,
         slot->instance = std::move (instance);
         slot->tempBuffer.setSize (procChannels, juce::jmax (512, bs));
         slot->tempBuffer.clear();
+        slot->scheduledMidi.reserve (256);
 
         const juce::ScopedLock sl (tracksLock);
         tracks[trackId] = std::move (slot);
@@ -707,7 +712,8 @@ bool VstHostEngine::saveTrackState (const juce::String& trackId,
                                     int& bytesWrittenOut)
 {
     bytesWrittenOut = 0;
-    const juce::ScopedLock sl (tracksLock);
+    // Called on MessageManager where tracks map is never mutated concurrently.
+    // Avoid holding tracksLock during getStateInformation / disk I/O so audio & MIDI never stall!
     auto it = tracks.find (trackId);
     if (it == tracks.end() || it->second->instance == nullptr)
         return false;
@@ -724,7 +730,8 @@ bool VstHostEngine::saveTrackState (const juce::String& trackId,
 int VstHostEngine::saveAllTrackStates (const juce::String& projectIdOverride)
 {
     int savedCount = 0;
-    const juce::ScopedLock sl (tracksLock);
+    // Called on MessageManager where tracks map is never mutated concurrently.
+    // Avoid holding tracksLock during slow plugin serialization & disk I/O.
     for (auto& [trackId, slot] : tracks)
     {
         if (slot->instance == nullptr)
@@ -812,23 +819,27 @@ bool VstHostEngine::openEditorForTrack (const juce::String& trackId)
 
 bool VstHostEngine::closeEditorForTrack (const juce::String& trackId)
 {
-    const juce::ScopedLock sl (tracksLock);
-    auto it = tracks.find (trackId);
-    if (it == tracks.end())
-        return false;
-
-    if (it->second->editorWindow != nullptr)
+    juce::AudioPluginInstance* instanceToSave = nullptr;
+    juce::String pidToSave;
     {
-        it->second->lastWindowPos = it->second->editorWindow->getPosition();
-        it->second->editorWindow->releaseHeldKeys();
-        it->second->editorWindow->setVisible (false);
+        const juce::ScopedLock sl (tracksLock);
+        auto it = tracks.find (trackId);
+        if (it == tracks.end())
+            return false;
+
+        if (it->second->editorWindow != nullptr)
+        {
+            it->second->lastWindowPos = it->second->editorWindow->getPosition();
+            it->second->editorWindow->releaseHeldKeys();
+            it->second->editorWindow->setVisible (false);
+        }
+        instanceToSave = it->second->instance.get();
+        pidToSave = it->second->projectId;
     }
-    if (it->second->instance != nullptr && it->second->projectId.isNotEmpty())
+    if (instanceToSave != nullptr && pidToSave.isNotEmpty())
     {
         int bytes = 0;
-        writeInstanceStateToFile (*it->second->instance,
-                                  getStateFileForTrack (it->second->projectId, trackId),
-                                  bytes);
+        writeInstanceStateToFile (*instanceToSave, getStateFileForTrack (pidToSave, trackId), bytes);
     }
     return true;
 }
@@ -848,22 +859,26 @@ bool VstHostEngine::syncEmbeddedEditor (const juce::String& trackId,
 
 void VstHostEngine::hideAllEditors()
 {
-    const juce::ScopedLock sl (tracksLock);
-    for (auto& [trackId, slot] : tracks)
+    struct PendingSave { juce::AudioPluginInstance* instance; juce::String projectId; juce::String trackId; };
+    std::vector<PendingSave> saves;
     {
-        if (slot->editorWindow != nullptr)
+        const juce::ScopedLock sl (tracksLock);
+        for (auto& [trackId, slot] : tracks)
         {
-            slot->lastWindowPos = slot->editorWindow->getPosition();
-            slot->editorWindow->releaseHeldKeys();
-            slot->editorWindow->setVisible (false);
+            if (slot->editorWindow != nullptr)
+            {
+                slot->lastWindowPos = slot->editorWindow->getPosition();
+                slot->editorWindow->releaseHeldKeys();
+                slot->editorWindow->setVisible (false);
+            }
+            if (slot->instance != nullptr && slot->projectId.isNotEmpty())
+                saves.push_back ({ slot->instance.get(), slot->projectId, trackId });
         }
-        if (slot->instance != nullptr && slot->projectId.isNotEmpty())
-        {
-            int bytes = 0;
-            writeInstanceStateToFile (*slot->instance,
-                                      getStateFileForTrack (slot->projectId, trackId),
-                                      bytes);
-        }
+    }
+    for (const auto& s : saves)
+    {
+        int bytes = 0;
+        writeInstanceStateToFile (*s.instance, getStateFileForTrack (s.projectId, s.trackId), bytes);
     }
 }
 
@@ -899,18 +914,38 @@ void VstHostEngine::setTrackVolume (const juce::String& trackId, float volume, b
     it->second->muted.store (muted);
 }
 
-void VstHostEngine::pushMidiNote (const juce::String& trackId, int note, int velocity, bool isNoteOn, int channel)
+void VstHostEngine::pushMidiNote (const juce::String& trackId,
+                                  int note,
+                                  int velocity,
+                                  bool isNoteOn,
+                                  int channel,
+                                  double delayMs)
 {
     const juce::ScopedLock sl (tracksLock);
     auto it = tracks.find (trackId);
     if (it == tracks.end())
         return;
 
-    auto safeNote = juce::jlimit (0, 127, note);
-    auto safeChan = juce::jlimit (1, 16, channel);
+    const int safeNote = juce::jlimit (0, 127, note);
+    const int safeChan = juce::jlimit (1, 16, channel);
+    const int safeVel = juce::jlimit (1, 127, velocity);
     const int noteKey = (safeChan << 8) | safeNote;
 
     const juce::ScopedLock ml (it->second->midiLock);
+    if (delayMs > 0.5)
+    {
+        const double sr = currentSampleRate.load() > 1000.0 ? currentSampleRate.load() : 48000.0;
+        const int64_t countdown = (int64_t) std::llround (delayMs * 0.001 * sr);
+        it->second->scheduledMidi.push_back ({
+            juce::jmax<int64_t> (0, countdown),
+            safeChan,
+            safeNote,
+            safeVel,
+            isNoteOn
+        });
+        return;
+    }
+
     if (isNoteOn)
     {
         // Cleanly cut any still-active voice on the exact same pitch before re-triggering
@@ -922,7 +957,7 @@ void VstHostEngine::pushMidiNote (const juce::String& trackId, int note, int vel
         }
         it->second->activeNotes.insert (noteKey);
         it->second->pendingMidi.addEvent (
-            juce::MidiMessage::noteOn (safeChan, safeNote, (juce::uint8) juce::jlimit (1, 127, velocity)), onSamplePos);
+            juce::MidiMessage::noteOn (safeChan, safeNote, (juce::uint8) safeVel), onSamplePos);
     }
     else
     {
@@ -933,9 +968,14 @@ void VstHostEngine::pushMidiNote (const juce::String& trackId, int note, int vel
 
 void VstHostEngine::setTransport (bool playing, double bpm, double positionBeats)
 {
+    const double safeBpm = juce::jlimit (40.0, 240.0, bpm);
+    const double safeBeats = juce::jmax (0.0, positionBeats);
+    const double sr = currentSampleRate.load() > 1000.0 ? currentSampleRate.load() : 48000.0;
+    const int64_t samples = (int64_t) std::llround ((safeBeats * 60.0 / safeBpm) * sr);
+    transportBpm.store (safeBpm);
+    transportBeats.store (safeBeats);
+    transportSamples.store (juce::jmax<int64_t> (0, samples));
     transportPlaying.store (playing);
-    transportBpm.store (juce::jlimit (40.0, 240.0, bpm));
-    transportBeats.store (juce::jmax (0.0, positionBeats));
 }
 
 void VstHostEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
@@ -999,9 +1039,72 @@ void VstHostEngine::audioDeviceIOCallbackWithContext (const float* const* /*inpu
         audioBlockMidi.clear();
         {
             const juce::ScopedTryLock ml (slot->midiLock);
-            if (ml.isLocked() && ! slot->pendingMidi.isEmpty())
+            if (ml.isLocked())
             {
-                audioBlockMidi.swapWith (slot->pendingMidi);
+                if (! slot->pendingMidi.isEmpty())
+                {
+                    audioBlockMidi.swapWith (slot->pendingMidi);
+                }
+
+                if (! slot->scheduledMidi.empty())
+                {
+                    dueMidiScratch.clear();
+                    size_t writeIdx = 0;
+                    for (size_t i = 0; i < slot->scheduledMidi.size(); ++i)
+                    {
+                        auto& ev = slot->scheduledMidi[i];
+                        if (ev.sampleCountdown < numSamples)
+                        {
+                            dueMidiScratch.push_back (ev);
+                        }
+                        else
+                        {
+                            ev.sampleCountdown -= numSamples;
+                            slot->scheduledMidi[writeIdx++] = ev;
+                        }
+                    }
+                    slot->scheduledMidi.resize (writeIdx);
+
+                    if (! dueMidiScratch.empty())
+                    {
+                        // Process chronologically; at the exact same sample, noteOff ALWAYS precedes noteOn
+                        // so touching notes cleanly release the previous voice before retriggering.
+                        std::sort (dueMidiScratch.begin(), dueMidiScratch.end(),
+                                   [] (const TimedMidiEvent& a, const TimedMidiEvent& b) {
+                                       if (a.sampleCountdown != b.sampleCountdown)
+                                           return a.sampleCountdown < b.sampleCountdown;
+                                       if (a.isNoteOn != b.isNoteOn)
+                                           return ! a.isNoteOn && b.isNoteOn;
+                                       return a.pitch < b.pitch;
+                                   });
+
+                        for (const auto& ev : dueMidiScratch)
+                        {
+                            const int offset = juce::jlimit (0, juce::jmax (0, numSamples - 1), (int) ev.sampleCountdown);
+                            const int noteKey = (ev.channel << 8) | ev.pitch;
+                            if (ev.isNoteOn)
+                            {
+                                int onPos = offset;
+                                if (slot->activeNotes.count (noteKey) > 0)
+                                {
+                                    const int offPos = juce::jmax (0, offset - 1);
+                                    audioBlockMidi.addEvent (juce::MidiMessage::noteOff (ev.channel, ev.pitch), offPos);
+                                    if (offPos == onPos && onPos + 1 < numSamples)
+                                        onPos = onPos + 1;
+                                }
+                                slot->activeNotes.insert (noteKey);
+                                audioBlockMidi.addEvent (
+                                    juce::MidiMessage::noteOn (ev.channel, ev.pitch, (juce::uint8) ev.velocity),
+                                    onPos);
+                            }
+                            else
+                            {
+                                slot->activeNotes.erase (noteKey);
+                                audioBlockMidi.addEvent (juce::MidiMessage::noteOff (ev.channel, ev.pitch), offset);
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -1037,5 +1140,15 @@ void VstHostEngine::audioDeviceIOCallbackWithContext (const float* const* /*inpu
         {
             out[i] = softLimitSample (out[i]);
         }
+    }
+
+    // Advance host playhead smoothly per block so Vital/Serum tempo-synced LFOs & delays lock to BPM
+    if (transportPlaying.load())
+    {
+        const double sr = currentSampleRate.load() > 1000.0 ? currentSampleRate.load() : 48000.0;
+        const double bpm = juce::jlimit (40.0, 240.0, transportBpm.load());
+        const double deltaBeats = ((double) numSamples / sr) * (bpm / 60.0);
+        transportBeats.store (transportBeats.load() + deltaBeats);
+        transportSamples.store (transportSamples.load() + numSamples);
     }
 }

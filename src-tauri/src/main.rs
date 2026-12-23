@@ -156,6 +156,7 @@ fn main() {
                 .title("DompicSTUDIO")
                 .inner_size(1440.0, 860.0)
                 .min_inner_size(1024.0, 640.0)
+                .disable_drag_drop_handler()
                 .on_new_window(|url, _features| {
                     let allowed = match url.scheme() {
                         "https" | "about" => true,

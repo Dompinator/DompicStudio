@@ -1,23 +1,23 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Play,
   Square,
   SkipBack,
   Repeat,
-  Download,
   FileDown,
   Minus,
   Plus,
   ChevronLeft,
+  ChevronDown,
   Check,
   Loader2,
+  AudioWaveform,
+  Music,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import { formatBarBeat } from '../utils/music';
+import { AudioExportFormat } from '../utils/audioExport';
 import { SettingsLogoMenu } from './SettingsLogoMenu';
-
-const DOWNLOAD_INSTALLER_URL =
-  'https://github.com/Dompinator/DompicStudio/releases/latest/download/DompicSTUDIO-Setup.exe';
 
 interface TopTransportBarProps {
   projectName: string;
@@ -40,7 +40,10 @@ interface TopTransportBarProps {
   snapBeats: number;
   onChangeSnapBeats: (beats: number) => void;
   onExportMidi: () => void;
+  onExportAudio: (format: AudioExportFormat) => Promise<void>;
+  isExportingAudio: boolean;
   hasNotes: boolean;
+  hasAudioClips: boolean;
   onCheckForUpdates?: () => Promise<'found' | 'up-to-date' | 'web'>;
 }
 
@@ -65,14 +68,39 @@ export const TopTransportBar: React.FC<TopTransportBarProps> = ({
   snapBeats,
   onChangeSnapBeats,
   onExportMidi,
+  onExportAudio,
+  isExportingAudio,
   hasNotes,
+  hasAudioClips,
   onCheckForUpdates,
 }) => {
   const dragStartRef = useRef<{ y: number; bpm: number } | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
   const [editingBpm, setEditingBpm] = useState(false);
   const [bpmDraft, setBpmDraft] = useState(String(bpm));
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(projectName);
+  const [exportOpen, setExportOpen] = useState(false);
+
+  useEffect(() => {
+    if (!exportOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExportOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [exportOpen]);
+
+  const canExportAudio = hasNotes || hasAudioClips;
 
   const commitNameDraft = () => {
     const clean = nameDraft.trim().slice(0, 80);
@@ -255,7 +283,7 @@ export const TopTransportBar: React.FC<TopTransportBarProps> = ({
         </div>
       </div>
 
-      {/* Right: Snap, Export MIDI & Direct Windows Download button */}
+      {/* Right: Snap & Export menu (.wav / .mp3 / .mid) */}
       <div className="flex items-center gap-2 shrink-0">
         <div className="hidden lg:flex items-center gap-1.5 mr-1">
           <span className="text-xs text-[#8E96A4] whitespace-nowrap">Snap</span>
@@ -272,27 +300,82 @@ export const TopTransportBar: React.FC<TopTransportBarProps> = ({
           </select>
         </div>
 
-        <button
-          type="button"
-          onClick={onExportMidi}
-          disabled={!hasNotes}
-          className="h-8 px-3 rounded-md border border-[#2B303A] bg-[#1E222A] text-xs font-medium text-[#ECEEF2] hover:bg-[#262B35] disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#E88D3F]"
-          title="Export all MIDI clips as a .mid file"
-        >
-          <FileDown className="w-3.5 h-3.5" />
-          <span>Export MIDI</span>
-        </button>
+        <div ref={exportMenuRef} className="relative shrink-0">
+          <button
+            type="button"
+            onClick={() => setExportOpen((v) => !v)}
+            disabled={isExportingAudio || (!canExportAudio && !hasNotes)}
+            className="h-8 px-3 rounded-md border border-[#2B303A] bg-[#1E222A] text-xs font-medium text-[#ECEEF2] hover:bg-[#262B35] disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#E88D3F]"
+            title="Export project as .wav, .mp3, or .mid"
+            aria-expanded={exportOpen}
+            aria-haspopup="menu"
+          >
+            {isExportingAudio ? (
+              <Loader2 className="w-3.5 h-3.5 text-[#E88D3F] animate-spin" />
+            ) : (
+              <FileDown className="w-3.5 h-3.5 text-[#E86BB8]" />
+            )}
+            <span>{isExportingAudio ? 'Exporting...' : 'Export'}</span>
+            <ChevronDown className="w-3 h-3 text-[#8E96A4]" />
+          </button>
 
-        <a
-          href={DOWNLOAD_INSTALLER_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="hidden sm:flex h-8 px-3 rounded-md border border-[#2B303A] bg-[#111317] text-xs font-medium text-[#C5CBD6] hover:text-white hover:border-[#3E4554] items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-          title="Download the latest DompicSTUDIO Windows installer (.exe with VST3 support)"
-        >
-          <Download className="w-3.5 h-3.5 text-[#E86BB8]" />
-          <span>Download</span>
-        </a>
+          {exportOpen && (
+            <div
+              className="absolute right-0 top-10 z-50 w-52 rounded-lg bg-[#181B21] border border-[#2B303A] shadow-2xl p-1.5 space-y-0.5"
+              role="menu"
+            >
+              <button
+                type="button"
+                disabled={!canExportAudio}
+                onClick={() => {
+                  setExportOpen(false);
+                  void onExportAudio('wav');
+                }}
+                className="w-full px-2.5 py-2 rounded-md flex items-center justify-between gap-2 text-xs font-medium text-[#ECEEF2] hover:bg-[#232832] disabled:opacity-40 disabled:cursor-not-allowed transition-colors text-left"
+                role="menuitem"
+              >
+                <span className="flex items-center gap-2">
+                  <AudioWaveform className="w-3.5 h-3.5 text-[#4FA686]" />
+                  <span>WAV Audio</span>
+                </span>
+                <span className="text-[10px] font-mono text-[#8E96A4]">.wav</span>
+              </button>
+              <button
+                type="button"
+                disabled={!canExportAudio}
+                onClick={() => {
+                  setExportOpen(false);
+                  void onExportAudio('mp3');
+                }}
+                className="w-full px-2.5 py-2 rounded-md flex items-center justify-between gap-2 text-xs font-medium text-[#ECEEF2] hover:bg-[#232832] disabled:opacity-40 disabled:cursor-not-allowed transition-colors text-left"
+                role="menuitem"
+              >
+                <span className="flex items-center gap-2">
+                  <AudioWaveform className="w-3.5 h-3.5 text-[#E86BB8]" />
+                  <span>MP3 Audio</span>
+                </span>
+                <span className="text-[10px] font-mono text-[#8E96A4]">.mp3</span>
+              </button>
+              <div className="h-px bg-[#2B303A] my-1" />
+              <button
+                type="button"
+                disabled={!hasNotes}
+                onClick={() => {
+                  setExportOpen(false);
+                  onExportMidi();
+                }}
+                className="w-full px-2.5 py-2 rounded-md flex items-center justify-between gap-2 text-xs font-medium text-[#C5CBD6] hover:text-[#ECEEF2] hover:bg-[#232832] disabled:opacity-40 disabled:cursor-not-allowed transition-colors text-left"
+                role="menuitem"
+              >
+                <span className="flex items-center gap-2">
+                  <Music className="w-3.5 h-3.5 text-[#4E8CC7]" />
+                  <span>MIDI File</span>
+                </span>
+                <span className="text-[10px] font-mono text-[#8E96A4]">.mid</span>
+              </button>
+            </div>
+          )}
+        </div>
 
         <div className="h-5 w-px bg-[#2B303A] shrink-0 hidden sm:block" />
 

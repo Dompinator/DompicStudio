@@ -4,6 +4,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <atomic>
+#include <cmath>
 #include <functional>
 #include <map>
 #include <memory>
@@ -71,6 +72,15 @@ private:
     bool wasActive = false;
 };
 
+struct TimedMidiEvent
+{
+    int64_t sampleCountdown = 0;
+    int channel = 1;
+    int pitch = 60;
+    int velocity = 0;
+    bool isNoteOn = false;
+};
+
 struct TrackSlot
 {
     juce::String trackId;
@@ -80,6 +90,7 @@ struct TrackSlot
     std::unique_ptr<PluginEditorWindow> editorWindow;
     juce::Point<int> lastWindowPos { -1, -1 };
     juce::MidiBuffer pendingMidi;
+    std::vector<TimedMidiEvent> scheduledMidi; // guarded by midiLock
     std::set<int> activeNotes; // (channel << 8) | pitch, guarded by midiLock
     juce::CriticalSection midiLock;
     std::atomic<float> volume { 0.8f };
@@ -118,7 +129,7 @@ public:
     void allNotesOff (const juce::String& trackId);
     void allNotesOffAll();
     void setTrackVolume (const juce::String& trackId, float volume, bool muted);
-    void pushMidiNote (const juce::String& trackId, int note, int velocity, bool isNoteOn, int channel);
+    void pushMidiNote (const juce::String& trackId, int note, int velocity, bool isNoteOn, int channel, double delayMs = 0.0);
     void setTransport (bool playing, double bpm, double positionBeats);
 
     // AudioIODeviceCallback
@@ -132,6 +143,36 @@ public:
     void audioDeviceStopped() override;
 
 private:
+    class HostPlayHead : public juce::AudioPlayHead
+    {
+    public:
+        explicit HostPlayHead (VstHostEngine& ownerRef) : owner (ownerRef) {}
+
+        juce::Optional<PositionInfo> getPosition() const override
+        {
+            PositionInfo info;
+            const bool playing = owner.transportPlaying.load();
+            const double bpm = juce::jlimit (40.0, 240.0, owner.transportBpm.load());
+            const double beats = juce::jmax (0.0, owner.transportBeats.load());
+            const double sr = owner.currentSampleRate.load() > 1000.0 ? owner.currentSampleRate.load() : 48000.0;
+            const int64_t samples = owner.transportSamples.load();
+
+            info.setIsPlaying (playing);
+            info.setBpm (bpm);
+            info.setPpqPosition (beats);
+            info.setPpqPositionOfLastBarStart (std::floor (beats / 4.0) * 4.0);
+            info.setTimeInSamples (samples);
+            info.setTimeInSeconds (samples / sr);
+            info.setTimeSignature (TimeSignature { 4, 4 });
+            return info;
+        }
+
+    private:
+        VstHostEngine& owner;
+    };
+
+    HostPlayHead playHead { *this };
+
     juce::AudioDeviceManager deviceManager;
     juce::AudioPluginFormatManager formatManager;
     juce::KnownPluginList knownPlugins;
@@ -140,9 +181,11 @@ private:
     std::map<juce::String, std::unique_ptr<TrackSlot>> tracks;
 
     juce::MidiBuffer audioBlockMidi;
+    std::vector<TimedMidiEvent> dueMidiScratch;
     std::atomic<double> currentSampleRate { 48000.0 };
     std::atomic<int> currentBlockSize { 512 };
     std::atomic<bool> transportPlaying { false };
     std::atomic<double> transportBpm { 120.0 };
     std::atomic<double> transportBeats { 0.0 };
+    std::atomic<int64_t> transportSamples { 0 };
 };

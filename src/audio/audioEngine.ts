@@ -159,19 +159,11 @@ class StudioAudioEngine {
       const gen = this.playbackGeneration;
       if (this.desktopHostConnected) {
         const onDelay = Math.max(0, (safeStart - ctx.currentTime) * 1000);
-        const offDelay = Math.max(onDelay + 25, onDelay + safeDur * 1000);
-        const t1 = window.setTimeout(() => {
-          this.scheduledTimers.delete(t1);
-          if (gen !== this.playbackGeneration) return;
-          void vstBridge.sendMidiNote(track.id, pitch, velocity, true, track.vstParams.midiChannel);
-        }, onDelay);
-        const t2 = window.setTimeout(() => {
-          this.scheduledTimers.delete(t2);
-          if (gen !== this.playbackGeneration) return;
-          void vstBridge.sendMidiNote(track.id, pitch, 0, false, track.vstParams.midiChannel);
-        }, offDelay);
-        this.scheduledTimers.add(t1);
-        this.scheduledTimers.add(t2);
+        const offDelay = Math.max(onDelay + 20, onDelay + safeDur * 1000);
+        // Dispatch immediately to the native VST3 host with sample-accurate delayMs
+        // so browser timer jitter never overlaps, stalls, or drops plugin notes.
+        void vstBridge.sendMidiNote(track.id, pitch, velocity, true, track.vstParams.midiChannel, onDelay);
+        void vstBridge.sendMidiNote(track.id, pitch, 0, false, track.vstParams.midiChannel, offDelay);
       }
       if (track.vstParams.midiOutputId) {
         const onDelay = Math.max(0, (safeStart - ctx.currentTime) * 1000);

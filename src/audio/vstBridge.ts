@@ -52,7 +52,7 @@ export interface LoadPluginResult {
 
 type MidiQueueEvent =
   | { type: 'panic'; trackId: string }
-  | { type: 'note'; trackId: string; note: number; velocity: number; isNoteOn: boolean; channel: number };
+  | { type: 'note'; trackId: string; note: number; velocity: number; isNoteOn: boolean; channel: number; delayMs?: number };
 
 const midiQueue: MidiQueueEvent[] = [];
 let midiQueueFlushing = false;
@@ -72,7 +72,7 @@ async function flushMidiQueue(): Promise<void> {
             method: 'POST',
             body: JSON.stringify({ events: batch }),
           },
-          1000
+          1500
         );
         if (res?.ok) {
           batchEndpointSupported = true;
@@ -106,6 +106,7 @@ async function flushMidiQueue(): Promise<void> {
                 velocity: ev.velocity,
                 isNoteOn: ev.isNoteOn,
                 channel: ev.channel,
+                ...(ev.delayMs && ev.delayMs > 0 ? { delayMs: ev.delayMs } : {}),
               }),
             },
             600
@@ -301,8 +302,23 @@ export const vstBridge = {
     }, 400);
   },
 
-  async sendMidiNote(trackId: string, note: number, velocity: number, isNoteOn: boolean, channel = 1): Promise<void> {
-    enqueueMidiEvent({ type: 'note', trackId, note, velocity, isNoteOn, channel });
+  async sendMidiNote(
+    trackId: string,
+    note: number,
+    velocity: number,
+    isNoteOn: boolean,
+    channel = 1,
+    delayMs = 0
+  ): Promise<void> {
+    enqueueMidiEvent({
+      type: 'note',
+      trackId,
+      note,
+      velocity,
+      isNoteOn,
+      channel,
+      ...(delayMs > 0.5 ? { delayMs } : {}),
+    });
   },
 
   async setTransport(playing: boolean, bpm: number, positionBeats: number): Promise<void> {

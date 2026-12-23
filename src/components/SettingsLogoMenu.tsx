@@ -208,16 +208,18 @@ export const SettingsLogoMenu: React.FC<SettingsLogoMenuProps> = ({
                 </button>
               )}
 
-              <a
-                href={DOWNLOAD_INSTALLER_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={() => setOpen(false)}
-                className="w-full px-2.5 py-2 rounded-md flex items-center gap-2 text-xs font-medium text-[#C5CBD6] hover:text-[#ECEEF2] hover:bg-[#232832] transition-colors"
-              >
-                <Download className="w-3.5 h-3.5 text-[#E86BB8] shrink-0" />
-                <span>Download Windows (.exe)</span>
-              </a>
+              {!isDesktopApp() && (
+                <a
+                  href={DOWNLOAD_INSTALLER_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setOpen(false)}
+                  className="w-full px-2.5 py-2 rounded-md flex items-center gap-2 text-xs font-medium text-[#C5CBD6] hover:text-[#ECEEF2] hover:bg-[#232832] transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#E86BB8] shrink-0" />
+                  <span>Download Windows (.exe)</span>
+                </a>
+              )}
 
               <div className="h-px bg-[#2B303A] my-1" />
 

@@ -19,8 +19,10 @@ import {
   VstPreviewParams,
   getClipTotalBeats,
 } from './types/daw';
-import { createId, formatBarLength } from './utils/music';
+import { createId, formatBarLength, snapBeat } from './utils/music';
 import { exportProjectToMidiFile } from './utils/midiExport';
+import { ImportedMidiClipData } from './utils/midiImport';
+import { AudioExportFormat, exportProjectToAudioFile } from './utils/audioExport';
 import { audioEngine } from './audio/audioEngine';
 import {
   ExplorerAudioItem,
@@ -149,6 +151,9 @@ export default function App() {
   const [updateInfo, setUpdateInfo] = useState<DesktopUpdateInfo | null>(null);
   const [isUpdating, setIsUpdating] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [selectedClipIds, setSelectedClipIds] = useState<Set<string>>(() => new Set());
+  const [isExportingAudio, setIsExportingAudio] = useState(false);
+  const [exportNotice, setExportNotice] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
   const lastSavedSignatureRef = useRef<string>('');
   const saveTimerRef = useRef<number | null>(null);
   const loadedProjectHostRef = useRef<string | null>(null);
@@ -157,6 +162,18 @@ export default function App() {
   globalVstLibraryRef.current = globalVstLibrary;
   const activeProjectIdRef = useRef<string | null>(activeProjectId);
   activeProjectIdRef.current = activeProjectId;
+  const isPlayingRef = useRef(isPlaying);
+  isPlayingRef.current = isPlaying;
+  const selectedClipIdsRef = useRef<Set<string>>(selectedClipIds);
+  selectedClipIdsRef.current = selectedClipIds;
+  const clipboardClipsRef = useRef<Array<{ trackId: string; clip: MidiClip }>>([]);
+  const undoStackRef = useRef<string[]>([]);
+  const redoStackRef = useRef<string[]>([]);
+  const lastCommittedTracksRef = useRef<string>('');
+  const pendingUndoSnapshotRef = useRef<string | null>(null);
+  const historyTimerRef = useRef<number | null>(null);
+  const applyingHistoryRef = useRef(false);
+  const exportNoticeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     saveExplorerItems(explorerItems);
@@ -309,8 +326,17 @@ export default function App() {
         selectedClipId: proj.tracks?.[0]?.clips?.[0]?.id ?? null,
       };
       lastSavedSignatureRef.current = buildSaveSignature(nextState);
+      undoStackRef.current = [];
+      redoStackRef.current = [];
+      pendingUndoSnapshotRef.current = null;
+      if (historyTimerRef.current !== null) {
+        window.clearTimeout(historyTimerRef.current);
+        historyTimerRef.current = null;
+      }
+      lastCommittedTracksRef.current = JSON.stringify(nextState.tracks);
       setState(nextState);
       setActiveProjectId(proj.id);
+      setSelectedClipIds(new Set());
       setSaveStatus('saved');
       setPlayheadBeat(0);
       setScrollResetToken((n) => n + 1);
@@ -508,16 +534,17 @@ export default function App() {
     if (!hostStatus.connected || !activeProjectId) return;
     const pid = activeProjectId;
 
-    const flushStates = () => {
+    const flushStates = (allowWhilePlaying = false) => {
+      if (!allowWhilePlaying && isPlayingRef.current) return;
       const hasVst = stateRef.current.tracks.some((t) => t.kind === 'vst');
       if (!hasVst) return;
       void vstBridge.saveAllStates(pid);
     };
 
-    const interval = window.setInterval(flushStates, 8000);
+    const interval = window.setInterval(() => flushStates(false), 20000);
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') {
-        flushStates();
+        flushStates(true);
       }
     };
     const onBeforeUnload = () => {
@@ -553,8 +580,127 @@ export default function App() {
     return selectedTrack.clips[0] ?? null;
   }, [selectedTrack, state.selectedClipId]);
 
+  // Track debounced Undo/Redo history for arrangement edits (clips, notes, tracks)
+  useEffect(() => {
+    if (!activeProjectId) return;
+    if (applyingHistoryRef.current) {
+      applyingHistoryRef.current = false;
+      lastCommittedTracksRef.current = JSON.stringify(state.tracks);
+      return;
+    }
+
+    const serialized = JSON.stringify(state.tracks);
+    if (!lastCommittedTracksRef.current) {
+      lastCommittedTracksRef.current = serialized;
+      return;
+    }
+    if (serialized === lastCommittedTracksRef.current) return;
+
+    if (pendingUndoSnapshotRef.current === null) {
+      pendingUndoSnapshotRef.current = lastCommittedTracksRef.current;
+    }
+    if (historyTimerRef.current !== null) {
+      window.clearTimeout(historyTimerRef.current);
+    }
+    historyTimerRef.current = window.setTimeout(() => {
+      historyTimerRef.current = null;
+      if (pendingUndoSnapshotRef.current !== null) {
+        undoStackRef.current.push(pendingUndoSnapshotRef.current);
+        if (undoStackRef.current.length > 60) {
+          undoStackRef.current.shift();
+        }
+        redoStackRef.current = [];
+        pendingUndoSnapshotRef.current = null;
+      }
+      lastCommittedTracksRef.current = serialized;
+    }, 280);
+  }, [state.tracks, activeProjectId]);
+
+  const flushPendingHistory = useCallback(() => {
+    if (historyTimerRef.current !== null) {
+      window.clearTimeout(historyTimerRef.current);
+      historyTimerRef.current = null;
+    }
+    const currentSerialized = JSON.stringify(stateRef.current.tracks);
+    if (pendingUndoSnapshotRef.current !== null) {
+      undoStackRef.current.push(pendingUndoSnapshotRef.current);
+      if (undoStackRef.current.length > 60) {
+        undoStackRef.current.shift();
+      }
+      redoStackRef.current = [];
+      pendingUndoSnapshotRef.current = null;
+      lastCommittedTracksRef.current = currentSerialized;
+    }
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    flushPendingHistory();
+    const prevSerialized = undoStackRef.current.pop();
+    if (!prevSerialized) return;
+    const currentSerialized = JSON.stringify(stateRef.current.tracks);
+    redoStackRef.current.push(currentSerialized);
+    try {
+      const prevTracks = JSON.parse(prevSerialized) as Track[];
+      applyingHistoryRef.current = true;
+      lastCommittedTracksRef.current = prevSerialized;
+      setState((prev) => {
+        const trackExists = prevTracks.some((t) => t.id === prev.selectedTrackId);
+        const clipExists = prevTracks.some((t) => t.clips.some((c) => c.id === prev.selectedClipId));
+        return {
+          ...prev,
+          tracks: prevTracks,
+          selectedTrackId: trackExists ? prev.selectedTrackId : prevTracks[0]?.id ?? null,
+          selectedClipId: clipExists ? prev.selectedClipId : null,
+        };
+      });
+    } catch {
+      applyingHistoryRef.current = false;
+    }
+  }, [flushPendingHistory]);
+
+  const handleRedo = useCallback(() => {
+    flushPendingHistory();
+    const nextSerialized = redoStackRef.current.pop();
+    if (!nextSerialized) return;
+    const currentSerialized = JSON.stringify(stateRef.current.tracks);
+    undoStackRef.current.push(currentSerialized);
+    try {
+      const nextTracks = JSON.parse(nextSerialized) as Track[];
+      applyingHistoryRef.current = true;
+      lastCommittedTracksRef.current = nextSerialized;
+      setState((prev) => {
+        const trackExists = nextTracks.some((t) => t.id === prev.selectedTrackId);
+        const clipExists = nextTracks.some((t) => t.clips.some((c) => c.id === prev.selectedClipId));
+        return {
+          ...prev,
+          tracks: nextTracks,
+          selectedTrackId: trackExists ? prev.selectedTrackId : nextTracks[0]?.id ?? null,
+          selectedClipId: clipExists ? prev.selectedClipId : null,
+        };
+      });
+    } catch {
+      applyingHistoryRef.current = false;
+    }
+  }, [flushPendingHistory]);
+
+  const showExportNotice = useCallback((kind: 'info' | 'error', text: string) => {
+    if (exportNoticeTimerRef.current !== null) {
+      window.clearTimeout(exportNoticeTimerRef.current);
+    }
+    setExportNotice({ kind, text });
+    exportNoticeTimerRef.current = window.setTimeout(() => {
+      exportNoticeTimerRef.current = null;
+      setExportNotice(null);
+    }, 5500);
+  }, []);
+
   const hasAnyNotes = useMemo(
     () => state.tracks.some((t) => t.clips.some((c) => c.notes.length > 0)),
+    [state.tracks]
+  );
+
+  const hasAnyAudioClips = useMemo(
+    () => state.tracks.some((t) => (t.audioClips?.length ?? 0) > 0),
     [state.tracks]
   );
 
@@ -601,8 +747,41 @@ export default function App() {
     }
     if (hostStatus.connected) {
       void vstBridge.setTransport(false, stateRef.current.bpm, resetToZero ? 0 : playheadRef.current);
+      // Silently save all VST presets whenever playback pauses/stops so tweaks are never lost
+      const pid = activeProjectIdRef.current ?? '';
+      if (pid && stateRef.current.tracks.some((t) => t.kind === 'vst')) {
+        void vstBridge.saveAllStates(pid);
+      }
     }
   }, [hostStatus.connected]);
+
+  const handleExportAudio = useCallback(
+    async (format: AudioExportFormat) => {
+      if (isExportingAudio) return;
+      if (isPlayingRef.current) {
+        stopScheduler(false);
+      }
+      setIsExportingAudio(true);
+      try {
+        const res = await exportProjectToAudioFile(stateRef.current, format);
+        if (!res.ok) {
+          showExportNotice('error', res.reason || 'Audio export failed.');
+        } else if (res.hasVstWarning) {
+          showExportNotice(
+            'info',
+            `Exported .${format}. External VST3 tracks were rendered using preview synth audio.`
+          );
+        } else {
+          showExportNotice('info', `Exported .${format} mixdown.`);
+        }
+      } catch (err) {
+        showExportNotice('error', err instanceof Error ? err.message : 'Audio export failed.');
+      } finally {
+        setIsExportingAudio(false);
+      }
+    },
+    [isExportingAudio, stopScheduler, showExportNotice]
+  );
 
   const startScheduler = useCallback(() => {
     const s = schedulerRef.current;
@@ -894,6 +1073,73 @@ export default function App() {
   const handleRemoveExplorerItem = useCallback((id: string) => {
     setExplorerItems((prev) => prev.filter((i) => i.id !== id));
   }, []);
+
+  const handleDropMidiClip = useCallback(
+    (targetTrackId: string | null, clipData: ImportedMidiClipData, startBeat: number) => {
+      const safeStart = Math.max(0, startBeat);
+      const newClipId = createId('clip');
+      const notesWithIds: MidiNote[] = clipData.notes.map((n) => ({
+        ...n,
+        id: createId('n'),
+      }));
+
+      setSelectedClipIds(new Set([newClipId]));
+      setState((prev) => {
+        const targetTrack = targetTrackId
+          ? prev.tracks.find((t) => t.id === targetTrackId)
+          : undefined;
+
+        if (targetTrack && targetTrack.kind !== 'audio') {
+          const newClip: MidiClip = {
+            id: newClipId,
+            trackId: targetTrack.id,
+            name: clipData.name,
+            startBeat: safeStart,
+            lengthBeats: clipData.lengthBeats,
+            notes: notesWithIds,
+          };
+          return {
+            ...prev,
+            tracks: prev.tracks.map((t) =>
+              t.id === targetTrack.id ? { ...t, clips: [...t.clips, newClip] } : t
+            ),
+            selectedTrackId: targetTrack.id,
+            selectedClipId: newClipId,
+          };
+        }
+
+        // If dropped on empty space or onto an Audio Track, create a new Instrument track automatically
+        const newTrackId = createId('trk');
+        const newClip: MidiClip = {
+          id: newClipId,
+          trackId: newTrackId,
+          name: clipData.name,
+          startBeat: safeStart,
+          lengthBeats: clipData.lengthBeats,
+          notes: notesWithIds,
+        };
+        const newTrack: Track = {
+          id: newTrackId,
+          name: clipData.name || 'Imported MIDI',
+          kind: 'instrument',
+          color: TRACK_COLORS[prev.tracks.length % TRACK_COLORS.length],
+          volume: 0.8,
+          muted: false,
+          solo: false,
+          pianoParams: { ...DEFAULT_PIANO_PARAMS },
+          vstParams: { ...DEFAULT_VST_PARAMS },
+          clips: [newClip],
+        };
+        return {
+          ...prev,
+          tracks: [...prev.tracks, newTrack],
+          selectedTrackId: newTrackId,
+          selectedClipId: newClipId,
+        };
+      });
+    },
+    []
+  );
 
   const handleDropAudioItem = useCallback(
     (targetTrackId: string | null, item: ExplorerAudioItem, startBeat: number) => {
@@ -1246,6 +1492,7 @@ export default function App() {
   }, []);
 
   const handleSelectClip = useCallback((trackId: string, clipId: string, openMidi = false) => {
+    setSelectedClipIds(new Set([clipId]));
     setState((prev) => ({
       ...prev,
       selectedTrackId: trackId,
@@ -1255,19 +1502,120 @@ export default function App() {
     if (openMidi) setDockCollapsed(false);
   }, []);
 
-  const handleMoveClip = useCallback((trackId: string, clipId: string, newStartBeat: number) => {
-    setState((prev) => ({
-      ...prev,
-      tracks: prev.tracks.map((t) =>
-        t.id !== trackId
-          ? t
-          : {
-              ...t,
-              clips: t.clips.map((c) => (c.id === clipId ? { ...c, startBeat: Math.max(0, newStartBeat) } : c)),
+  const handleSelectClips = useCallback(
+    (clipIds: string[], primaryTrackId?: string, primaryClipId?: string) => {
+      setSelectedClipIds(new Set(clipIds));
+      if (primaryTrackId || primaryClipId) {
+        setState((prev) => ({
+          ...prev,
+          selectedTrackId: primaryTrackId ?? prev.selectedTrackId,
+          selectedClipId: primaryClipId ?? (clipIds.length === 1 ? clipIds[0] : prev.selectedClipId),
+        }));
+      }
+    },
+    []
+  );
+
+  const handleMoveClip = useCallback(
+    (sourceTrackId: string, clipId: string, newStartBeat: number, targetTrackId?: string) => {
+      const safeStart = Math.max(0, newStartBeat);
+      setState((prev) => {
+        const destId = targetTrackId ?? sourceTrackId;
+        if (destId === sourceTrackId) {
+          return {
+            ...prev,
+            tracks: prev.tracks.map((t) =>
+              t.id !== sourceTrackId
+                ? t
+                : {
+                    ...t,
+                    clips: t.clips.map((c) => (c.id === clipId ? { ...c, startBeat: safeStart } : c)),
+                  }
+            ),
+          };
+        }
+
+        const sourceTrack = prev.tracks.find((t) => t.id === sourceTrackId);
+        const destTrack = prev.tracks.find((t) => t.id === destId);
+        if (!sourceTrack || !destTrack || destTrack.kind === 'audio') {
+          return prev;
+        }
+        const movingClip = sourceTrack.clips.find((c) => c.id === clipId);
+        if (!movingClip) return prev;
+
+        const movedClip: MidiClip = { ...movingClip, trackId: destId, startBeat: safeStart };
+        return {
+          ...prev,
+          tracks: prev.tracks.map((t) => {
+            if (t.id === sourceTrackId) {
+              return { ...t, clips: t.clips.filter((c) => c.id !== clipId) };
             }
-      ),
-    }));
-  }, []);
+            if (t.id === destId) {
+              return { ...t, clips: [...t.clips, movedClip] };
+            }
+            return t;
+          }),
+          selectedTrackId: prev.selectedClipId === clipId ? destId : prev.selectedTrackId,
+        };
+      });
+    },
+    []
+  );
+
+  const handleMoveMultipleClips = useCallback(
+    (moves: Array<{ sourceTrackId: string; clipId: string; targetTrackId: string; newStartBeat: number }>) => {
+      if (moves.length === 0) return;
+      setState((prev) => {
+        const trackMap = new Map(prev.tracks.map((t) => [t.id, t]));
+        // Validate every target track exists and accepts MIDI
+        for (const m of moves) {
+          const target = trackMap.get(m.targetTrackId);
+          if (!target || target.kind === 'audio') return prev;
+        }
+
+        const moveByClipId = new Map(moves.map((m) => [m.clipId, m]));
+        const extractedByTarget = new Map<string, MidiClip[]>();
+
+        for (const t of prev.tracks) {
+          for (const c of t.clips) {
+            const m = moveByClipId.get(c.id);
+            if (!m || m.targetTrackId === t.id) continue;
+            const list = extractedByTarget.get(m.targetTrackId) ?? [];
+            list.push({ ...c, trackId: m.targetTrackId, startBeat: Math.max(0, m.newStartBeat) });
+            extractedByTarget.set(m.targetTrackId, list);
+          }
+        }
+
+        let nextSelectedTrackId = prev.selectedTrackId;
+        const primaryMove = prev.selectedClipId ? moveByClipId.get(prev.selectedClipId) : undefined;
+        if (primaryMove) {
+          nextSelectedTrackId = primaryMove.targetTrackId;
+        }
+
+        return {
+          ...prev,
+          selectedTrackId: nextSelectedTrackId,
+          tracks: prev.tracks.map((t) => {
+            const kept = t.clips
+              .filter((c) => {
+                const m = moveByClipId.get(c.id);
+                return !m || m.targetTrackId === t.id;
+              })
+              .map((c) => {
+                const m = moveByClipId.get(c.id);
+                if (!m) return c;
+                return { ...c, startBeat: Math.max(0, m.newStartBeat) };
+              });
+            const incoming = extractedByTarget.get(t.id) ?? [];
+            return incoming.length > 0 || kept.length !== t.clips.length
+              ? { ...t, clips: [...kept, ...incoming] }
+              : t;
+          }),
+        };
+      });
+    },
+    []
+  );
 
   const handleResizeClip = useCallback(
     (trackId: string, clipId: string, newStartBeat: number, newLengthBeats: number, clearLoop = false) => {
@@ -1325,6 +1673,12 @@ export default function App() {
     if (hostStatus.connected) {
       void vstBridge.panicTrack(trackId);
     }
+    setSelectedClipIds((prev) => {
+      if (!prev.has(clipId)) return prev;
+      const next = new Set(prev);
+      next.delete(clipId);
+      return next;
+    });
     setState((prev) => ({
       ...prev,
       tracks: prev.tracks.map((t) =>
@@ -1333,6 +1687,239 @@ export default function App() {
       selectedClipId: prev.selectedClipId === clipId ? null : prev.selectedClipId,
     }));
   }, [hostStatus.connected]);
+
+  const handleCopySelectedClips = useCallback(() => {
+    const current = stateRef.current;
+    const ids = new Set(selectedClipIdsRef.current);
+    if (ids.size === 0 && current.selectedClipId) {
+      ids.add(current.selectedClipId);
+    }
+    if (ids.size === 0) return;
+
+    const copied: Array<{ trackId: string; clip: MidiClip }> = [];
+    for (const track of current.tracks) {
+      for (const clip of track.clips) {
+        if (ids.has(clip.id)) {
+          copied.push({
+            trackId: track.id,
+            clip: {
+              ...clip,
+              notes: clip.notes.map((n) => ({ ...n })),
+            },
+          });
+        }
+      }
+    }
+    if (copied.length > 0) {
+      clipboardClipsRef.current = copied;
+    }
+  }, []);
+
+  const handlePasteClips = useCallback(() => {
+    const copied = clipboardClipsRef.current;
+    if (copied.length === 0) return;
+
+    const current = stateRef.current;
+    const minStart = Math.min(...copied.map((item) => item.clip.startBeat));
+    const pasteBaseBeat = Math.max(0, snapBeat(playheadRef.current, current.snapBeats));
+    const selectedTrackObj = current.tracks.find((t) => t.id === current.selectedTrackId);
+    const firstMidiTrack = current.tracks.find((t) => t.kind !== 'audio');
+
+    const additionsByTrack = new Map<string, MidiClip[]>();
+    const newClipIds: string[] = [];
+    let primaryTrackId: string | null = null;
+    let primaryClipId: string | null = null;
+
+    for (const item of copied) {
+      let targetTrackId = item.trackId;
+      if (copied.length === 1 && selectedTrackObj && selectedTrackObj.kind !== 'audio') {
+        targetTrackId = selectedTrackObj.id;
+      } else {
+        const origTrack = current.tracks.find((t) => t.id === item.trackId);
+        if (!origTrack || origTrack.kind === 'audio') {
+          targetTrackId =
+            selectedTrackObj && selectedTrackObj.kind !== 'audio'
+              ? selectedTrackObj.id
+              : firstMidiTrack?.id ?? '';
+        }
+      }
+      if (!targetTrackId) continue;
+
+      const newId = createId('clip');
+      const relOffset = item.clip.startBeat - minStart;
+      const newClip: MidiClip = {
+        ...item.clip,
+        id: newId,
+        trackId: targetTrackId,
+        startBeat: Math.max(0, pasteBaseBeat + relOffset),
+        notes: item.clip.notes.map((n) => ({ ...n, id: createId('n') })),
+      };
+      const list = additionsByTrack.get(targetTrackId) ?? [];
+      list.push(newClip);
+      additionsByTrack.set(targetTrackId, list);
+      newClipIds.push(newId);
+      if (!primaryClipId) {
+        primaryClipId = newId;
+        primaryTrackId = targetTrackId;
+      }
+    }
+
+    if (newClipIds.length === 0) return;
+    setSelectedClipIds(new Set(newClipIds));
+    setState((prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((t) => {
+        const added = additionsByTrack.get(t.id);
+        return added ? { ...t, clips: [...t.clips, ...added] } : t;
+      }),
+      selectedTrackId: primaryTrackId ?? prev.selectedTrackId,
+      selectedClipId: primaryClipId ?? prev.selectedClipId,
+    }));
+  }, []);
+
+  const handleDuplicateSelectedClips = useCallback(() => {
+    const current = stateRef.current;
+    const ids = new Set(selectedClipIdsRef.current);
+    if (ids.size === 0 && current.selectedClipId) {
+      ids.add(current.selectedClipId);
+    }
+    if (ids.size === 0) return;
+
+    const chosen: Array<{ trackId: string; clip: MidiClip }> = [];
+    for (const track of current.tracks) {
+      for (const clip of track.clips) {
+        if (ids.has(clip.id)) {
+          chosen.push({ trackId: track.id, clip });
+        }
+      }
+    }
+    if (chosen.length === 0) return;
+
+    const minStart = Math.min(...chosen.map((item) => item.clip.startBeat));
+    const maxEnd = Math.max(...chosen.map((item) => item.clip.startBeat + getClipTotalBeats(item.clip)));
+    const shift = Math.max(current.snapBeats, maxEnd - minStart);
+
+    const additionsByTrack = new Map<string, MidiClip[]>();
+    const newClipIds: string[] = [];
+    let primaryTrackId: string | null = null;
+    let primaryClipId: string | null = null;
+
+    for (const item of chosen) {
+      const newId = createId('clip');
+      const dup: MidiClip = {
+        ...item.clip,
+        id: newId,
+        startBeat: Math.max(0, item.clip.startBeat + shift),
+        notes: item.clip.notes.map((n) => ({ ...n, id: createId('n') })),
+      };
+      const list = additionsByTrack.get(item.trackId) ?? [];
+      list.push(dup);
+      additionsByTrack.set(item.trackId, list);
+      newClipIds.push(newId);
+      if (!primaryClipId) {
+        primaryClipId = newId;
+        primaryTrackId = item.trackId;
+      }
+    }
+
+    setSelectedClipIds(new Set(newClipIds));
+    setState((prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((t) => {
+        const added = additionsByTrack.get(t.id);
+        return added ? { ...t, clips: [...t.clips, ...added] } : t;
+      }),
+      selectedTrackId: primaryTrackId ?? prev.selectedTrackId,
+      selectedClipId: primaryClipId ?? prev.selectedClipId,
+    }));
+  }, []);
+
+  // Global Ctrl+Z / Ctrl+Y / Ctrl+C / Ctrl+V / Ctrl+D / Delete shortcuts
+  useEffect(() => {
+    if (!activeProjectId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+
+      const isMod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+
+      if (isMod && key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+        return;
+      }
+
+      if ((isMod && key === 'y') || (isMod && e.shiftKey && key === 'z')) {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+
+      if (isMod && key === 'd') {
+        if (selectedClipIdsRef.current.size > 0 || stateRef.current.selectedClipId) {
+          e.preventDefault();
+          handleDuplicateSelectedClips();
+        }
+        return;
+      }
+
+      if (isMod && key === 'c') {
+        if (selectedClipIdsRef.current.size > 0 || stateRef.current.selectedClipId) {
+          e.preventDefault();
+          handleCopySelectedClips();
+        }
+        return;
+      }
+
+      if (isMod && key === 'v') {
+        if (clipboardClipsRef.current.length > 0) {
+          e.preventDefault();
+          handlePasteClips();
+        }
+        return;
+      }
+
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        const ids = selectedClipIdsRef.current;
+        if (ids.size === 0) return;
+        e.preventDefault();
+        const affectedTracks = new Set<string>();
+        for (const t of stateRef.current.tracks) {
+          if (t.kind === 'vst' && t.clips.some((c) => ids.has(c.id))) {
+            affectedTracks.add(t.id);
+          }
+        }
+        if (hostStatus.connected) {
+          affectedTracks.forEach((tid) => void vstBridge.panicTrack(tid));
+        }
+        const idsCopy = new Set(ids);
+        setSelectedClipIds(new Set());
+        setState((prev) => ({
+          ...prev,
+          tracks: prev.tracks.map((t) => ({
+            ...t,
+            clips: t.clips.filter((c) => !idsCopy.has(c.id)),
+          })),
+          selectedClipId: prev.selectedClipId && idsCopy.has(prev.selectedClipId) ? null : prev.selectedClipId,
+        }));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    activeProjectId,
+    hostStatus.connected,
+    handleUndo,
+    handleRedo,
+    handleDuplicateSelectedClips,
+    handleCopySelectedClips,
+    handlePasteClips,
+  ]);
 
   // MIDI Note CRUD
   const handleAddNote = useCallback((trackId: string, clipId: string, note: Omit<MidiNote, 'id'>) => {
@@ -1349,6 +1936,26 @@ export default function App() {
       ),
     }));
   }, []);
+
+  const handleAddNotesBatch = useCallback(
+    (trackId: string, clipId: string, notes: Array<Omit<MidiNote, 'id'>>): string[] => {
+      const created: MidiNote[] = notes.map((n) => ({ ...n, id: createId('n') }));
+      if (created.length === 0) return [];
+      setState((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) =>
+          t.id !== trackId
+            ? t
+            : {
+                ...t,
+                clips: t.clips.map((c) => (c.id === clipId ? { ...c, notes: [...c.notes, ...created] } : c)),
+              }
+        ),
+      }));
+      return created.map((n) => n.id);
+    },
+    []
+  );
 
   const handleUpdateNote = useCallback(
     (trackId: string, clipId: string, noteId: string, patch: Partial<MidiNote>) => {
@@ -1371,6 +1978,35 @@ export default function App() {
     []
   );
 
+  const handleUpdateNotesBatch = useCallback(
+    (trackId: string, clipId: string, updates: Array<{ id: string; patch: Partial<MidiNote> }>) => {
+      if (updates.length === 0) return;
+      const patchMap = new Map(updates.map((u) => [u.id, u.patch]));
+      setState((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) =>
+          t.id !== trackId
+            ? t
+            : {
+                ...t,
+                clips: t.clips.map((c) =>
+                  c.id !== clipId
+                    ? c
+                    : {
+                        ...c,
+                        notes: c.notes.map((n) => {
+                          const p = patchMap.get(n.id);
+                          return p ? { ...n, ...p } : n;
+                        }),
+                      }
+                ),
+              }
+        ),
+      }));
+    },
+    []
+  );
+
   const handleDeleteNote = useCallback((trackId: string, clipId: string, noteId: string) => {
     setState((prev) => ({
       ...prev,
@@ -1381,6 +2017,24 @@ export default function App() {
               ...t,
               clips: t.clips.map((c) =>
                 c.id !== clipId ? c : { ...c, notes: c.notes.filter((n) => n.id !== noteId) }
+              ),
+            }
+      ),
+    }));
+  }, []);
+
+  const handleDeleteNotesBatch = useCallback((trackId: string, clipId: string, noteIds: string[]) => {
+    if (noteIds.length === 0) return;
+    const idSet = new Set(noteIds);
+    setState((prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((t) =>
+        t.id !== trackId
+          ? t
+          : {
+              ...t,
+              clips: t.clips.map((c) =>
+                c.id !== clipId ? c : { ...c, notes: c.notes.filter((n) => !idSet.has(n.id)) }
               ),
             }
       ),
@@ -1630,7 +2284,10 @@ export default function App() {
         snapBeats={state.snapBeats}
         onChangeSnapBeats={(snapBeats) => setState((prev) => ({ ...prev, snapBeats }))}
         onExportMidi={() => exportProjectToMidiFile(state.projectName, state.bpm, state.tracks)}
+        onExportAudio={handleExportAudio}
+        isExportingAudio={isExportingAudio}
         hasNotes={hasAnyNotes}
+        hasAudioClips={hasAnyAudioClips}
         onCheckForUpdates={() => runUpdateCheck(true)}
       />
 
@@ -1647,6 +2304,7 @@ export default function App() {
           tracks={state.tracks}
           selectedTrackId={state.selectedTrackId}
           selectedClipId={selectedClip?.id ?? null}
+          selectedClipIds={selectedClipIds}
           vstLibrary={globalVstLibrary}
           bpm={state.bpm}
           isPlaying={isPlaying}
@@ -1672,6 +2330,7 @@ export default function App() {
             }
           }}
           onSelectClip={handleSelectClip}
+          onSelectClips={handleSelectClips}
           onAddInstrumentTrack={handleAddInstrumentTrack}
           onAddSoundTrack={handleAddSoundTrack}
           onOpenAddVstModal={() => setAddVstOpen(true)}
@@ -1682,9 +2341,11 @@ export default function App() {
           onDeleteTrack={handleDeleteTrack}
           onCreateClipAt={handleCreateClipAt}
           onMoveClip={handleMoveClip}
+          onMoveMultipleClips={handleMoveMultipleClips}
           onResizeClip={handleResizeClip}
           onLoopResizeClip={handleLoopResizeClip}
           onDeleteClip={handleDeleteClip}
+          onDropMidiClip={handleDropMidiClip}
           onDropAudioItem={handleDropAudioItem}
           onMoveAudioClip={handleMoveAudioClip}
           onResizeAudioClip={handleResizeAudioClip}
@@ -1831,8 +2492,11 @@ export default function App() {
                 playheadBeat={playheadBeat}
                 onChangeSnapBeats={(beats) => setState((prev) => ({ ...prev, pianoRollSnapBeats: beats }))}
                 onAddNote={handleAddNote}
+                onAddNotesBatch={handleAddNotesBatch}
                 onUpdateNote={handleUpdateNote}
+                onUpdateNotesBatch={handleUpdateNotesBatch}
                 onDeleteNote={handleDeleteNote}
+                onDeleteNotesBatch={handleDeleteNotesBatch}
                 onClearClip={handleClearClip}
                 onResizeClipLength={(trackId, clipId, newLengthBeats) => {
                   const target = state.tracks
@@ -1845,6 +2509,7 @@ export default function App() {
                 onCreateClip={(trackId) => handleCreateClipAt(trackId, 0)}
                 onAuditionNoteOn={(track, pitch) => handleNoteOn(track, pitch, 100)}
                 onAuditionNoteOff={handleNoteOff}
+                onSeekBeat={handleSeekBeat}
               />
             )}
           </div>
@@ -1869,6 +2534,19 @@ export default function App() {
           await probeHost();
         }}
       />
+
+      {exportNotice && (
+        <div
+          className={`fixed bottom-14 right-4 z-50 px-3.5 py-2 rounded-md border text-xs shadow-xl ${
+            exportNotice.kind === 'error'
+              ? 'bg-[#2A181B] border-[#EF4444]/50 text-[#FCA5A5]'
+              : 'bg-[#181B21] border-[#4FA686]/50 text-[#ECEEF2]'
+          }`}
+          role="status"
+        >
+          {exportNotice.text}
+        </div>
+      )}
     </div>
   );
 }
