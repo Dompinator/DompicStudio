@@ -1,6 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Plus, Trash2, Volume2, VolumeX, Piano, Plug, X, Repeat } from 'lucide-react';
 import {
+  Plus,
+  Trash2,
+  Volume2,
+  VolumeX,
+  Piano,
+  Plug,
+  X,
+  Repeat,
+  AudioWaveform,
+} from 'lucide-react';
+import {
+  AudioClip,
   BEATS_PER_BAR,
   MIN_CLIP_BEATS,
   MidiClip,
@@ -10,14 +21,24 @@ import {
   isClipLooped,
 } from '../types/daw';
 import { floorToGrid, formatBarLength, snapBeat } from '../utils/music';
+import {
+  ExplorerAudioItem,
+  formatAudioDuration,
+  isSupportedAudioFile,
+  registerAudioBlob,
+} from '../audio/audioStore';
 import { AddTrackMenu } from './AddTrackMenu';
+import { DOMPIC_AUDIO_MIME } from './FileExplorerSidebar';
 
 interface TrackTimelineSceneProps {
   tracks: Track[];
   selectedTrackId: string | null;
   selectedClipId: string | null;
   vstLibrary: VstPluginRef[];
+  bpm: number;
+  isPlaying: boolean;
   playheadBeat: number;
+  scrollResetToken: number;
   loopEnabled: boolean;
   loopStartBeat: number;
   loopEndBeat: number;
@@ -26,8 +47,10 @@ interface TrackTimelineSceneProps {
   onSelectTrack: (trackId: string) => void;
   onSelectClip: (trackId: string, clipId: string, openMidi?: boolean) => void;
   onAddInstrumentTrack: () => void;
+  onAddSoundTrack: () => void;
   onOpenAddVstModal: () => void;
   onAddExistingVstTrack: (plugin: VstPluginRef) => void;
+  onRemoveVstFromLibrary: (pluginId: string) => void;
   onRenameTrack: (trackId: string, name: string) => void;
   onUpdateTrack: (trackId: string, patch: Partial<Pick<Track, 'volume' | 'muted' | 'solo'>>) => void;
   onDeleteTrack: (trackId: string) => void;
@@ -36,12 +59,18 @@ interface TrackTimelineSceneProps {
   onResizeClip: (trackId: string, clipId: string, newStartBeat: number, newLengthBeats: number, clearLoop?: boolean) => void;
   onLoopResizeClip: (trackId: string, clipId: string, newLoopBeats: number) => void;
   onDeleteClip: (trackId: string, clipId: string) => void;
+  onDropAudioItem: (trackId: string | null, item: ExplorerAudioItem, startBeat: number) => void;
+  onMoveAudioClip: (trackId: string, clipId: string, newStartBeat: number) => void;
+  onResizeAudioClip: (trackId: string, clipId: string, newLengthBeats: number) => void;
+  onDeleteAudioClip: (trackId: string, clipId: string) => void;
   onSeekBeat: (beat: number) => void;
   vstLoadStates?: Record<string, { status: 'loading' | 'loaded' | 'error'; error?: string }>;
   onOpenVstWindow?: (trackId: string) => void;
 }
 
-const BEAT_WIDTH = 36; // 144px per bar — spacious and crisp
+const DEFAULT_BEAT_WIDTH = 36;
+const MIN_BEAT_WIDTH = 12;
+const MAX_BEAT_WIDTH = 120;
 const TRACK_HEIGHT = 76;
 const SIDEBAR_WIDTH = 256;
 
@@ -82,6 +111,21 @@ type DragMode =
       origStartBeat: number;
       origLengthBeats: number;
       origTotalBeats: number;
+    }
+  | {
+      type: 'audio-move';
+      trackId: string;
+      clipId: string;
+      startX: number;
+      origStartBeat: number;
+    }
+  | {
+      type: 'audio-resize-right';
+      trackId: string;
+      clipId: string;
+      startX: number;
+      origLengthBeats: number;
+      maxLengthBeats: number;
     };
 
 export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
@@ -89,7 +133,10 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   selectedTrackId,
   selectedClipId,
   vstLibrary,
+  bpm,
+  isPlaying,
   playheadBeat,
+  scrollResetToken,
   loopEnabled,
   loopStartBeat,
   loopEndBeat,
@@ -98,8 +145,10 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   onSelectTrack,
   onSelectClip,
   onAddInstrumentTrack,
+  onAddSoundTrack,
   onOpenAddVstModal,
   onAddExistingVstTrack,
+  onRemoveVstFromLibrary,
   onRenameTrack,
   onUpdateTrack,
   onDeleteTrack,
@@ -108,26 +157,139 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   onResizeClip,
   onLoopResizeClip,
   onDeleteClip,
+  onDropAudioItem,
+  onMoveAudioClip,
+  onResizeAudioClip,
+  onDeleteAudioClip,
   onSeekBeat,
   vstLoadStates,
   onOpenVstWindow,
 }) => {
+  const [beatWidth, setBeatWidth] = useState(DEFAULT_BEAT_WIDTH);
+  const [isPanning, setIsPanning] = useState(false);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [editingTrackId, setEditingTrackId] = useState<string | null>(null);
   const [nameDraft, setNameDraft] = useState('');
   const [dragState, setDragState] = useState<DragMode | null>(null);
   const [dragHint, setDragHint] = useState<{ clipId: string; text: string } | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | 'new' | null>(null);
+
   const timelineScrollRef = useRef<HTMLDivElement>(null);
+  const trackListScrollRef = useRef<HTMLDivElement>(null);
+  const beatWidthRef = useRef(beatWidth);
+  beatWidthRef.current = beatWidth;
+  const pendingZoomScrollRef = useRef<number | null>(null);
+  const panStateRef = useRef<{
+    startX: number;
+    startY: number;
+    origScrollLeft: number;
+    origScrollTop: number;
+  } | null>(null);
 
   const totalBeats = totalBars * BEATS_PER_BAR;
-  const gridWidthPx = totalBeats * BEAT_WIDTH;
+  const gridWidthPx = totalBeats * beatWidth;
+
+  // Apply cursor-anchored scroll offset right after zoom changes
+  useEffect(() => {
+    if (pendingZoomScrollRef.current !== null && timelineScrollRef.current) {
+      timelineScrollRef.current.scrollLeft = Math.max(0, pendingZoomScrollRef.current);
+      pendingZoomScrollRef.current = null;
+    }
+  }, [beatWidth]);
+
+  // Camera follow when playhead resets to the beginning (Stop / Rewind / Seek to 0)
+  useEffect(() => {
+    if (scrollResetToken === 0) return;
+    if (timelineScrollRef.current) {
+      timelineScrollRef.current.scrollTo({ left: 0, behavior: 'smooth' });
+    }
+  }, [scrollResetToken]);
+
+  // Gently keep playhead inside viewport during playback
+  useEffect(() => {
+    if (!isPlaying) return;
+    const scroller = timelineScrollRef.current;
+    if (!scroller) return;
+    const x = playheadBeat * beatWidth;
+    const left = scroller.scrollLeft;
+    const right = left + scroller.clientWidth;
+    if (x < left) {
+      scroller.scrollLeft = Math.max(0, x - 60);
+    } else if (x > right - 80) {
+      scroller.scrollLeft = Math.max(0, x - 120);
+    }
+  }, [isPlaying, playheadBeat, beatWidth]);
+
+  // Ctrl + Scroll horizontal zoom anchored precisely under mouse pointer
+  useEffect(() => {
+    const scroller = timelineScrollRef.current;
+    if (!scroller) return;
+    const handleWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const prevWidth = beatWidthRef.current;
+      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+      const nextWidth = Math.max(MIN_BEAT_WIDTH, Math.min(MAX_BEAT_WIDTH, prevWidth * factor));
+      if (Math.abs(nextWidth - prevWidth) < 0.01) return;
+
+      const rect = scroller.getBoundingClientRect();
+      const cursorX = e.clientX - rect.left;
+      const beatAtCursor = (scroller.scrollLeft + cursorX) / prevWidth;
+      pendingZoomScrollRef.current = beatAtCursor * nextWidth - cursorX;
+      setBeatWidth(nextWidth);
+    };
+    scroller.addEventListener('wheel', handleWheel, { passive: false });
+    return () => scroller.removeEventListener('wheel', handleWheel);
+  }, []);
+
+  // Middle mouse button panning (moves horizontally & vertically)
+  useEffect(() => {
+    if (!isPanning) return;
+    const handleMove = (e: PointerEvent) => {
+      const p = panStateRef.current;
+      const scroller = timelineScrollRef.current;
+      if (!p || !scroller) return;
+      scroller.scrollLeft = Math.max(0, p.origScrollLeft - (e.clientX - p.startX));
+      scroller.scrollTop = Math.max(0, p.origScrollTop - (e.clientY - p.startY));
+      if (trackListScrollRef.current) {
+        trackListScrollRef.current.scrollTop = scroller.scrollTop;
+      }
+    };
+    const handleUp = () => {
+      panStateRef.current = null;
+      setIsPanning(false);
+    };
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleUp);
+    return () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleUp);
+    };
+  }, [isPanning]);
+
+  const handleTimelinePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button === 1) {
+      e.preventDefault();
+      const scroller = timelineScrollRef.current;
+      if (!scroller) return;
+      panStateRef.current = {
+        startX: e.clientX,
+        startY: e.clientY,
+        origScrollLeft: scroller.scrollLeft,
+        origScrollTop: scroller.scrollTop,
+      };
+      setIsPanning(true);
+    }
+  };
 
   useEffect(() => {
     if (!dragState) return;
 
     const handleMove = (e: PointerEvent) => {
       const deltaPx = e.clientX - dragState.startX;
-      const deltaBeatsRaw = deltaPx / BEAT_WIDTH;
+      const deltaBeatsRaw = deltaPx / beatWidth;
       const gridStep = snapBeats >= 4 ? 1 : snapBeats;
 
       if (dragState.type === 'move') {
@@ -167,6 +329,22 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
         const newLen = Math.max(MIN_CLIP_BEATS, origEnd - newStart);
         onResizeClip(dragState.trackId, dragState.clipId, newStart, newLen, false);
         setDragHint({ clipId: dragState.clipId, text: `Zone: ${formatBarLength(newLen)}` });
+      } else if (dragState.type === 'audio-move') {
+        const snappedStart = Math.max(0, snapBeat(dragState.origStartBeat + deltaBeatsRaw, Math.min(1, snapBeats)));
+        onMoveAudioClip(dragState.trackId, dragState.clipId, snappedStart);
+        setDragHint({
+          clipId: dragState.clipId,
+          text: `Bar ${(snappedStart / BEATS_PER_BAR + 1).toFixed(snappedStart % 4 === 0 ? 0 : 1)}`,
+        });
+      } else if (dragState.type === 'audio-resize-right') {
+        const rawLen = dragState.origLengthBeats + deltaBeatsRaw;
+        const clamped = Math.max(0.5, Math.min(dragState.maxLengthBeats, rawLen));
+        const snappedLen = Math.max(0.5, Math.min(dragState.maxLengthBeats, snapBeat(clamped, 0.25)));
+        onResizeAudioClip(dragState.trackId, dragState.clipId, snappedLen);
+        setDragHint({
+          clipId: dragState.clipId,
+          text: `${formatBarLength(snappedLen)}`,
+        });
       }
     };
 
@@ -183,23 +361,62 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
       window.removeEventListener('pointerup', handleUp);
       window.removeEventListener('pointercancel', handleUp);
     };
-  }, [dragState, snapBeats, onMoveClip, onResizeClip, onLoopResizeClip]);
+  }, [dragState, beatWidth, snapBeats, onMoveClip, onResizeClip, onLoopResizeClip, onMoveAudioClip, onResizeAudioClip]);
 
   const handleRulerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
-    const rawBeat = Math.max(0, Math.min(totalBeats, x / BEAT_WIDTH));
+    const rawBeat = Math.max(0, Math.min(totalBeats, x / beatWidth));
     const snapped = snapBeat(rawBeat, Math.min(1, snapBeats));
     onSeekBeat(snapped);
   };
 
-  const handleLaneDoubleClick = (e: React.MouseEvent<HTMLDivElement>, trackId: string) => {
+  const handleLaneDoubleClick = (e: React.MouseEvent<HTMLDivElement>, track: Track) => {
+    if (track.kind === 'audio') return;
     if ((e.target as HTMLElement).closest('[data-clip="true"]')) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
-    const rawBeat = Math.max(0, x / BEAT_WIDTH);
+    const rawBeat = Math.max(0, x / beatWidth);
     const barStartBeat = floorToGrid(rawBeat, BEATS_PER_BAR);
-    onCreateClipAt(trackId, barStartBeat);
+    onCreateClipAt(track.id, barStartBeat);
+  };
+
+  // Drag-and-drop audio files from File Explorer sidebar OR Windows Explorer
+  const hasAudioDrag = (e: React.DragEvent) =>
+    e.dataTransfer.types.includes(DOMPIC_AUDIO_MIME) || e.dataTransfer.types.includes('Files');
+
+  const handleDropAudio = async (e: React.DragEvent<HTMLDivElement>, targetTrackId: string | null) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDropTargetId(null);
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = Math.max(0, e.clientX - rect.left);
+    const startBeat = Math.max(0, snapBeat(x / beatWidth, Math.min(1, snapBeats)));
+
+    const internalRaw = e.dataTransfer.getData(DOMPIC_AUDIO_MIME);
+    if (internalRaw) {
+      try {
+        const item = JSON.parse(internalRaw) as ExplorerAudioItem;
+        if (item?.id) {
+          onDropAudioItem(targetTrackId, item, startBeat);
+        }
+      } catch {
+        // Ignore invalid payload
+      }
+      return;
+    }
+
+    const file = Array.from(e.dataTransfer.files ?? []).find((f) => isSupportedAudioFile(f));
+    if (file) {
+      try {
+        const item = await registerAudioBlob(file, file.name, '');
+        onDropAudioItem(targetTrackId, item, startBeat);
+      } catch {
+        // Unsupported/corrupt file
+      }
+    }
   };
 
   const startEditingTrackName = (track: Track) => {
@@ -254,6 +471,40 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
     return <div className="absolute inset-x-0.5 top-6 bottom-1.5 pointer-events-none overflow-hidden">{elements}</div>;
   };
 
+  const renderAudioWaveform = (clip: AudioClip, color: string) => {
+    const peaks = clip.peaks.length > 0 ? clip.peaks : [0.2, 0.5, 0.3, 0.6];
+    const fullBeats = Math.max(0.25, clip.durationSec * (bpm / 60));
+    const visibleFraction = Math.max(0.05, Math.min(1, clip.lengthBeats / fullBeats));
+    const visibleCount = Math.max(4, Math.ceil(peaks.length * visibleFraction));
+    const slice = peaks.slice(0, visibleCount);
+    const barW = 100 / slice.length;
+
+    return (
+      <svg
+        viewBox="0 0 100 40"
+        preserveAspectRatio="none"
+        className="absolute inset-x-0 top-5 bottom-1 w-full h-[calc(100%-22px)] pointer-events-none px-1"
+      >
+        {slice.map((peak, idx) => {
+          const h = Math.max(2, peak * 34);
+          const y = 20 - h / 2;
+          return (
+            <rect
+              key={idx}
+              x={idx * barW + barW * 0.12}
+              y={y}
+              width={Math.max(0.3, barW * 0.72)}
+              height={h}
+              rx={0.2}
+              fill={color}
+              fillOpacity={0.85}
+            />
+          );
+        })}
+      </svg>
+    );
+  };
+
   const renderLoopDividers = (clip: MidiClip) => {
     const totalClipBeats = getClipTotalBeats(clip);
     const patternLen = Math.max(0.25, clip.lengthBeats);
@@ -261,7 +512,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
 
     const dividers: React.ReactNode[] = [];
     for (let offset = patternLen; offset < totalClipBeats - 0.01; offset += patternLen) {
-      const leftPx = offset * BEAT_WIDTH;
+      const leftPx = offset * beatWidth;
       dividers.push(
         <div
           key={offset}
@@ -273,10 +524,9 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
 
     return (
       <>
-        {/* Slightly dimmed background tint for looped repetition copies */}
         <div
           className="absolute top-5 bottom-0 right-0 bg-black/20 pointer-events-none"
-          style={{ left: patternLen * BEAT_WIDTH }}
+          style={{ left: patternLen * beatWidth }}
         />
         {dividers}
       </>
@@ -284,6 +534,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   };
 
   const barsArray = Array.from({ length: totalBars }, (_, i) => i + 1);
+  const zoomPct = Math.round((beatWidth / DEFAULT_BEAT_WIDTH) * 100);
 
   return (
     <section className="flex-1 min-h-0 flex bg-[#111317] select-none overflow-hidden">
@@ -292,37 +543,59 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
         className="shrink-0 bg-[#181B21] border-r border-[#2B303A] flex flex-col min-h-0 relative"
         style={{ width: SIDEBAR_WIDTH }}
       >
-        {/* Track Column Header with "+" Button */}
-        <div className="h-9 shrink-0 px-3 border-b border-[#2B303A] flex items-center justify-between relative">
+        {/* Track Column Header with "+" Button & Zoom Readout */}
+        <div className="h-9 shrink-0 px-3 border-b border-[#2B303A] flex items-center justify-between gap-2 relative">
           <span className="text-xs font-medium text-[#8E96A4]">
             Tracks {tracks.length > 0 ? `· ${tracks.length}` : ''}
           </span>
-          <button
-            type="button"
-            onClick={() => setAddMenuOpen((prev) => !prev)}
-            className="w-6 h-6 rounded-md bg-[#232832] border border-[#343A47] text-[#ECEEF2] hover:bg-[#E88D3F] hover:border-[#E88D3F] hover:text-[#111317] flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#E88D3F]"
-            title="Add Instrument or VST track"
-            aria-label="Add track"
-          >
-            <Plus className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            {zoomPct !== 100 && (
+              <button
+                type="button"
+                onClick={() => setBeatWidth(DEFAULT_BEAT_WIDTH)}
+                className="text-[10px] font-mono text-[#8E96A4] hover:text-[#ECEEF2] px-1.5 py-0.5 rounded bg-[#111317] border border-[#2B303A]"
+                title="Reset timeline zoom (Ctrl + Scroll)"
+              >
+                {zoomPct}%
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setAddMenuOpen((prev) => !prev)}
+              className="w-6 h-6 rounded-md bg-[#232832] border border-[#343A47] text-[#ECEEF2] hover:bg-[#E88D3F] hover:border-[#E88D3F] hover:text-[#111317] flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#E88D3F]"
+              title="Add Instrument, Sound Track, or VST"
+              aria-label="Add track"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          </div>
 
           <AddTrackMenu
             isOpen={addMenuOpen}
             onClose={() => setAddMenuOpen(false)}
             vstLibrary={vstLibrary}
             onAddInstrument={onAddInstrumentTrack}
+            onAddSoundTrack={onAddSoundTrack}
             onOpenAddVstModal={onOpenAddVstModal}
             onAddExistingVst={onAddExistingVstTrack}
+            onRemoveVst={onRemoveVstFromLibrary}
           />
         </div>
 
         {/* Track Headers List */}
-        <div className="flex-1 overflow-y-auto daw-scroll divide-y divide-[#2B303A]">
+        <div
+          ref={trackListScrollRef}
+          onScroll={(e) => {
+            if (timelineScrollRef.current && Math.abs(timelineScrollRef.current.scrollTop - e.currentTarget.scrollTop) > 1) {
+              timelineScrollRef.current.scrollTop = e.currentTarget.scrollTop;
+            }
+          }}
+          className="flex-1 overflow-y-auto daw-scroll divide-y divide-[#2B303A]"
+        >
           {tracks.length === 0 ? (
             <div className="px-4 py-10 text-center">
               <p className="text-xs text-[#8E96A4] leading-relaxed">
-                No tracks yet. Click <span className="text-[#ECEEF2] font-medium">+</span> above to add a Piano instrument or a VST3 plugin like Vital.
+                No tracks yet. Click <span className="text-[#ECEEF2] font-medium">+</span> above to add an Instrument, Sound Track, or VST3 plugin.
               </p>
             </div>
           ) : (
@@ -347,6 +620,8 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                       />
                       {track.kind === 'instrument' ? (
                         <Piano className="w-3.5 h-3.5 text-[#8E96A4] shrink-0" />
+                      ) : track.kind === 'audio' ? (
+                        <AudioWaveform className="w-3.5 h-3.5 text-[#4FA686] shrink-0" />
                       ) : (
                         <button
                           type="button"
@@ -480,8 +755,33 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
         </div>
       </aside>
 
-      {/* Right Arrangement Timeline Canvas */}
-      <div ref={timelineScrollRef} className="flex-1 min-w-0 overflow-auto daw-scroll relative bg-[#111317]">
+      {/* Right Arrangement Timeline Canvas (supports Ctrl+Scroll zoom & middle-mouse pan) */}
+      <div
+        ref={timelineScrollRef}
+        onPointerDown={handleTimelinePointerDown}
+        onAuxClick={(e) => {
+          if (e.button === 1) e.preventDefault();
+        }}
+        onScroll={(e) => {
+          if (trackListScrollRef.current && Math.abs(trackListScrollRef.current.scrollTop - e.currentTarget.scrollTop) > 1) {
+            trackListScrollRef.current.scrollTop = e.currentTarget.scrollTop;
+          }
+        }}
+        onDragOver={(e) => {
+          if (hasAudioDrag(e)) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+          }
+        }}
+        onDrop={(e) => {
+          if (hasAudioDrag(e)) {
+            void handleDropAudio(e, null);
+          }
+        }}
+        className={`flex-1 min-w-0 overflow-auto daw-scroll relative bg-[#111317] ${
+          isPanning ? 'cursor-grabbing' : ''
+        }`}
+      >
         <div className="relative" style={{ width: Math.max(gridWidthPx, 960), minHeight: '100%' }}>
           {/* Bar Ruler */}
           <div
@@ -493,7 +793,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
               <div
                 key={bar}
                 className="relative shrink-0 h-full border-r border-[#2B303A] flex flex-col justify-between px-1.5 py-1"
-                style={{ width: BEATS_PER_BAR * BEAT_WIDTH }}
+                style={{ width: BEATS_PER_BAR * beatWidth }}
               >
                 <span className="font-mono text-[11px] font-medium text-[#8E96A4] tabular-nums">
                   {bar}
@@ -503,7 +803,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                     <div
                       key={b}
                       className={`h-1.5 ${b > 0 ? 'border-l border-[#2B303A]/80' : ''}`}
-                      style={{ width: BEAT_WIDTH }}
+                      style={{ width: beatWidth }}
                     />
                   ))}
                 </div>
@@ -515,8 +815,8 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
               <div
                 className="absolute top-0 bottom-0 bg-[#E88D3F]/15 border-x border-[#E88D3F]/70 pointer-events-none"
                 style={{
-                  left: loopStartBeat * BEAT_WIDTH,
-                  width: Math.max(BEAT_WIDTH, (loopEndBeat - loopStartBeat) * BEAT_WIDTH),
+                  left: loopStartBeat * beatWidth,
+                  width: Math.max(beatWidth, (loopEndBeat - loopStartBeat) * beatWidth),
                 }}
               />
             )}
@@ -524,28 +824,49 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
 
           {/* Empty State when no tracks exist */}
           {tracks.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-20 px-6 text-center">
+            <div
+              onDragOver={(e) => {
+                if (hasAudioDrag(e)) {
+                  e.preventDefault();
+                  setDropTargetId('new');
+                }
+              }}
+              onDragLeave={() => setDropTargetId(null)}
+              onDrop={(e) => void handleDropAudio(e, null)}
+              className={`flex flex-col items-center justify-center py-20 px-6 text-center transition-colors ${
+                dropTargetId === 'new' ? 'bg-[#4FA686]/10 ring-1 ring-inset ring-[#4FA686]/60' : ''
+              }`}
+            >
               <h2 className="text-lg font-semibold text-[#ECEEF2] tracking-tight">
                 Start your track scene
               </h2>
               <p className="text-sm text-[#8E96A4] mt-1.5 max-w-md leading-relaxed">
-                Add a playable Piano instrument or register a VST3 plugin like Vital. Then double-click any track lane to create a 1-Bar MIDI zone.
+                Add a playable Instrument, a Sound Track (mic or .mp3/.wav/.ogg), or a VST3 plugin. Use{' '}
+                <span className="text-[#C5CBD6]">Ctrl + Scroll</span> to zoom and <span className="text-[#C5CBD6]">Middle Mouse</span> to pan.
               </p>
-              <div className="flex items-center gap-3 mt-5">
+              <div className="flex flex-wrap items-center justify-center gap-2.5 mt-5">
                 <button
                   type="button"
                   onClick={onAddInstrumentTrack}
                   className="h-9 px-4 rounded-md bg-[#E88D3F] text-[#111317] text-xs font-semibold hover:bg-[#F09B52] flex items-center gap-1.5 transition-colors"
                 >
                   <Piano className="w-3.5 h-3.5" />
-                  <span>Add Piano Instrument</span>
+                  <span>Add Instrument</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onAddSoundTrack}
+                  className="h-9 px-4 rounded-md bg-[#1E222A] border border-[#2B303A] text-[#ECEEF2] text-xs font-medium hover:bg-[#272C37] flex items-center gap-1.5 transition-colors"
+                >
+                  <AudioWaveform className="w-3.5 h-3.5 text-[#4FA686]" />
+                  <span>Add Sound Track</span>
                 </button>
                 <button
                   type="button"
                   onClick={onOpenAddVstModal}
                   className="h-9 px-4 rounded-md bg-[#1E222A] border border-[#2B303A] text-[#ECEEF2] text-xs font-medium hover:bg-[#272C37] flex items-center gap-1.5 transition-colors"
                 >
-                  <Plug className="w-3.5 h-3.5 text-[#4FA686]" />
+                  <Plug className="w-3.5 h-3.5 text-[#4E8CC7]" />
                   <span>Add VST</span>
                 </button>
               </div>
@@ -558,13 +879,13 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                   <div
                     key={bar}
                     className="shrink-0 h-full border-r border-[#242933] flex"
-                    style={{ width: BEATS_PER_BAR * BEAT_WIDTH }}
+                    style={{ width: BEATS_PER_BAR * beatWidth }}
                   >
                     {[0, 1, 2, 3].map((b) => (
                       <div
                         key={b}
                         className={`h-full ${b > 0 ? 'border-l border-[#1C2028]' : ''}`}
-                        style={{ width: BEAT_WIDTH }}
+                        style={{ width: beatWidth }}
                       />
                     ))}
                   </div>
@@ -574,22 +895,49 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
               {/* Track Lanes */}
               {tracks.map((track) => {
                 const isSelectedTrack = track.id === selectedTrackId;
+                const isDropTarget = dropTargetId === track.id;
+                const audioClips = track.audioClips ?? [];
+
                 return (
                   <div
                     key={track.id}
                     onClick={() => onSelectTrack(track.id)}
-                    onDoubleClick={(e) => handleLaneDoubleClick(e, track.id)}
+                    onDoubleClick={(e) => handleLaneDoubleClick(e, track)}
+                    onDragOver={(e) => {
+                      if (hasAudioDrag(e)) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setDropTargetId(track.kind === 'audio' ? track.id : 'new');
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dropTargetId === track.id) setDropTargetId(null);
+                    }}
+                    onDrop={(e) => {
+                      if (hasAudioDrag(e)) {
+                        void handleDropAudio(e, track.kind === 'audio' ? track.id : null);
+                      }
+                    }}
                     className={`relative border-b border-[#222731] transition-colors ${
-                      isSelectedTrack ? 'bg-[#171B22]/70' : 'bg-transparent hover:bg-[#15181E]/50'
+                      isDropTarget
+                        ? 'bg-[#4FA686]/15 ring-1 ring-inset ring-[#4FA686]/70'
+                        : isSelectedTrack
+                        ? 'bg-[#171B22]/70'
+                        : 'bg-transparent hover:bg-[#15181E]/50'
                     }`}
                     style={{ height: TRACK_HEIGHT, width: gridWidthPx }}
-                    title="Double-click to create a 1-Bar MIDI zone"
+                    title={
+                      track.kind === 'audio'
+                        ? 'Drop an audio file here (.mp3, .wav, .ogg) or record mic in the Instrument tab'
+                        : 'Double-click to create a 1-Bar MIDI zone'
+                    }
                   >
+                    {/* MIDI Clips */}
                     {track.clips.map((clip) => {
                       const isClipSelected = clip.id === selectedClipId;
                       const totalClipBeats = getClipTotalBeats(clip);
                       const looped = isClipLooped(clip);
-                      const widthPx = Math.max(MIN_CLIP_BEATS * BEAT_WIDTH, totalClipBeats * BEAT_WIDTH);
+                      const widthPx = Math.max(MIN_CLIP_BEATS * beatWidth, totalClipBeats * beatWidth);
                       const hint = dragHint?.clipId === clip.id ? dragHint.text : null;
                       const repeatCount = totalClipBeats / Math.max(0.25, clip.lengthBeats);
                       const defaultLabel = looped
@@ -629,12 +977,11 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                               : 'ring-1 ring-black/40 hover:ring-[#ECEEF2]/60'
                           }`}
                           style={{
-                            left: clip.startBeat * BEAT_WIDTH,
+                            left: clip.startBeat * beatWidth,
                             width: widthPx,
                             backgroundColor: `${track.color}33`,
                           }}
                         >
-                          {/* Top Bar: clip title + delete + dedicated extendable Loop icon handle */}
                           <div
                             className="h-5 pl-2 pr-0 flex items-center justify-between gap-1 text-[11px] font-medium text-[#111317] relative z-10"
                             style={{ backgroundColor: track.color }}
@@ -655,7 +1002,6 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                                 <X className="w-2.5 h-2.5" />
                               </button>
 
-                              {/* Extendable Loop Icon Handle on Top Bar */}
                               <div
                                 data-resize="loop"
                                 onPointerDown={(e) => {
@@ -685,13 +1031,9 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                             </div>
                           </div>
 
-                          {/* Loop repetition seam dividers & dimmed copies */}
                           {renderLoopDividers(clip)}
-
-                          {/* Miniature MIDI Notes Preview (repeated when looped) */}
                           {renderClipNotesPreview(clip)}
 
-                          {/* Base pattern seam handle underneath top bar when looped */}
                           {looped && (
                             <div
                               data-resize="zone-seam"
@@ -711,12 +1053,11 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                                 });
                               }}
                               className="absolute top-5 bottom-0 w-2 -ml-1 cursor-ew-resize hover:bg-[#ECEEF2]/35 transition-colors z-10"
-                              style={{ left: clip.lengthBeats * BEAT_WIDTH }}
+                              style={{ left: clip.lengthBeats * beatWidth }}
                               title="Drag to resize base MIDI zone length while keeping loop"
                             />
                           )}
 
-                          {/* Left Resize Handle */}
                           <div
                             data-resize="left"
                             onPointerDown={(e) => {
@@ -737,7 +1078,6 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                             title="Drag to trim or extend start"
                           />
 
-                          {/* Right Resize Handle UNDERNEATH top bar → Extends the MIDI zone itself */}
                           <div
                             data-resize="right"
                             onPointerDown={(e) => {
@@ -757,9 +1097,86 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                             }}
                             className="absolute right-0 top-5 bottom-0 w-2.5 cursor-ew-resize flex items-center justify-center hover:bg-[#ECEEF2]/35 transition-colors z-10"
                             title="Drag underneath the top bar to extend or shorten the MIDI zone"
+                          />
+                        </div>
+                      );
+                    })}
+
+                    {/* Sound Track Audio Clips (.mp3, .wav, .ogg, mic recordings) */}
+                    {audioClips.map((clip) => {
+                      const widthPx = Math.max(18, clip.lengthBeats * beatWidth);
+                      const maxLenBeats = Math.max(0.5, clip.durationSec * (bpm / 60));
+                      const hint = dragHint?.clipId === clip.id ? dragHint.text : null;
+
+                      return (
+                        <div
+                          key={clip.id}
+                          data-clip="true"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectTrack(track.id);
+                          }}
+                          onPointerDown={(e) => {
+                            if (e.button !== 0) return;
+                            if ((e.target as HTMLElement).closest('[data-resize], button')) return;
+                            e.stopPropagation();
+                            onSelectTrack(track.id);
+                            setDragState({
+                              type: 'audio-move',
+                              trackId: track.id,
+                              clipId: clip.id,
+                              startX: e.clientX,
+                              origStartBeat: clip.startBeat,
+                            });
+                          }}
+                          className="group/clip absolute top-1.5 bottom-1.5 rounded-[5px] overflow-hidden cursor-grab active:cursor-grabbing ring-1 ring-black/40 hover:ring-[#ECEEF2]/70 transition-shadow"
+                          style={{
+                            left: clip.startBeat * beatWidth,
+                            width: widthPx,
+                            backgroundColor: `${track.color}26`,
+                          }}
+                        >
+                          <div
+                            className="h-5 px-2 flex items-center justify-between gap-1 text-[11px] font-medium text-[#111317] relative z-10"
+                            style={{ backgroundColor: track.color }}
                           >
-                            <span className="w-0.5 h-5 rounded-full bg-[#ECEEF2]/70 opacity-0 group-hover/clip:opacity-100" />
+                            <span className="truncate leading-none">
+                              {hint ?? `${clip.name} · ${formatAudioDuration(clip.durationSec)}`}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteAudioClip(track.id, clip.id);
+                              }}
+                              className="opacity-0 group-hover/clip:opacity-100 w-4 h-4 flex items-center justify-center rounded-sm hover:bg-black/20 transition-opacity shrink-0"
+                              title="Delete audio clip"
+                              aria-label="Delete audio clip"
+                            >
+                              <X className="w-2.5 h-2.5" />
+                            </button>
                           </div>
+
+                          {renderAudioWaveform(clip, track.color)}
+
+                          {/* Right trim handle */}
+                          <div
+                            data-resize="audio-right"
+                            onPointerDown={(e) => {
+                              if (e.button !== 0) return;
+                              e.stopPropagation();
+                              setDragState({
+                                type: 'audio-resize-right',
+                                trackId: track.id,
+                                clipId: clip.id,
+                                startX: e.clientX,
+                                origLengthBeats: clip.lengthBeats,
+                                maxLengthBeats: maxLenBeats,
+                              });
+                            }}
+                            className="absolute right-0 top-5 bottom-0 w-2.5 cursor-ew-resize hover:bg-[#ECEEF2]/35 transition-colors z-10"
+                            title="Drag to trim audio clip"
+                          />
                         </div>
                       );
                     })}
@@ -767,19 +1184,36 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                 );
               })}
 
-              {/* Subtle bottom hint space */}
-              <div className="px-4 py-3 text-xs text-[#6B7382]">
-                Double-click a lane to add a 1-Bar MIDI zone · Drag the top-bar <Repeat className="w-3 h-3 inline mx-0.5 -mt-0.5" /> icon to loop · Drag the edge underneath the top bar to extend the zone.
+              {/* Drop zone below existing tracks to create a new Sound Track */}
+              <div
+                onDragOver={(e) => {
+                  if (hasAudioDrag(e)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDropTargetId('new');
+                  }
+                }}
+                onDragLeave={() => {
+                  if (dropTargetId === 'new') setDropTargetId(null);
+                }}
+                onDrop={(e) => void handleDropAudio(e, null)}
+                className={`h-24 px-4 flex items-center text-xs transition-colors ${
+                  dropTargetId === 'new'
+                    ? 'bg-[#4FA686]/15 border-b border-dashed border-[#4FA686] text-[#9BE2C6]'
+                    : 'text-transparent'
+                }`}
+              >
+                {dropTargetId === 'new' ? 'Drop audio here to create a new Sound Track' : ''}
               </div>
             </div>
           )}
 
-          {/* Global Playhead */}
+          {/* Global Playhead Vertical Line */}
           <div
-            className="absolute top-0 bottom-0 w-[2px] bg-[#E88D3F] pointer-events-none z-30"
-            style={{ transform: `translateX(${playheadBeat * BEAT_WIDTH}px)` }}
+            className="absolute top-0 bottom-0 w-px bg-[#E88D3F] pointer-events-none z-30"
+            style={{ left: playheadBeat * beatWidth }}
           >
-            <div className="w-2.5 h-2.5 -ml-[4px] bg-[#E88D3F] rotate-45 -mt-1" />
+            <div className="w-2.5 h-2.5 -ml-[4.5px] bg-[#E88D3F] rotate-45 -mt-1 rounded-[1px]" />
           </div>
         </div>
       </div>

@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { User, onAuthStateChanged, signOut } from 'firebase/auth';
-import { Piano, Sliders, ChevronDown, ChevronUp } from 'lucide-react';
+import { Piano, Sliders, ChevronDown, ChevronUp, AudioWaveform } from 'lucide-react';
 import {
+  AudioClip,
   BEATS_PER_BAR,
   BottomDockTab,
   DEFAULT_CLIP_BEATS,
@@ -21,6 +22,11 @@ import {
 import { createId, formatBarLength } from './utils/music';
 import { exportProjectToMidiFile } from './utils/midiExport';
 import { audioEngine } from './audio/audioEngine';
+import {
+  ExplorerAudioItem,
+  loadExplorerItems,
+  saveExplorerItems,
+} from './audio/audioStore';
 import {
   DesktopUpdateInfo,
   HostHealthStatus,
@@ -47,8 +53,44 @@ import { AddVstModal } from './components/AddVstModal';
 import { VstHostModal } from './components/VstHostModal';
 import { AuthGate } from './components/AuthGate';
 import { ProjectsDashboard } from './components/ProjectsDashboard';
+import { FileExplorerSidebar } from './components/FileExplorerSidebar';
+import { SoundTrackDock } from './components/SoundTrackDock';
 
 const STORAGE_KEY = 'klang-studio-daw-v1';
+const GLOBAL_VST_LIBRARY_KEY = 'dompic-studio-vst-library-v1';
+
+function mergeVstLibraries(base: VstPluginRef[], incoming: VstPluginRef[]): VstPluginRef[] {
+  const seen = new Set<string>();
+  const out: VstPluginRef[] = [];
+  for (const p of [...base, ...incoming]) {
+    const key = (p.path || p.id || '').toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(p);
+  }
+  return out;
+}
+
+function loadGlobalVstLibrary(): VstPluginRef[] {
+  try {
+    const raw = window.localStorage.getItem(GLOBAL_VST_LIBRARY_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed as VstPluginRef[];
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+function saveGlobalVstLibrary(library: VstPluginRef[]): void {
+  try {
+    window.localStorage.setItem(GLOBAL_VST_LIBRARY_KEY, JSON.stringify(library));
+  } catch {
+    // Ignore localStorage quota issues
+  }
+}
 
 const INITIAL_STATE: DawState = {
   projectName: 'Untitled Session',
@@ -93,6 +135,9 @@ export default function App() {
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
 
   const [state, setState] = useState<DawState>(() => INITIAL_STATE);
+  const [globalVstLibrary, setGlobalVstLibrary] = useState<VstPluginRef[]>(() => loadGlobalVstLibrary());
+  const [explorerItems, setExplorerItems] = useState<ExplorerAudioItem[]>(() => loadExplorerItems());
+  const [scrollResetToken, setScrollResetToken] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playheadBeat, setPlayheadBeat] = useState(0);
   const [dockHeight, setDockHeight] = useState(300);
@@ -108,6 +153,12 @@ export default function App() {
   const saveTimerRef = useRef<number | null>(null);
   const loadedProjectHostRef = useRef<string | null>(null);
   const lastUpdateCheckRef = useRef<number>(0);
+  const globalVstLibraryRef = useRef<VstPluginRef[]>(globalVstLibrary);
+  globalVstLibraryRef.current = globalVstLibrary;
+
+  useEffect(() => {
+    saveExplorerItems(explorerItems);
+  }, [explorerItems]);
 
   const localDraft = useMemo(() => {
     const saved = loadSavedState();
@@ -155,6 +206,15 @@ export default function App() {
         const list = await listUserProjects(user.uid);
         if (!cancelled) {
           setProjects(list);
+          // One-time migration from older per-project VST lists into global persistent library
+          if (window.localStorage.getItem(GLOBAL_VST_LIBRARY_KEY) === null) {
+            const legacyProjectVsts = list.flatMap((p) => (Array.isArray(p.vstLibrary) ? p.vstLibrary : []));
+            const draftVsts = loadSavedState().vstLibrary;
+            const migrated = mergeVstLibraries(draftVsts, legacyProjectVsts);
+            saveGlobalVstLibrary(migrated);
+            globalVstLibraryRef.current = migrated;
+            setGlobalVstLibrary(migrated);
+          }
         }
       } catch (err) {
         if (!cancelled) {
@@ -242,7 +302,7 @@ export default function App() {
         pianoRollSnapBeats: proj.pianoRollSnapBeats,
         metronomeEnabled: proj.metronomeEnabled,
         tracks: Array.isArray(proj.tracks) ? proj.tracks : [],
-        vstLibrary: Array.isArray(proj.vstLibrary) ? proj.vstLibrary : [],
+        vstLibrary: globalVstLibraryRef.current,
         selectedTrackId: proj.tracks?.[0]?.id ?? null,
         selectedClipId: proj.tracks?.[0]?.clips?.[0]?.id ?? null,
       };
@@ -251,6 +311,7 @@ export default function App() {
       setActiveProjectId(proj.id);
       setSaveStatus('saved');
       setPlayheadBeat(0);
+      setScrollResetToken((n) => n + 1);
     },
     [buildSaveSignature]
   );
@@ -298,6 +359,7 @@ export default function App() {
     anchorBeat: number;
     lastScheduledBeat: number;
     lastMetronomeBeat: number;
+    firedAudioKeys: Set<string>;
   }>({
     timerId: null,
     rafId: null,
@@ -305,6 +367,7 @@ export default function App() {
     anchorBeat: 0,
     lastScheduledBeat: -0.001,
     lastMetronomeBeat: -1,
+    firedAudioKeys: new Set(),
   });
 
   // Probe local Windows VST3 host bridge on mount and keep retrying while disconnected
@@ -456,12 +519,15 @@ export default function App() {
     [state.tracks]
   );
 
-  // Dynamically compute effective loop end from rightmost clip (including looped repeats)
+  // Dynamically compute effective loop end from rightmost clip (MIDI or Audio)
   const effectiveLoopEnd = useMemo(() => {
     let maxEnd = 0;
     for (const track of state.tracks) {
       for (const clip of track.clips) {
         maxEnd = Math.max(maxEnd, clip.startBeat + getClipTotalBeats(clip));
+      }
+      for (const clip of track.audioClips ?? []) {
+        maxEnd = Math.max(maxEnd, clip.startBeat + clip.lengthBeats);
       }
     }
     if (maxEnd <= 0) return state.loopEndBeat;
@@ -492,6 +558,7 @@ export default function App() {
     if (resetToZero) {
       playheadRef.current = 0;
       setPlayheadBeat(0);
+      setScrollResetToken((n) => n + 1);
     }
     if (hostStatus.connected) {
       void vstBridge.setTransport(false, stateRef.current.bpm, resetToZero ? 0 : playheadRef.current);
@@ -517,6 +584,7 @@ export default function App() {
     s.anchorBeat = startBeat;
     s.lastScheduledBeat = startBeat - 0.0001;
     s.lastMetronomeBeat = Math.floor(startBeat) - 1;
+    s.firedAudioKeys.clear();
     setIsPlaying(true);
 
     if (hostStatus.connected) {
@@ -539,6 +607,9 @@ export default function App() {
         for (const c of t.clips) {
           maxEnd = Math.max(maxEnd, c.startBeat + getClipTotalBeats(c));
         }
+        for (const c of t.audioClips ?? []) {
+          maxEnd = Math.max(maxEnd, c.startBeat + c.lengthBeats);
+        }
       }
       const loopEnd = currentState.loopEnabled
         ? Math.max(BEATS_PER_BAR, maxEnd > 0 ? Math.ceil(maxEnd / BEATS_PER_BAR) * BEATS_PER_BAR : currentState.loopEndBeat)
@@ -551,7 +622,9 @@ export default function App() {
           s.anchorBeat = 0;
           s.lastScheduledBeat = -0.0001;
           s.lastMetronomeBeat = -1;
+          s.firedAudioKeys.clear();
           playheadRef.current = 0;
+          setScrollResetToken((n) => n + 1);
           return;
         }
         stopScheduler(true);
@@ -593,6 +666,41 @@ export default function App() {
                 audioEngine.scheduleNote(track, note.pitch, note.velocity, scheduleTime, clippedDurBeats * secPerBeat);
               }
             }
+          }
+        }
+
+        // Schedule Sound Track audio clips (.mp3, .wav, .ogg, mic recordings)
+        for (const aClip of track.audioClips ?? []) {
+          const clipStart = aClip.startBeat;
+          const clipEnd = aClip.startBeat + aClip.lengthBeats;
+          const audioKey = `${track.id}:${aClip.id}`;
+          if (s.firedAudioKeys.has(audioKey)) continue;
+
+          if (clipStart > s.lastScheduledBeat && clipStart <= windowEndBeat && clipStart < loopEnd) {
+            s.firedAudioKeys.add(audioKey);
+            const scheduleTime = s.anchorTime + (clipStart - s.anchorBeat) * secPerBeat;
+            audioEngine.scheduleAudioClip(
+              track,
+              aClip,
+              scheduleTime,
+              aClip.offsetSec,
+              aClip.lengthBeats * secPerBeat
+            );
+          } else if (
+            s.lastScheduledBeat < s.anchorBeat &&
+            s.anchorBeat > clipStart &&
+            s.anchorBeat < clipEnd
+          ) {
+            s.firedAudioKeys.add(audioKey);
+            const offsetIntoClipSec = (s.anchorBeat - clipStart) * secPerBeat;
+            const remainingSec = (clipEnd - s.anchorBeat) * secPerBeat;
+            audioEngine.scheduleAudioClip(
+              track,
+              aClip,
+              s.anchorTime,
+              aClip.offsetSec + offsetIntoClipSec,
+              remainingSec
+            );
           }
         }
       }
@@ -642,12 +750,17 @@ export default function App() {
     const safeBeat = Math.max(0, beat);
     playheadRef.current = safeBeat;
     setPlayheadBeat(safeBeat);
+    if (safeBeat === 0) {
+      setScrollResetToken((n) => n + 1);
+    }
     if (isPlaying) {
+      audioEngine.stopAllVoices();
       const s = schedulerRef.current;
       s.anchorTime = audioEngine.getCurrentTime();
       s.anchorBeat = safeBeat;
       s.lastScheduledBeat = safeBeat - 0.0001;
       s.lastMetronomeBeat = Math.floor(safeBeat) - 1;
+      s.firedAudioKeys.clear();
     }
   }, [isPlaying]);
 
@@ -702,14 +815,190 @@ export default function App() {
     setDockCollapsed(false);
   }, []);
 
+  const handleAddSoundTrack = useCallback(() => {
+    setState((prev) => {
+      const count = prev.tracks.filter((t) => t.kind === 'audio').length + 1;
+      const color = TRACK_COLORS[prev.tracks.length % TRACK_COLORS.length];
+      const newTrack: Track = {
+        id: createId('trk'),
+        name: count === 1 ? 'Sound Track' : `Sound Track ${count}`,
+        kind: 'audio',
+        color,
+        volume: 0.85,
+        muted: false,
+        solo: false,
+        pianoParams: { ...DEFAULT_PIANO_PARAMS },
+        vstParams: { ...DEFAULT_VST_PARAMS },
+        clips: [],
+        audioClips: [],
+      };
+      return {
+        ...prev,
+        tracks: [...prev.tracks, newTrack],
+        selectedTrackId: newTrack.id,
+        selectedClipId: null,
+        bottomTab: 'instrument',
+      };
+    });
+    setDockCollapsed(false);
+  }, []);
+
+  const handleAddExplorerItems = useCallback((newItems: ExplorerAudioItem[]) => {
+    if (newItems.length === 0) return;
+    setExplorerItems((prev) => {
+      const existing = new Set(prev.map((i) => i.id));
+      const toAdd = newItems.filter((i) => !existing.has(i.id));
+      return toAdd.length > 0 ? [...prev, ...toAdd] : prev;
+    });
+  }, []);
+
+  const handleRemoveExplorerItem = useCallback((id: string) => {
+    setExplorerItems((prev) => prev.filter((i) => i.id !== id));
+  }, []);
+
+  const handleDropAudioItem = useCallback(
+    (targetTrackId: string | null, item: ExplorerAudioItem, startBeat: number) => {
+      // Ensure directly-dropped OS files & recordings also appear in the explorer list
+      setExplorerItems((prev) =>
+        prev.some((i) => i.id === item.id) ? prev : [...prev, item]
+      );
+
+      const safeStart = Math.max(0, startBeat);
+      const lengthBeats = Math.max(0.5, item.durationSec * (stateRef.current.bpm / 60));
+
+      setState((prev) => {
+        const targetTrack = targetTrackId
+          ? prev.tracks.find((t) => t.id === targetTrackId)
+          : undefined;
+
+        if (targetTrack && targetTrack.kind === 'audio') {
+          const newClip: AudioClip = {
+            id: createId('aclip'),
+            trackId: targetTrack.id,
+            audioAssetId: item.id,
+            name: item.name,
+            startBeat: safeStart,
+            durationSec: item.durationSec,
+            offsetSec: 0,
+            lengthBeats,
+            peaks: item.peaks,
+          };
+          return {
+            ...prev,
+            tracks: prev.tracks.map((t) =>
+              t.id === targetTrack.id
+                ? { ...t, audioClips: [...(t.audioClips ?? []), newClip] }
+                : t
+            ),
+            selectedTrackId: targetTrack.id,
+            selectedClipId: null,
+          };
+        }
+
+        // Create a new Sound Track automatically when dropping onto empty space or a non-audio track
+        const newTrackId = createId('trk');
+        const cleanName = item.name.replace(/\.(mp3|wav|ogg|webm)$/i, '').slice(0, 28) || 'Sound Track';
+        const newClip: AudioClip = {
+          id: createId('aclip'),
+          trackId: newTrackId,
+          audioAssetId: item.id,
+          name: item.name,
+          startBeat: safeStart,
+          durationSec: item.durationSec,
+          offsetSec: 0,
+          lengthBeats,
+          peaks: item.peaks,
+        };
+        const newTrack: Track = {
+          id: newTrackId,
+          name: cleanName,
+          kind: 'audio',
+          color: TRACK_COLORS[prev.tracks.length % TRACK_COLORS.length],
+          volume: 0.85,
+          muted: false,
+          solo: false,
+          pianoParams: { ...DEFAULT_PIANO_PARAMS },
+          vstParams: { ...DEFAULT_VST_PARAMS },
+          clips: [],
+          audioClips: [newClip],
+        };
+        return {
+          ...prev,
+          tracks: [...prev.tracks, newTrack],
+          selectedTrackId: newTrackId,
+          selectedClipId: null,
+        };
+      });
+    },
+    []
+  );
+
+  const handleQuickAddAudioClip = useCallback(
+    (item: ExplorerAudioItem) => {
+      const sel = stateRef.current.tracks.find((t) => t.id === stateRef.current.selectedTrackId);
+      const targetId = sel?.kind === 'audio' ? sel.id : null;
+      handleDropAudioItem(targetId, item, Math.max(0, Math.round(playheadRef.current)));
+    },
+    [handleDropAudioItem]
+  );
+
+  const handleMoveAudioClip = useCallback((trackId: string, clipId: string, newStartBeat: number) => {
+    const safeStart = Math.max(0, newStartBeat);
+    setState((prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((t) =>
+        t.id !== trackId
+          ? t
+          : {
+              ...t,
+              audioClips: (t.audioClips ?? []).map((c) =>
+                c.id === clipId ? { ...c, startBeat: safeStart } : c
+              ),
+            }
+      ),
+    }));
+  }, []);
+
+  const handleResizeAudioClip = useCallback((trackId: string, clipId: string, newLengthBeats: number) => {
+    const safeLen = Math.max(0.25, newLengthBeats);
+    setState((prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((t) =>
+        t.id !== trackId
+          ? t
+          : {
+              ...t,
+              audioClips: (t.audioClips ?? []).map((c) =>
+                c.id === clipId ? { ...c, lengthBeats: safeLen } : c
+              ),
+            }
+      ),
+    }));
+  }, []);
+
+  const handleDeleteAudioClip = useCallback((trackId: string, clipId: string) => {
+    setState((prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((t) =>
+        t.id !== trackId
+          ? t
+          : {
+              ...t,
+              audioClips: (t.audioClips ?? []).filter((c) => c.id !== clipId),
+            }
+      ),
+    }));
+  }, []);
+
   const handleAddVstTrack = useCallback(
     (plugin: VstPluginRef) => {
       const newTrackId = createId('trk');
+      const nextGlobal = mergeVstLibraries(globalVstLibraryRef.current, [plugin]);
+      globalVstLibraryRef.current = nextGlobal;
+      saveGlobalVstLibrary(nextGlobal);
+      setGlobalVstLibrary(nextGlobal);
+
       setState((prev) => {
-        const existsInLib = prev.vstLibrary.some(
-          (p) => p.id === plugin.id || p.path.toLowerCase() === plugin.path.toLowerCase()
-        );
-        const nextLibrary = existsInLib ? prev.vstLibrary : [...prev.vstLibrary, plugin];
         const sameNameCount = prev.tracks.filter((t) => t.vstPluginName === plugin.name).length + 1;
         const color = TRACK_COLORS[prev.tracks.length % TRACK_COLORS.length];
         const newTrack: Track = {
@@ -729,7 +1018,7 @@ export default function App() {
         };
         return {
           ...prev,
-          vstLibrary: nextLibrary,
+          vstLibrary: nextGlobal,
           tracks: [...prev.tracks, newTrack],
           selectedTrackId: newTrack.id,
           selectedClipId: null,
@@ -761,16 +1050,29 @@ export default function App() {
   );
 
   const handleAddVstToLibrary = useCallback((plugin: VstPluginRef) => {
-    setState((prev) => {
-      const existsInLib = prev.vstLibrary.some(
-        (p) => p.id === plugin.id || p.path.toLowerCase() === plugin.path.toLowerCase()
-      );
-      if (existsInLib) return prev;
-      return {
-        ...prev,
-        vstLibrary: [...prev.vstLibrary, plugin],
-      };
-    });
+    const nextGlobal = mergeVstLibraries(globalVstLibraryRef.current, [plugin]);
+    globalVstLibraryRef.current = nextGlobal;
+    saveGlobalVstLibrary(nextGlobal);
+    setGlobalVstLibrary(nextGlobal);
+    setState((prev) => ({
+      ...prev,
+      vstLibrary: nextGlobal,
+    }));
+  }, []);
+
+  const handleRemoveVstFromLibrary = useCallback((pluginId: string) => {
+    const target = globalVstLibraryRef.current.find((p) => p.id === pluginId);
+    const targetPath = target?.path?.toLowerCase() ?? '';
+    const nextGlobal = globalVstLibraryRef.current.filter(
+      (p) => p.id !== pluginId && (!targetPath || p.path.toLowerCase() !== targetPath)
+    );
+    globalVstLibraryRef.current = nextGlobal;
+    saveGlobalVstLibrary(nextGlobal);
+    setGlobalVstLibrary(nextGlobal);
+    setState((prev) => ({
+      ...prev,
+      vstLibrary: nextGlobal,
+    }));
   }, []);
 
   const handleRenameTrack = useCallback((trackId: string, name: string) => {
@@ -1089,6 +1391,10 @@ export default function App() {
   };
 
   const switchBottomTab = (tab: BottomDockTab) => {
+    if (!dockCollapsed && state.bottomTab === tab) {
+      setDockCollapsed(true);
+      return;
+    }
     setState((prev) => ({ ...prev, bottomTab: tab }));
     setDockCollapsed(false);
   };
@@ -1262,44 +1568,62 @@ export default function App() {
         onCheckForUpdates={() => runUpdateCheck(true)}
       />
 
-      {/* Main Arrangement / Track Scene */}
-      <TrackTimelineScene
-        tracks={state.tracks}
-        selectedTrackId={state.selectedTrackId}
-        selectedClipId={selectedClip?.id ?? null}
-        vstLibrary={state.vstLibrary}
-        playheadBeat={playheadBeat}
-        loopEnabled={state.loopEnabled}
-        loopStartBeat={state.loopStartBeat}
-        loopEndBeat={effectiveLoopEnd}
-        snapBeats={state.snapBeats}
-        totalBars={state.totalBars}
-        onSelectTrack={(trackId) =>
-          setState((prev) => {
-            const track = prev.tracks.find((t) => t.id === trackId);
-            return {
-              ...prev,
-              selectedTrackId: trackId,
-              selectedClipId: track?.clips[0]?.id ?? null,
-            };
-          })
-        }
-        onSelectClip={handleSelectClip}
-        onAddInstrumentTrack={handleAddInstrumentTrack}
-        onOpenAddVstModal={() => setAddVstOpen(true)}
-        onAddExistingVstTrack={handleAddVstTrack}
-        onRenameTrack={handleRenameTrack}
-        onUpdateTrack={handleUpdateTrack}
-        onDeleteTrack={handleDeleteTrack}
-        onCreateClipAt={handleCreateClipAt}
-        onMoveClip={handleMoveClip}
-        onResizeClip={handleResizeClip}
-        onLoopResizeClip={handleLoopResizeClip}
-        onDeleteClip={handleDeleteClip}
-        onSeekBeat={handleSeekBeat}
-        vstLoadStates={vstLoadStates}
-        onOpenVstWindow={(trackId) => void handleOpenVstWindow(trackId)}
-      />
+      {/* Main Arrangement / File Explorer + Track Scene */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        <FileExplorerSidebar
+          items={explorerItems}
+          onAddItems={handleAddExplorerItems}
+          onRemoveItem={handleRemoveExplorerItem}
+          onQuickAddAudioClip={handleQuickAddAudioClip}
+        />
+
+        <TrackTimelineScene
+          tracks={state.tracks}
+          selectedTrackId={state.selectedTrackId}
+          selectedClipId={selectedClip?.id ?? null}
+          vstLibrary={globalVstLibrary}
+          bpm={state.bpm}
+          isPlaying={isPlaying}
+          playheadBeat={playheadBeat}
+          scrollResetToken={scrollResetToken}
+          loopEnabled={state.loopEnabled}
+          loopStartBeat={state.loopStartBeat}
+          loopEndBeat={effectiveLoopEnd}
+          snapBeats={state.snapBeats}
+          totalBars={state.totalBars}
+          onSelectTrack={(trackId) =>
+            setState((prev) => {
+              const track = prev.tracks.find((t) => t.id === trackId);
+              return {
+                ...prev,
+                selectedTrackId: trackId,
+                selectedClipId: track?.clips[0]?.id ?? null,
+              };
+            })
+          }
+          onSelectClip={handleSelectClip}
+          onAddInstrumentTrack={handleAddInstrumentTrack}
+          onAddSoundTrack={handleAddSoundTrack}
+          onOpenAddVstModal={() => setAddVstOpen(true)}
+          onAddExistingVstTrack={handleAddVstTrack}
+          onRemoveVstFromLibrary={handleRemoveVstFromLibrary}
+          onRenameTrack={handleRenameTrack}
+          onUpdateTrack={handleUpdateTrack}
+          onDeleteTrack={handleDeleteTrack}
+          onCreateClipAt={handleCreateClipAt}
+          onMoveClip={handleMoveClip}
+          onResizeClip={handleResizeClip}
+          onLoopResizeClip={handleLoopResizeClip}
+          onDeleteClip={handleDeleteClip}
+          onDropAudioItem={handleDropAudioItem}
+          onMoveAudioClip={handleMoveAudioClip}
+          onResizeAudioClip={handleResizeAudioClip}
+          onDeleteAudioClip={handleDeleteAudioClip}
+          onSeekBeat={handleSeekBeat}
+          vstLoadStates={vstLoadStates}
+          onOpenVstWindow={(trackId) => void handleOpenVstWindow(trackId)}
+        />
+      </div>
 
       {/* Bottom Dock Resizer Handle */}
       <div
@@ -1325,7 +1649,11 @@ export default function App() {
                   : 'text-[#8E96A4] hover:text-[#ECEEF2]'
               }`}
             >
-              <Piano className="w-3.5 h-3.5 text-[#E88D3F]" />
+              {selectedTrack?.kind === 'audio' ? (
+                <AudioWaveform className="w-3.5 h-3.5 text-[#4FA686]" />
+              ) : (
+                <Piano className="w-3.5 h-3.5 text-[#E88D3F]" />
+              )}
               <span>Instrument</span>
             </button>
             <button
@@ -1382,21 +1710,33 @@ export default function App() {
         {!dockCollapsed && (
           <div className="flex-1 min-h-0 overflow-hidden bg-[#181B21]">
             {state.bottomTab === 'instrument' ? (
-              <InstrumentDock
-                track={selectedTrack}
-                hostStatus={hostStatus}
-                vstLoadState={selectedTrack ? vstLoadStates[selectedTrack.id] : undefined}
-                onUpdatePianoParams={handleUpdatePianoParams}
-                onUpdateVstParams={handleUpdateVstParams}
-                onNoteOn={handleNoteOn}
-                onNoteOff={handleNoteOff}
-                onOpenVstGuide={() => setVstHostModalOpen(true)}
-                onOpenVstWindow={(trackId) => void handleOpenVstWindow(trackId)}
-                onCloseVstWindow={handleCloseVstWindow}
-                onReloadVst={handleReloadVst}
-                onPanicVst={handlePanicVst}
-                onQuickAddInstrument={handleAddInstrumentTrack}
-              />
+              selectedTrack?.kind === 'audio' ? (
+                <SoundTrackDock
+                  track={selectedTrack}
+                  bpm={state.bpm}
+                  playheadBeat={playheadBeat}
+                  onAddRecordedClip={(trackId, item, startBeat) =>
+                    handleDropAudioItem(trackId, item, startBeat)
+                  }
+                  onDeleteAudioClip={handleDeleteAudioClip}
+                />
+              ) : (
+                <InstrumentDock
+                  track={selectedTrack}
+                  hostStatus={hostStatus}
+                  vstLoadState={selectedTrack ? vstLoadStates[selectedTrack.id] : undefined}
+                  onUpdatePianoParams={handleUpdatePianoParams}
+                  onUpdateVstParams={handleUpdateVstParams}
+                  onNoteOn={handleNoteOn}
+                  onNoteOff={handleNoteOff}
+                  onOpenVstGuide={() => setVstHostModalOpen(true)}
+                  onOpenVstWindow={(trackId) => void handleOpenVstWindow(trackId)}
+                  onCloseVstWindow={handleCloseVstWindow}
+                  onReloadVst={handleReloadVst}
+                  onPanicVst={handlePanicVst}
+                  onQuickAddInstrument={handleAddInstrumentTrack}
+                />
+              )
             ) : (
               <PianoRollEditor
                 track={selectedTrack}
@@ -1431,7 +1771,7 @@ export default function App() {
         onClose={() => setAddVstOpen(false)}
         hostStatus={hostStatus}
         onRetryHost={probeHost}
-        existingLibrary={state.vstLibrary}
+        existingLibrary={globalVstLibrary}
         onAddToLibrary={handleAddVstToLibrary}
       />
 

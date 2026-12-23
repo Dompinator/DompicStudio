@@ -1,5 +1,6 @@
-import { PianoParams, Track, VstPreviewParams } from '../types/daw';
+import { AudioClip, PianoParams, Track, VstPreviewParams } from '../types/daw';
 import { midiToFrequency } from '../utils/music';
+import { getDecodedAudioBuffer } from './audioStore';
 import { vstBridge, webMidiManager } from './vstBridge';
 
 interface ActiveVoice {
@@ -17,6 +18,8 @@ class StudioAudioEngine {
   private activeVoices = new Map<string, ActiveVoice>();
   private scheduledVoices = new Set<ActiveVoice>();
   private scheduledTimers = new Set<number>();
+  private activeAudioSources = new Set<AudioBufferSourceNode>();
+  private previewSource: AudioBufferSourceNode | null = null;
   private desktopHostConnected = false;
 
   setDesktopHostConnected(connected: boolean): void {
@@ -218,9 +221,109 @@ class StudioAudioEngine {
     this.scheduledVoices.forEach((voice) => voice.stop(true));
     this.scheduledVoices.clear();
 
+    this.activeAudioSources.forEach((src) => {
+      try {
+        src.stop();
+        src.disconnect();
+      } catch {
+        // Already stopped
+      }
+    });
+    this.activeAudioSources.clear();
+
     if (this.desktopHostConnected) {
       void vstBridge.panicAll();
     }
+  }
+
+  /**
+   * Schedules a Sound Track audio clip (.mp3, .wav, .ogg, or mic recording) synced to transport.
+   */
+  scheduleAudioClip(
+    track: Track,
+    clip: AudioClip,
+    startTime: number,
+    offsetSec: number,
+    playDurationSec: number
+  ): void {
+    if (track.muted || playDurationSec <= 0.01) return;
+    const ctx = this.ensureContext();
+    if (!this.compressor) return;
+    const targetNode = this.compressor;
+
+    void getDecodedAudioBuffer(clip.audioAssetId).then((buffer) => {
+      if (!buffer) return;
+      const now = ctx.currentTime;
+      const safeStart = Math.max(now + 0.002, startTime);
+      const lateSec = Math.max(0, now - startTime);
+      const safeOffset = Math.max(0, Math.min(buffer.duration - 0.01, offsetSec + lateSec));
+      const remaining = Math.min(playDurationSec - lateSec, buffer.duration - safeOffset);
+      if (remaining <= 0.01) return;
+
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+
+      const gain = ctx.createGain();
+      gain.gain.value = Math.max(0, Math.min(1, track.volume));
+
+      src.connect(gain);
+      gain.connect(targetNode);
+
+      this.activeAudioSources.add(src);
+      src.onended = () => {
+        this.activeAudioSources.delete(src);
+        try {
+          src.disconnect();
+          gain.disconnect();
+        } catch {
+          // Ignore disconnect errors
+        }
+      };
+
+      src.start(safeStart, safeOffset, remaining);
+    });
+  }
+
+  stopPreview(): void {
+    if (this.previewSource) {
+      try {
+        this.previewSource.stop();
+        this.previewSource.disconnect();
+      } catch {
+        // Already stopped
+      }
+      this.previewSource = null;
+    }
+  }
+
+  async previewAudioAsset(assetId: string, onEnded?: () => void): Promise<boolean> {
+    this.stopPreview();
+    const ctx = this.ensureContext();
+    if (!this.compressor) return false;
+    const buffer = await getDecodedAudioBuffer(assetId);
+    if (!buffer) return false;
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    const gain = ctx.createGain();
+    gain.gain.value = 0.85;
+    src.connect(gain);
+    gain.connect(this.compressor);
+    this.previewSource = src;
+    src.onended = () => {
+      if (this.previewSource === src) {
+        this.previewSource = null;
+      }
+      try {
+        src.disconnect();
+        gain.disconnect();
+      } catch {
+        // Ignore
+      }
+      onEnded?.();
+    };
+    src.start();
+    return true;
   }
 
   private spawnPianoVoice(

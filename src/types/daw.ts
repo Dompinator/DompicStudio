@@ -1,4 +1,4 @@
-export type TrackKind = 'instrument' | 'vst';
+export type TrackKind = 'instrument' | 'vst' | 'audio';
 
 export type InstrumentCategoryId = 'piano' | 'synths' | 'basses';
 
@@ -94,6 +94,18 @@ export function isClipLooped(clip: MidiClip): boolean {
   return getClipTotalBeats(clip) > clip.lengthBeats + 0.01;
 }
 
+export interface AudioClip {
+  id: string;
+  trackId: string;
+  audioAssetId: string; // Stored in IndexedDB binary audio store (never as base64 in Firestore)
+  name: string;
+  startBeat: number;
+  durationSec: number; // Full decoded source duration in seconds
+  offsetSec: number; // Trim start offset inside source audio
+  lengthBeats: number; // Displayed clip length on timeline (beats)
+  peaks: number[]; // Compact normalized 0..1 waveform envelope
+}
+
 export interface VstPluginRef {
   id: string;
   name: string;
@@ -139,6 +151,7 @@ export interface Track {
   pianoParams: PianoParams;
   vstParams: VstPreviewParams;
   clips: MidiClip[];
+  audioClips?: AudioClip[];
 }
 
 export interface DawState {
