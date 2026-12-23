@@ -21,6 +21,7 @@ class StudioAudioEngine {
   private activeAudioSources = new Set<AudioBufferSourceNode>();
   private previewSource: AudioBufferSourceNode | null = null;
   private desktopHostConnected = false;
+  private playbackGeneration = 0;
 
   setDesktopHostConnected(connected: boolean): void {
     this.desktopHostConnected = connected;
@@ -155,15 +156,18 @@ class StudioAudioEngine {
     const safeDur = Math.max(0.05, durationSec);
 
     if (track.kind === 'vst') {
+      const gen = this.playbackGeneration;
       if (this.desktopHostConnected) {
         const onDelay = Math.max(0, (safeStart - ctx.currentTime) * 1000);
         const offDelay = Math.max(onDelay + 25, onDelay + safeDur * 1000);
         const t1 = window.setTimeout(() => {
           this.scheduledTimers.delete(t1);
+          if (gen !== this.playbackGeneration) return;
           void vstBridge.sendMidiNote(track.id, pitch, velocity, true, track.vstParams.midiChannel);
         }, onDelay);
         const t2 = window.setTimeout(() => {
           this.scheduledTimers.delete(t2);
+          if (gen !== this.playbackGeneration) return;
           void vstBridge.sendMidiNote(track.id, pitch, 0, false, track.vstParams.midiChannel);
         }, offDelay);
         this.scheduledTimers.add(t1);
@@ -174,10 +178,12 @@ class StudioAudioEngine {
         const offDelay = Math.max(onDelay + 25, onDelay + safeDur * 1000);
         const t1 = window.setTimeout(() => {
           this.scheduledTimers.delete(t1);
+          if (gen !== this.playbackGeneration) return;
           webMidiManager.sendNoteOn(track.vstParams.midiOutputId, pitch, velocity, track.vstParams.midiChannel);
         }, onDelay);
         const t2 = window.setTimeout(() => {
           this.scheduledTimers.delete(t2);
+          if (gen !== this.playbackGeneration) return;
           webMidiManager.sendNoteOff(track.vstParams.midiOutputId, pitch, track.vstParams.midiChannel);
         }, offDelay);
         this.scheduledTimers.add(t1);
@@ -212,6 +218,7 @@ class StudioAudioEngine {
   }
 
   stopAllVoices(): void {
+    this.playbackGeneration += 1;
     this.scheduledTimers.forEach((id) => window.clearTimeout(id));
     this.scheduledTimers.clear();
 

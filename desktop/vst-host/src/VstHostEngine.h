@@ -33,21 +33,26 @@ class PluginEditorWindow : public juce::DocumentWindow,
 public:
     using MidiCallback = std::function<void (int note, int velocity, bool isNoteOn)>;
     using PanicCallback = std::function<void ()>;
+    using SaveStateCallback = std::function<void ()>;
 
     PluginEditorWindow (const juce::String& title,
                         std::unique_ptr<juce::AudioProcessorEditor> editor,
                         MidiCallback onMidi,
-                        PanicCallback onPanic);
+                        PanicCallback onPanic,
+                        SaveStateCallback onSaveState = {});
     ~PluginEditorWindow() override;
 
     void closeButtonPressed() override;
     void activeWindowStatusChanged() override;
     void bringEditorToFront();
+    void setEmbeddedBounds (int x, int y, int width, int height);
     void releaseHeldKeys();
 
 private:
     class ToolbarComponent;
     class ContainerComponent;
+
+    bool embeddedMode = false;
 
     void timerCallback() override;
     void setKeysToMidiEnabled (bool enabled);
@@ -56,6 +61,7 @@ private:
 
     MidiCallback midiCallback;
     PanicCallback panicCallback;
+    SaveStateCallback saveStateCallback;
 
     std::atomic<bool> keysToMidiEnabled { true };
     std::atomic<bool> pinnedOnTop { true };
@@ -68,11 +74,13 @@ private:
 struct TrackSlot
 {
     juce::String trackId;
+    juce::String projectId;
     juce::String pluginPath;
     std::unique_ptr<juce::AudioPluginInstance> instance;
     std::unique_ptr<PluginEditorWindow> editorWindow;
     juce::Point<int> lastWindowPos { -1, -1 };
     juce::MidiBuffer pendingMidi;
+    std::set<int> activeNotes; // (channel << 8) | pitch, guarded by midiLock
     juce::CriticalSection midiLock;
     std::atomic<float> volume { 0.8f };
     std::atomic<bool> muted { false };
@@ -92,8 +100,15 @@ public:
     std::vector<LoadedTrackInfo> getLoadedTracks() const;
     bool loadPluginOnTrack (const juce::String& trackId,
                             const juce::String& pluginPath,
+                            const juce::String& projectId,
                             juce::String& pluginNameOut,
+                            bool& stateRestoredOut,
                             juce::String& errorOut);
+    bool saveTrackState (const juce::String& trackId,
+                         const juce::String& projectIdOverride,
+                         int& bytesWrittenOut);
+    int saveAllTrackStates (const juce::String& projectIdOverride = {});
+    bool deleteTrackState (const juce::String& projectId, const juce::String& trackId);
     void removePluginOnTrack (const juce::String& trackId);
     void clearAllTracks();
     bool openEditorForTrack (const juce::String& trackId);

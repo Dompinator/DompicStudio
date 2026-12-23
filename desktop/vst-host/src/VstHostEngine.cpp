@@ -64,6 +64,108 @@ const std::vector<KeyMidiMapping>& getKeyMappings()
 }
 
 constexpr int kToolbarHeight = 32;
+
+juce::String sanitizeStateSegment (const juce::String& raw)
+{
+    juce::String out;
+    for (int i = 0; i < raw.length(); ++i)
+    {
+        const auto c = raw[i];
+        if ((c >= 'a' && c <= 'z')
+            || (c >= 'A' && c <= 'Z')
+            || (c >= '0' && c <= '9')
+            || c == '_'
+            || c == '-')
+        {
+            out << c;
+        }
+        else
+        {
+            out << '_';
+        }
+    }
+    return out.isNotEmpty() ? out.substring (0, 120) : "default";
+}
+
+juce::File getStateFileForTrack (const juce::String& projectId, const juce::String& trackId)
+{
+    auto baseDir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                       .getChildFile ("DompicSTUDIO")
+                       .getChildFile ("vst-states")
+                       .getChildFile (sanitizeStateSegment (projectId));
+    return baseDir.getChildFile (sanitizeStateSegment (trackId) + ".vststate");
+}
+
+bool writeInstanceStateToFile (juce::AudioPluginInstance& instance,
+                               const juce::File& targetFile,
+                               int& bytesWrittenOut)
+{
+    bytesWrittenOut = 0;
+    try
+    {
+        juce::MemoryBlock stateBlock;
+        instance.getStateInformation (stateBlock);
+        if (stateBlock.getSize() == 0)
+            return false;
+
+        auto parent = targetFile.getParentDirectory();
+        if (! parent.exists() && ! parent.createDirectory())
+            return false;
+
+        if (! targetFile.replaceWithData (stateBlock.getData(), stateBlock.getSize()))
+            return false;
+
+        bytesWrittenOut = (int) stateBlock.getSize();
+        return true;
+    }
+    catch (...)
+    {
+        juce::Logger::writeToLog ("Failed saving VST3 state to: " + targetFile.getFullPathName());
+        return false;
+    }
+}
+
+bool restoreInstanceStateFromFile (juce::AudioPluginInstance& instance,
+                                   const juce::File& sourceFile)
+{
+    if (! sourceFile.existsAsFile() || sourceFile.getSize() <= 0)
+        return false;
+
+    try
+    {
+        juce::MemoryBlock stateBlock;
+        if (! sourceFile.loadFileAsData (stateBlock) || stateBlock.getSize() == 0)
+            return false;
+
+        instance.setStateInformation (stateBlock.getData(), (int) stateBlock.getSize());
+        instance.updateHostDisplay();
+        return true;
+    }
+    catch (...)
+    {
+        juce::Logger::writeToLog ("Failed restoring VST3 state from: " + sourceFile.getFullPathName());
+        return false;
+    }
+}
+
+void emitAllNotesOffLocked (TrackSlot& slot)
+{
+    slot.pendingMidi.clear();
+    // Send explicit noteOff for every pitch we previously turned on (required by Vital & other synths)
+    for (int key : slot.activeNotes)
+    {
+        const int ch = juce::jlimit (1, 16, (key >> 8) & 0xff);
+        const int pitch = juce::jlimit (0, 127, key & 0xff);
+        slot.pendingMidi.addEvent (juce::MidiMessage::noteOff (ch, pitch), 0);
+    }
+    slot.activeNotes.clear();
+    for (int ch = 1; ch <= 16; ++ch)
+    {
+        slot.pendingMidi.addEvent (juce::MidiMessage::controllerEvent (ch, 64, 0), 0);  // Sustain off
+        slot.pendingMidi.addEvent (juce::MidiMessage::allNotesOff (ch), 0);             // CC 123
+        slot.pendingMidi.addEvent (juce::MidiMessage::allSoundOff (ch), 0);             // CC 120
+    }
+}
 } // namespace
 
 //==============================================================================
@@ -214,12 +316,14 @@ private:
 PluginEditorWindow::PluginEditorWindow (const juce::String& title,
                                         std::unique_ptr<juce::AudioProcessorEditor> editor,
                                         MidiCallback onMidi,
-                                        PanicCallback onPanic)
+                                        PanicCallback onPanic,
+                                        SaveStateCallback onSaveState)
     : DocumentWindow (title,
                       juce::Colour (0xff14171d),
                       juce::DocumentWindow::allButtons),
       midiCallback (std::move (onMidi)),
-      panicCallback (std::move (onPanic))
+      panicCallback (std::move (onPanic)),
+      saveStateCallback (std::move (onSaveState))
 {
     const bool pluginResizable = editor != nullptr && editor->isResizable();
     auto container = std::make_unique<ContainerComponent> (*this, std::move (editor));
@@ -255,6 +359,8 @@ PluginEditorWindow::~PluginEditorWindow()
 void PluginEditorWindow::closeButtonPressed()
 {
     releaseHeldKeys();
+    if (saveStateCallback)
+        saveStateCallback();
     setVisible (false);
 }
 
@@ -396,6 +502,7 @@ VstHostEngine::VstHostEngine()
 VstHostEngine::~VstHostEngine()
 {
     deviceManager.removeAudioCallback (this);
+    saveAllTrackStates();
     clearAllTracks();
 }
 
@@ -485,22 +592,26 @@ std::vector<LoadedTrackInfo> VstHostEngine::getLoadedTracks() const
 
 bool VstHostEngine::loadPluginOnTrack (const juce::String& trackId,
                                        const juce::String& pluginPath,
+                                       const juce::String& projectId,
                                        juce::String& pluginNameOut,
+                                       bool& stateRestoredOut,
                                        juce::String& errorOut)
 {
+    stateRestoredOut = false;
     if (trackId.isEmpty() || pluginPath.isEmpty())
     {
         errorOut = "Missing trackId or plugin path.";
         return false;
     }
 
-    // Reuse already-loaded identical plugin on this track to avoid flicker/re-init
+    // Reuse already-loaded identical plugin on this track for the same project
     {
         const juce::ScopedLock sl (tracksLock);
         auto existing = tracks.find (trackId);
         if (existing != tracks.end()
             && existing->second->instance != nullptr
-            && existing->second->pluginPath.equalsIgnoreCase (pluginPath))
+            && existing->second->pluginPath.equalsIgnoreCase (pluginPath)
+            && (projectId.isEmpty() || existing->second->projectId == projectId))
         {
             pluginNameOut = existing->second->instance->getName();
             return true;
@@ -563,9 +674,17 @@ bool VstHostEngine::loadPluginOnTrack (const juce::String& trackId,
         instance->setRateAndBufferSizeDetails (sr, bs);
         instance->prepareToPlay (sr, bs);
 
+        // Restore saved plugin preset/patch BEFORE inserting into tracks or opening editor UI
+        if (projectId.isNotEmpty())
+        {
+            auto stateFile = getStateFileForTrack (projectId, trackId);
+            stateRestoredOut = restoreInstanceStateFromFile (*instance, stateFile);
+        }
+
         const int procChannels = juce::jmax (2, juce::jmax (instance->getTotalNumInputChannels(), instance->getTotalNumOutputChannels()));
         auto slot = std::make_unique<TrackSlot>();
         slot->trackId = trackId;
+        slot->projectId = projectId;
         slot->pluginPath = pluginPath;
         pluginNameOut = instance->getName();
         slot->instance = std::move (instance);
@@ -581,6 +700,54 @@ bool VstHostEngine::loadPluginOnTrack (const juce::String& trackId,
         errorOut = "Unexpected error while loading VST3 plugin: " + pluginPath;
         return false;
     }
+}
+
+bool VstHostEngine::saveTrackState (const juce::String& trackId,
+                                    const juce::String& projectIdOverride,
+                                    int& bytesWrittenOut)
+{
+    bytesWrittenOut = 0;
+    const juce::ScopedLock sl (tracksLock);
+    auto it = tracks.find (trackId);
+    if (it == tracks.end() || it->second->instance == nullptr)
+        return false;
+
+    auto& slot = *it->second;
+    const juce::String pid = projectIdOverride.isNotEmpty() ? projectIdOverride : slot.projectId;
+    if (pid.isEmpty())
+        return false;
+
+    slot.projectId = pid;
+    return writeInstanceStateToFile (*slot.instance, getStateFileForTrack (pid, trackId), bytesWrittenOut);
+}
+
+int VstHostEngine::saveAllTrackStates (const juce::String& projectIdOverride)
+{
+    int savedCount = 0;
+    const juce::ScopedLock sl (tracksLock);
+    for (auto& [trackId, slot] : tracks)
+    {
+        if (slot->instance == nullptr)
+            continue;
+        const juce::String pid = projectIdOverride.isNotEmpty() ? projectIdOverride : slot->projectId;
+        if (pid.isEmpty())
+            continue;
+        slot->projectId = pid;
+        int bytes = 0;
+        if (writeInstanceStateToFile (*slot->instance, getStateFileForTrack (pid, trackId), bytes))
+            ++savedCount;
+    }
+    return savedCount;
+}
+
+bool VstHostEngine::deleteTrackState (const juce::String& projectId, const juce::String& trackId)
+{
+    if (projectId.isEmpty() || trackId.isEmpty())
+        return false;
+    auto file = getStateFileForTrack (projectId, trackId);
+    if (file.existsAsFile())
+        return file.deleteFile();
+    return true;
 }
 
 void VstHostEngine::removePluginOnTrack (const juce::String& trackId)
@@ -625,6 +792,10 @@ bool VstHostEngine::openEditorForTrack (const juce::String& trackId)
                 },
                 [this, idCopy]() {
                     allNotesOff (idCopy);
+                },
+                [this, idCopy]() {
+                    int bytes = 0;
+                    saveTrackState (idCopy, {}, bytes);
                 });
 
             if (slot.lastWindowPos.x >= 0 && slot.lastWindowPos.y >= 0)
@@ -652,6 +823,13 @@ bool VstHostEngine::closeEditorForTrack (const juce::String& trackId)
         it->second->editorWindow->releaseHeldKeys();
         it->second->editorWindow->setVisible (false);
     }
+    if (it->second->instance != nullptr && it->second->projectId.isNotEmpty())
+    {
+        int bytes = 0;
+        writeInstanceStateToFile (*it->second->instance,
+                                  getStateFileForTrack (it->second->projectId, trackId),
+                                  bytes);
+    }
     return true;
 }
 
@@ -671,13 +849,20 @@ bool VstHostEngine::syncEmbeddedEditor (const juce::String& trackId,
 void VstHostEngine::hideAllEditors()
 {
     const juce::ScopedLock sl (tracksLock);
-    for (auto& [_, slot] : tracks)
+    for (auto& [trackId, slot] : tracks)
     {
         if (slot->editorWindow != nullptr)
         {
             slot->lastWindowPos = slot->editorWindow->getPosition();
             slot->editorWindow->releaseHeldKeys();
             slot->editorWindow->setVisible (false);
+        }
+        if (slot->instance != nullptr && slot->projectId.isNotEmpty())
+        {
+            int bytes = 0;
+            writeInstanceStateToFile (*slot->instance,
+                                      getStateFileForTrack (slot->projectId, trackId),
+                                      bytes);
         }
     }
 }
@@ -690,12 +875,7 @@ void VstHostEngine::allNotesOff (const juce::String& trackId)
         return;
 
     const juce::ScopedLock ml (it->second->midiLock);
-    it->second->pendingMidi.clear();
-    for (int ch = 1; ch <= 16; ++ch)
-    {
-        it->second->pendingMidi.addEvent (juce::MidiMessage::controllerEvent (ch, 64, 0), 0);
-        it->second->pendingMidi.addEvent (juce::MidiMessage::allNotesOff (ch), 0);
-    }
+    emitAllNotesOffLocked (*it->second);
 }
 
 void VstHostEngine::allNotesOffAll()
@@ -704,12 +884,7 @@ void VstHostEngine::allNotesOffAll()
     for (auto& [_, slot] : tracks)
     {
         const juce::ScopedLock ml (slot->midiLock);
-        slot->pendingMidi.clear();
-        for (int ch = 1; ch <= 16; ++ch)
-        {
-            slot->pendingMidi.addEvent (juce::MidiMessage::controllerEvent (ch, 64, 0), 0);
-            slot->pendingMidi.addEvent (juce::MidiMessage::allNotesOff (ch), 0);
-        }
+        emitAllNotesOffLocked (*slot);
     }
 }
 
@@ -733,12 +908,27 @@ void VstHostEngine::pushMidiNote (const juce::String& trackId, int note, int vel
 
     auto safeNote = juce::jlimit (0, 127, note);
     auto safeChan = juce::jlimit (1, 16, channel);
-    auto msg = isNoteOn
-                   ? juce::MidiMessage::noteOn (safeChan, safeNote, (juce::uint8) juce::jlimit (1, 127, velocity))
-                   : juce::MidiMessage::noteOff (safeChan, safeNote);
+    const int noteKey = (safeChan << 8) | safeNote;
 
     const juce::ScopedLock ml (it->second->midiLock);
-    it->second->pendingMidi.addEvent (msg, 0);
+    if (isNoteOn)
+    {
+        // Cleanly cut any still-active voice on the exact same pitch before re-triggering
+        int onSamplePos = 0;
+        if (it->second->activeNotes.count (noteKey) > 0)
+        {
+            it->second->pendingMidi.addEvent (juce::MidiMessage::noteOff (safeChan, safeNote), 0);
+            onSamplePos = 1;
+        }
+        it->second->activeNotes.insert (noteKey);
+        it->second->pendingMidi.addEvent (
+            juce::MidiMessage::noteOn (safeChan, safeNote, (juce::uint8) juce::jlimit (1, 127, velocity)), onSamplePos);
+    }
+    else
+    {
+        it->second->activeNotes.erase (noteKey);
+        it->second->pendingMidi.addEvent (juce::MidiMessage::noteOff (safeChan, safeNote), 0);
+    }
 }
 
 void VstHostEngine::setTransport (bool playing, double bpm, double positionBeats)

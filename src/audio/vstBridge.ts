@@ -46,7 +46,93 @@ export interface LoadedVstTrack {
 export interface LoadPluginResult {
   ok: boolean;
   pluginName?: string;
+  stateRestored?: boolean;
   error?: string;
+}
+
+type MidiQueueEvent =
+  | { type: 'panic'; trackId: string }
+  | { type: 'note'; trackId: string; note: number; velocity: number; isNoteOn: boolean; channel: number };
+
+const midiQueue: MidiQueueEvent[] = [];
+let midiQueueFlushing = false;
+let batchEndpointSupported: boolean | null = null;
+
+async function flushMidiQueue(): Promise<void> {
+  if (midiQueueFlushing) return;
+  midiQueueFlushing = true;
+  try {
+    while (midiQueue.length > 0) {
+      const batch = midiQueue.splice(0, 64);
+
+      if (batchEndpointSupported !== false) {
+        const res = await fetchJson<{ ok: boolean }>(
+          '/api/track/midi-batch',
+          {
+            method: 'POST',
+            body: JSON.stringify({ events: batch }),
+          },
+          1000
+        );
+        if (res?.ok) {
+          batchEndpointSupported = true;
+          continue;
+        }
+        // Only mark unsupported if host replied with { ok: false }; otherwise keep trying next time
+        if (res && res.ok === false) {
+          batchEndpointSupported = false;
+        }
+      }
+
+      // Sequential fallback for older sidecar builds (still strictly FIFO ordered!)
+      for (const ev of batch) {
+        if (ev.type === 'panic') {
+          await fetchJson(
+            '/api/track/panic',
+            {
+              method: 'POST',
+              body: JSON.stringify(ev.trackId ? { trackId: ev.trackId } : {}),
+            },
+            600
+          );
+        } else {
+          await fetchJson(
+            '/api/track/midi',
+            {
+              method: 'POST',
+              body: JSON.stringify({
+                trackId: ev.trackId,
+                note: ev.note,
+                velocity: ev.velocity,
+                isNoteOn: ev.isNoteOn,
+                channel: ev.channel,
+              }),
+            },
+            600
+          );
+        }
+      }
+    }
+  } finally {
+    midiQueueFlushing = false;
+    if (midiQueue.length > 0) {
+      void flushMidiQueue();
+    }
+  }
+}
+
+function enqueueMidiEvent(ev: MidiQueueEvent): void {
+  if (ev.type === 'panic') {
+    // Drop stale pending noteOn messages targeting the same scope so panic wins cleanly
+    for (let i = midiQueue.length - 1; i >= 0; i--) {
+      const item = midiQueue[i];
+      if (item.type === 'note' && (!ev.trackId || item.trackId === ev.trackId)) {
+        midiQueue.splice(i, 1);
+      }
+    }
+  }
+  midiQueue.push(ev);
+  void flushMidiQueue();
 }
 
 export const vstBridge = {
@@ -76,12 +162,12 @@ export const vstBridge = {
     return data?.tracks ?? [];
   },
 
-  async loadPlugin(trackId: string, path: string): Promise<LoadPluginResult> {
-    const res = await fetchJson<{ ok: boolean; pluginName?: string; error?: string }>(
+  async loadPlugin(trackId: string, path: string, projectId = ''): Promise<LoadPluginResult> {
+    const res = await fetchJson<{ ok: boolean; pluginName?: string; stateRestored?: boolean; error?: string }>(
       '/api/track/load-plugin',
       {
         method: 'POST',
-        body: JSON.stringify({ trackId, path }),
+        body: JSON.stringify({ trackId, path, projectId }),
       },
       22000
     );
@@ -91,8 +177,45 @@ export const vstBridge = {
     return {
       ok: Boolean(res.ok),
       pluginName: res.pluginName,
+      stateRestored: res.stateRestored,
       error: res.error,
     };
+  },
+
+  async saveTrackState(trackId: string, projectId = ''): Promise<boolean> {
+    const res = await fetchJson<{ ok: boolean; bytes?: number }>(
+      '/api/track/save-state',
+      {
+        method: 'POST',
+        body: JSON.stringify({ trackId, projectId }),
+      },
+      10000
+    );
+    return Boolean(res?.ok);
+  },
+
+  async saveAllStates(projectId = ''): Promise<number> {
+    const res = await fetchJson<{ ok: boolean; savedCount?: number }>(
+      '/api/tracks/save-states',
+      {
+        method: 'POST',
+        body: JSON.stringify({ projectId }),
+      },
+      15000
+    );
+    return res?.savedCount ?? 0;
+  },
+
+  async deleteTrackState(projectId: string, trackId: string): Promise<void> {
+    if (!projectId || !trackId) return;
+    await fetchJson(
+      '/api/track/delete-state',
+      {
+        method: 'POST',
+        body: JSON.stringify({ projectId, trackId }),
+      },
+      2000
+    );
   },
 
   async removePlugin(trackId: string): Promise<boolean> {
@@ -104,6 +227,7 @@ export const vstBridge = {
   },
 
   async clearAllPlugins(): Promise<boolean> {
+    midiQueue.length = 0;
     const res = await fetchJson<{ ok: boolean }>('/api/tracks/clear', { method: 'POST' }, 4000);
     return Boolean(res?.ok);
   },
@@ -163,18 +287,11 @@ export const vstBridge = {
   },
 
   async panicTrack(trackId: string): Promise<void> {
-    await fetchJson(
-      '/api/track/panic',
-      {
-        method: 'POST',
-        body: JSON.stringify({ trackId }),
-      },
-      500
-    );
+    enqueueMidiEvent({ type: 'panic', trackId });
   },
 
   async panicAll(): Promise<void> {
-    await fetchJson('/api/track/panic', { method: 'POST', body: JSON.stringify({}) }, 500);
+    enqueueMidiEvent({ type: 'panic', trackId: '' });
   },
 
   async setTrackVolume(trackId: string, volume: number, muted: boolean): Promise<void> {
@@ -185,10 +302,7 @@ export const vstBridge = {
   },
 
   async sendMidiNote(trackId: string, note: number, velocity: number, isNoteOn: boolean, channel = 1): Promise<void> {
-    await fetchJson('/api/track/midi', {
-      method: 'POST',
-      body: JSON.stringify({ trackId, note, velocity, isNoteOn, channel }),
-    }, 250);
+    enqueueMidiEvent({ type: 'note', trackId, note, velocity, isNoteOn, channel });
   },
 
   async setTransport(playing: boolean, bpm: number, positionBeats: number): Promise<void> {

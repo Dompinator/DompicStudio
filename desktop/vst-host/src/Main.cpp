@@ -194,22 +194,74 @@ private:
         {
             auto trackId = body.getProperty ("trackId", "").toString();
             auto pluginPath = body.getProperty ("path", "").toString();
+            auto projectId = body.getProperty ("projectId", "").toString();
             bool ok = false;
+            bool stateRestored = false;
             juce::String pluginName;
             juce::String errMsg;
 
             juce::WaitableEvent done;
             juce::MessageManager::callAsync ([&]() {
-                ok = engine.loadPluginOnTrack (trackId, pluginPath, pluginName, errMsg);
+                ok = engine.loadPluginOnTrack (trackId, pluginPath, projectId, pluginName, stateRestored, errMsg);
                 done.signal();
             });
             done.wait (20000);
 
             d->setProperty ("ok", ok);
             if (ok)
+            {
                 d->setProperty ("pluginName", pluginName);
+                d->setProperty ("stateRestored", stateRestored);
+            }
             else
+            {
                 d->setProperty ("error", errMsg.isNotEmpty() ? errMsg : "Timed out loading VST3 plugin.");
+            }
+            return obj;
+        }
+
+        if (method == "POST" && path == "/api/track/save-state")
+        {
+            auto trackId = body.getProperty ("trackId", "").toString();
+            auto projectId = body.getProperty ("projectId", "").toString();
+            bool ok = false;
+            int bytes = 0;
+
+            juce::WaitableEvent done;
+            juce::MessageManager::callAsync ([&]() {
+                ok = engine.saveTrackState (trackId, projectId, bytes);
+                done.signal();
+            });
+            done.wait (10000);
+
+            d->setProperty ("ok", ok);
+            d->setProperty ("bytes", bytes);
+            return obj;
+        }
+
+        if (method == "POST" && path == "/api/tracks/save-states")
+        {
+            auto projectId = body.getProperty ("projectId", "").toString();
+            int savedCount = 0;
+
+            juce::WaitableEvent done;
+            juce::MessageManager::callAsync ([&]() {
+                savedCount = engine.saveAllTrackStates (projectId);
+                done.signal();
+            });
+            done.wait (15000);
+
+            d->setProperty ("ok", true);
+            d->setProperty ("savedCount", savedCount);
+            return obj;
+        }
+
+        if (method == "POST" && path == "/api/track/delete-state")
+        {
+            auto projectId = body.getProperty ("projectId", "").toString();
+            auto trackId = body.getProperty ("trackId", "").toString();
+            bool ok = engine.deleteTrackState (projectId, trackId);
+            d->setProperty ("ok", ok);
             return obj;
         }
 
@@ -320,6 +372,36 @@ private:
             bool isOn = bool (body.getProperty ("isNoteOn", true));
             int ch = int (body.getProperty ("channel", 1));
             engine.pushMidiNote (trackId, note, vel, isOn, ch);
+            d->setProperty ("ok", true);
+            return obj;
+        }
+
+        if (method == "POST" && path == "/api/track/midi-batch")
+        {
+            auto eventsVar = body.getProperty ("events", juce::var());
+            if (auto* arr = eventsVar.getArray())
+            {
+                for (const auto& ev : *arr)
+                {
+                    auto type = ev.getProperty ("type", "note").toString();
+                    auto trackId = ev.getProperty ("trackId", "").toString();
+                    if (type == "panic")
+                    {
+                        if (trackId.isNotEmpty())
+                            engine.allNotesOff (trackId);
+                        else
+                            engine.allNotesOffAll();
+                    }
+                    else
+                    {
+                        int note = int (ev.getProperty ("note", 60));
+                        int vel = int (ev.getProperty ("velocity", 100));
+                        bool isOn = bool (ev.getProperty ("isNoteOn", true));
+                        int ch = int (ev.getProperty ("channel", 1));
+                        engine.pushMidiNote (trackId, note, vel, isOn, ch);
+                    }
+                }
+            }
             d->setProperty ("ok", true);
             return obj;
         }

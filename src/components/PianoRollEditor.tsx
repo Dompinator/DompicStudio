@@ -65,6 +65,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
   const justDraggedRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const hasCenteredRef = useRef(false);
+  const activeKeyPitchRef = useRef<number | null>(null);
 
   const pitches = useMemo(() => {
     const arr: number[] = [];
@@ -331,9 +332,22 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
                 <button
                   key={pitch}
                   type="button"
-                  onPointerDown={() => onAuditionNoteOn(track, pitch)}
-                  onPointerUp={() => onAuditionNoteOff(track, pitch)}
-                  onPointerLeave={() => onAuditionNoteOff(track, pitch)}
+                  onPointerDown={() => {
+                    activeKeyPitchRef.current = pitch;
+                    onAuditionNoteOn(track, pitch);
+                  }}
+                  onPointerUp={() => {
+                    if (activeKeyPitchRef.current === pitch) {
+                      activeKeyPitchRef.current = null;
+                      onAuditionNoteOff(track, pitch);
+                    }
+                  }}
+                  onPointerLeave={() => {
+                    if (activeKeyPitchRef.current === pitch) {
+                      activeKeyPitchRef.current = null;
+                      onAuditionNoteOff(track, pitch);
+                    }
+                  }}
                   className={`w-full px-1.5 flex items-center justify-end text-[10px] font-mono border-b border-[#232730] transition-colors ${
                     black
                       ? 'bg-[#1D2129] text-[#7D8594] hover:bg-[#292F3B]'

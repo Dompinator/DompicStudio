@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { User, onAuthStateChanged, signOut } from 'firebase/auth';
-import { Piano, Sliders, ChevronDown, ChevronUp, AudioWaveform } from 'lucide-react';
+import { Piano, Sliders, ChevronDown, ChevronUp, AudioWaveform, Plug } from 'lucide-react';
 import {
   AudioClip,
   BEATS_PER_BAR,
@@ -155,6 +155,8 @@ export default function App() {
   const lastUpdateCheckRef = useRef<number>(0);
   const globalVstLibraryRef = useRef<VstPluginRef[]>(globalVstLibrary);
   globalVstLibraryRef.current = globalVstLibrary;
+  const activeProjectIdRef = useRef<string | null>(activeProjectId);
+  activeProjectIdRef.current = activeProjectId;
 
   useEffect(() => {
     saveExplorerItems(explorerItems);
@@ -435,10 +437,11 @@ export default function App() {
 
   // Load a single VST3 track into the native Windows sidecar and record its live status
   const loadSingleVstTrack = useCallback(
-    async (track: Track, openEditorAfterLoad = false): Promise<boolean> => {
+    async (track: Track, openEditorAfterLoad = false, projectIdOverride?: string): Promise<boolean> => {
       if (track.kind !== 'vst' || !track.vstPluginPath) return false;
+      const pid = projectIdOverride ?? activeProjectIdRef.current ?? '';
       setVstLoadStates((prev) => ({ ...prev, [track.id]: { status: 'loading' } }));
-      const res = await vstBridge.loadPlugin(track.id, track.vstPluginPath);
+      const res = await vstBridge.loadPlugin(track.id, track.vstPluginPath, pid);
       if (res.ok) {
         await vstBridge.setTrackVolume(track.id, track.volume, track.muted);
         setVstLoadStates((prev) => ({ ...prev, [track.id]: { status: 'loaded' } }));
@@ -456,7 +459,7 @@ export default function App() {
     []
   );
 
-  // Automatically reload ALL VST3 tracks whenever a project is opened or the host connects
+  // Automatically reload ALL VST3 tracks (with saved preset state) whenever a project opens or host connects
   useEffect(() => {
     if (!hostStatus.connected || !activeProjectId) {
       if (!activeProjectId) {
@@ -467,6 +470,7 @@ export default function App() {
 
     if (loadedProjectHostRef.current === activeProjectId) return;
     loadedProjectHostRef.current = activeProjectId;
+    const targetProjectId = activeProjectId;
 
     const vstTracks = stateRef.current.tracks.filter(
       (t) => t.kind === 'vst' && Boolean(t.vstPluginPath)
@@ -490,7 +494,7 @@ export default function App() {
       // Load sequentially to keep the JUCE message thread responsive
       for (const t of vstTracks) {
         if (cancelled) break;
-        await loadSingleVstTrack(t, false);
+        await loadSingleVstTrack(t, false, targetProjectId);
       }
     })();
 
@@ -498,6 +502,41 @@ export default function App() {
       cancelled = true;
     };
   }, [activeProjectId, hostStatus.connected, loadSingleVstTrack]);
+
+  // Periodically auto-save all loaded VST3 plugin presets (Vital, Serum, etc.) to disk
+  useEffect(() => {
+    if (!hostStatus.connected || !activeProjectId) return;
+    const pid = activeProjectId;
+
+    const flushStates = () => {
+      const hasVst = stateRef.current.tracks.some((t) => t.kind === 'vst');
+      if (!hasVst) return;
+      void vstBridge.saveAllStates(pid);
+    };
+
+    const interval = window.setInterval(flushStates, 8000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushStates();
+      }
+    };
+    const onBeforeUnload = () => {
+      const hasVst = stateRef.current.tracks.some((t) => t.kind === 'vst');
+      if (!hasVst || typeof navigator.sendBeacon !== 'function') return;
+      navigator.sendBeacon(
+        'http://127.0.0.1:47321/api/tracks/save-states',
+        new Blob([JSON.stringify({ projectId: pid })], { type: 'application/json' })
+      );
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [hostStatus.connected, activeProjectId]);
 
   // Selected track & clip memoized
   const selectedTrack = useMemo(
@@ -1022,10 +1061,9 @@ export default function App() {
           tracks: [...prev.tracks, newTrack],
           selectedTrackId: newTrack.id,
           selectedClipId: null,
-          bottomTab: 'instrument',
         };
       });
-      setDockCollapsed(false);
+      setDockCollapsed((prev) => (stateRef.current.bottomTab === 'midi' ? prev : true));
 
       if (hostStatus.connected) {
         const trackToLoad: Track = {
@@ -1100,6 +1138,10 @@ export default function App() {
     (trackId: string) => {
       if (hostStatus.connected) {
         void vstBridge.removePlugin(trackId);
+        const pid = activeProjectIdRef.current ?? '';
+        if (pid) {
+          void vstBridge.deleteTrackState(pid, trackId);
+        }
       }
       setVstLoadStates((prev) => {
         if (!(trackId in prev)) return prev;
@@ -1159,7 +1201,11 @@ export default function App() {
       }
       const track = stateRef.current.tracks.find((t) => t.id === trackId);
       if (!track || track.kind !== 'vst') return;
-      void vstBridge.removePlugin(trackId).then(() => loadSingleVstTrack(track, false));
+      const pid = activeProjectIdRef.current ?? '';
+      void vstBridge
+        .saveTrackState(trackId, pid)
+        .then(() => vstBridge.removePlugin(trackId))
+        .then(() => loadSingleVstTrack(track, false, pid));
     },
     [hostStatus.connected, loadSingleVstTrack]
   );
@@ -1276,6 +1322,9 @@ export default function App() {
   }, []);
 
   const handleDeleteClip = useCallback((trackId: string, clipId: string) => {
+    if (hostStatus.connected) {
+      void vstBridge.panicTrack(trackId);
+    }
     setState((prev) => ({
       ...prev,
       tracks: prev.tracks.map((t) =>
@@ -1283,7 +1332,7 @@ export default function App() {
       ),
       selectedClipId: prev.selectedClipId === clipId ? null : prev.selectedClipId,
     }));
-  }, []);
+  }, [hostStatus.connected]);
 
   // MIDI Note CRUD
   const handleAddNote = useCallback((trackId: string, clipId: string, note: Omit<MidiNote, 'id'>) => {
@@ -1339,6 +1388,9 @@ export default function App() {
   }, []);
 
   const handleClearClip = useCallback((trackId: string, clipId: string) => {
+    if (hostStatus.connected) {
+      void vstBridge.panicTrack(trackId);
+    }
     setState((prev) => ({
       ...prev,
       tracks: prev.tracks.map((t) =>
@@ -1347,7 +1399,7 @@ export default function App() {
           : { ...t, clips: t.clips.map((c) => (c.id === clipId ? { ...c, notes: [] } : c)) }
       ),
     }));
-  }, []);
+  }, [hostStatus.connected]);
 
   // Instrument / VST params updates
   const handleUpdatePianoParams = useCallback((trackId: string, patch: Partial<PianoParams>) => {
@@ -1391,6 +1443,10 @@ export default function App() {
   };
 
   const switchBottomTab = (tab: BottomDockTab) => {
+    if (tab === 'instrument' && selectedTrack?.kind === 'vst') {
+      void handleOpenVstWindow(selectedTrack.id);
+      return;
+    }
     if (!dockCollapsed && state.bottomTab === tab) {
       setDockCollapsed(true);
       return;
@@ -1398,6 +1454,10 @@ export default function App() {
     setState((prev) => ({ ...prev, bottomTab: tab }));
     setDockCollapsed(false);
   };
+
+  const vstSelectedOnInstrumentTab =
+    selectedTrack?.kind === 'vst' && state.bottomTab === 'instrument';
+  const showDockBody = !dockCollapsed && !vstSelectedOnInstrumentTab;
 
   const handleNoteOn = useCallback((track: Track, pitch: number, vel: number) => {
     audioEngine.noteOn(track, pitch, vel);
@@ -1410,7 +1470,10 @@ export default function App() {
   const handleSignOut = useCallback(async () => {
     stopScheduler(true);
     if (hostStatus.connected) {
-      void vstBridge.clearAllPlugins();
+      if (activeProjectId) {
+        await vstBridge.saveAllStates(activeProjectId);
+      }
+      await vstBridge.clearAllPlugins();
     }
     loadedProjectHostRef.current = null;
     setVstLoadStates({});
@@ -1426,7 +1489,10 @@ export default function App() {
   const handleBackToProjects = useCallback(async () => {
     stopScheduler(true);
     if (hostStatus.connected) {
-      void vstBridge.clearAllPlugins();
+      if (activeProjectId) {
+        await vstBridge.saveAllStates(activeProjectId);
+      }
+      await vstBridge.clearAllPlugins();
     }
     loadedProjectHostRef.current = null;
     setVstLoadStates({});
@@ -1591,7 +1657,8 @@ export default function App() {
           loopEndBeat={effectiveLoopEnd}
           snapBeats={state.snapBeats}
           totalBars={state.totalBars}
-          onSelectTrack={(trackId) =>
+          onSelectTrack={(trackId) => {
+            const target = stateRef.current.tracks.find((t) => t.id === trackId);
             setState((prev) => {
               const track = prev.tracks.find((t) => t.id === trackId);
               return {
@@ -1599,8 +1666,11 @@ export default function App() {
                 selectedTrackId: trackId,
                 selectedClipId: track?.clips[0]?.id ?? null,
               };
-            })
-          }
+            });
+            if (target?.kind === 'vst' && stateRef.current.bottomTab === 'instrument') {
+              setDockCollapsed(true);
+            }
+          }}
           onSelectClip={handleSelectClip}
           onAddInstrumentTrack={handleAddInstrumentTrack}
           onAddSoundTrack={handleAddSoundTrack}
@@ -1635,7 +1705,7 @@ export default function App() {
       {/* Bottom Dock: Small bar to switch between "Instrument" and "MIDI" */}
       <section
         className="shrink-0 flex flex-col bg-[#181B21] overflow-hidden"
-        style={{ height: dockCollapsed ? 40 : dockHeight }}
+        style={{ height: showDockBody ? dockHeight : 40 }}
       >
         <div className="h-10 shrink-0 px-3 bg-[#15181E] border-b border-[#2B303A] flex items-center justify-between gap-4 select-none">
           {/* Primary Segmented Switch: Instrument | MIDI */}
@@ -1643,13 +1713,22 @@ export default function App() {
             <button
               type="button"
               onClick={() => switchBottomTab('instrument')}
+              title={
+                selectedTrack?.kind === 'vst'
+                  ? `Pop out ${selectedTrack.vstPluginName || selectedTrack.name} window`
+                  : 'Open instrument panel'
+              }
               className={`h-7 px-3 rounded text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                state.bottomTab === 'instrument' && !dockCollapsed
+                selectedTrack?.kind === 'vst'
+                  ? 'text-[#7FD1B0] hover:bg-[#1E2A26] hover:text-[#A3E5CB]'
+                  : state.bottomTab === 'instrument' && showDockBody
                   ? 'bg-[#262B36] text-[#ECEEF2]'
                   : 'text-[#8E96A4] hover:text-[#ECEEF2]'
               }`}
             >
-              {selectedTrack?.kind === 'audio' ? (
+              {selectedTrack?.kind === 'vst' ? (
+                <Plug className="w-3.5 h-3.5 text-[#4FA686]" />
+              ) : selectedTrack?.kind === 'audio' ? (
                 <AudioWaveform className="w-3.5 h-3.5 text-[#4FA686]" />
               ) : (
                 <Piano className="w-3.5 h-3.5 text-[#E88D3F]" />
@@ -1660,7 +1739,7 @@ export default function App() {
               type="button"
               onClick={() => switchBottomTab('midi')}
               className={`h-7 px-3 rounded text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                state.bottomTab === 'midi' && !dockCollapsed
+                state.bottomTab === 'midi' && showDockBody
                   ? 'bg-[#262B36] text-[#ECEEF2]'
                   : 'text-[#8E96A4] hover:text-[#ECEEF2]'
               }`}
@@ -1697,17 +1776,24 @@ export default function App() {
           {/* Collapse / Expand Dock */}
           <button
             type="button"
-            onClick={() => setDockCollapsed((c) => !c)}
+            onClick={() => {
+              if (vstSelectedOnInstrumentTab) {
+                setState((prev) => ({ ...prev, bottomTab: 'midi' }));
+                setDockCollapsed(false);
+                return;
+              }
+              setDockCollapsed((c) => !c);
+            }}
             className="w-7 h-7 flex items-center justify-center rounded text-[#8E96A4] hover:text-[#ECEEF2] hover:bg-[#1E222A] transition-colors shrink-0"
-            title={dockCollapsed ? 'Expand bottom panel' : 'Collapse bottom panel'}
-            aria-label={dockCollapsed ? 'Expand panel' : 'Collapse panel'}
+            title={showDockBody ? 'Collapse bottom panel' : 'Expand bottom panel'}
+            aria-label={showDockBody ? 'Collapse panel' : 'Expand panel'}
           >
-            {dockCollapsed ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            {showDockBody ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
           </button>
         </div>
 
         {/* Dock Body */}
-        {!dockCollapsed && (
+        {showDockBody && (
           <div className="flex-1 min-h-0 overflow-hidden bg-[#181B21]">
             {state.bottomTab === 'instrument' ? (
               selectedTrack?.kind === 'audio' ? (
