@@ -36,6 +36,19 @@ async function fetchJson<T>(endpoint: string, options?: RequestInit, timeoutMs =
   }
 }
 
+export interface LoadedVstTrack {
+  trackId: string;
+  name: string;
+  path: string;
+  editorOpen: boolean;
+}
+
+export interface LoadPluginResult {
+  ok: boolean;
+  pluginName?: string;
+  error?: string;
+}
+
 export const vstBridge = {
   async checkHealth(): Promise<HostHealthStatus> {
     const data = await fetchJson<{ version: string; sampleRate: number; audioDevice: string; platform: string }>(
@@ -58,12 +71,28 @@ export const vstBridge = {
     return data?.plugins ?? null;
   },
 
-  async loadPlugin(trackId: string, path: string): Promise<boolean> {
-    const res = await fetchJson<{ ok: boolean }>('/api/track/load-plugin', {
-      method: 'POST',
-      body: JSON.stringify({ trackId, path }),
-    }, 8000);
-    return Boolean(res?.ok);
+  async getLoadedTracks(): Promise<LoadedVstTrack[]> {
+    const data = await fetchJson<{ tracks: LoadedVstTrack[] }>('/api/tracks', { method: 'GET' }, 1500);
+    return data?.tracks ?? [];
+  },
+
+  async loadPlugin(trackId: string, path: string): Promise<LoadPluginResult> {
+    const res = await fetchJson<{ ok: boolean; pluginName?: string; error?: string }>(
+      '/api/track/load-plugin',
+      {
+        method: 'POST',
+        body: JSON.stringify({ trackId, path }),
+      },
+      22000
+    );
+    if (!res) {
+      return { ok: false, error: 'Could not reach VST3 host or load timed out.' };
+    }
+    return {
+      ok: Boolean(res.ok),
+      pluginName: res.pluginName,
+      error: res.error,
+    };
   },
 
   async removePlugin(trackId: string): Promise<boolean> {
@@ -74,11 +103,32 @@ export const vstBridge = {
     return Boolean(res?.ok);
   },
 
+  async clearAllPlugins(): Promise<boolean> {
+    const res = await fetchJson<{ ok: boolean }>('/api/tracks/clear', { method: 'POST' }, 4000);
+    return Boolean(res?.ok);
+  },
+
   async openPluginEditor(trackId: string): Promise<boolean> {
-    const res = await fetchJson<{ ok: boolean }>('/api/track/open-editor', {
-      method: 'POST',
-      body: JSON.stringify({ trackId }),
-    });
+    const res = await fetchJson<{ ok: boolean }>(
+      '/api/track/open-editor',
+      {
+        method: 'POST',
+        body: JSON.stringify({ trackId }),
+      },
+      6000
+    );
+    return Boolean(res?.ok);
+  },
+
+  async closePluginEditor(trackId: string): Promise<boolean> {
+    const res = await fetchJson<{ ok: boolean }>(
+      '/api/track/close-editor',
+      {
+        method: 'POST',
+        body: JSON.stringify({ trackId }),
+      },
+      4000
+    );
     return Boolean(res?.ok);
   },
 
@@ -103,13 +153,28 @@ export const vstBridge = {
           visible,
         }),
       },
-      1200
+      5000
     );
     return Boolean(res?.ok);
   },
 
   async hideAllEditors(): Promise<void> {
     await fetchJson('/api/track/hide-editors', { method: 'POST' }, 600);
+  },
+
+  async panicTrack(trackId: string): Promise<void> {
+    await fetchJson(
+      '/api/track/panic',
+      {
+        method: 'POST',
+        body: JSON.stringify({ trackId }),
+      },
+      500
+    );
+  },
+
+  async panicAll(): Promise<void> {
+    await fetchJson('/api/track/panic', { method: 'POST', body: JSON.stringify({}) }, 500);
   },
 
   async setTrackVolume(trackId: string, volume: number, muted: boolean): Promise<void> {

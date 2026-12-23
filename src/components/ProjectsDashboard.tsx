@@ -26,6 +26,7 @@ interface ProjectsDashboardProps {
   onRenameProject: (projectId: string, name: string) => Promise<void>;
   onDeleteProject: (projectId: string) => Promise<void>;
   onSignOut: () => void;
+  onCheckForUpdates?: () => Promise<'found' | 'up-to-date' | 'web'>;
 }
 
 function formatRelativeTime(ts?: { toMillis?: () => number } | null): string {
@@ -50,6 +51,7 @@ export const ProjectsDashboard: React.FC<ProjectsDashboardProps> = ({
   onRenameProject,
   onDeleteProject,
   onSignOut,
+  onCheckForUpdates,
 }) => {
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
@@ -86,7 +88,13 @@ export const ProjectsDashboard: React.FC<ProjectsDashboardProps> = ({
       {/* Top Bar */}
       <header className="h-14 px-6 bg-[#181B21] border-b border-[#2B303A] flex items-center justify-between gap-4 select-none shrink-0">
         <div className="flex items-center gap-3 min-w-0">
-          <SettingsLogoMenu user={user} onSignOut={onSignOut} align="left" showAvatar={false} />
+          <SettingsLogoMenu
+            user={user}
+            onSignOut={onSignOut}
+            align="left"
+            showAvatar={false}
+            onCheckForUpdates={onCheckForUpdates}
+          />
           <span className="text-[#3E4554]">/</span>
           <span className="text-xs font-medium text-[#8E96A4] truncate">Projects</span>
         </div>

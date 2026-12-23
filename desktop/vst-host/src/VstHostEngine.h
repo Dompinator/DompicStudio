@@ -3,8 +3,11 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <atomic>
+#include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -16,48 +19,59 @@ struct ScannedPluginInfo
     juce::String category;
 };
 
-class PluginEditorWindow : public juce::DocumentWindow
+struct LoadedTrackInfo
+{
+    juce::String trackId;
+    juce::String name;
+    juce::String path;
+    bool editorOpen = false;
+};
+
+class PluginEditorWindow : public juce::DocumentWindow,
+                           private juce::Timer
 {
 public:
-    PluginEditorWindow (const juce::String& title, std::unique_ptr<juce::AudioProcessorEditor> editor)
-        : DocumentWindow (title,
-                          juce::Colour (0xff181b21),
-                          0)
-    {
-        setUsingNativeTitleBar (false);
-        setTitleBarHeight (0);
-        setContentOwned (editor.release(), true);
-        setResizable (false, false);
-        setDropShadowEnabled (false);
-        setAlwaysOnTop (true);
-        setVisible (false);
-    }
+    using MidiCallback = std::function<void (int note, int velocity, bool isNoteOn)>;
+    using PanicCallback = std::function<void ()>;
 
-    void closeButtonPressed() override
-    {
-        setVisible (false);
-    }
+    PluginEditorWindow (const juce::String& title,
+                        std::unique_ptr<juce::AudioProcessorEditor> editor,
+                        MidiCallback onMidi,
+                        PanicCallback onPanic);
+    ~PluginEditorWindow() override;
 
-    void setDockedBounds (int x, int y, int width, int height)
-    {
-        if (width < 40 || height < 40)
-        {
-            setVisible (false);
-            return;
-        }
-        setBounds (x, y, width, height);
-        if (auto* content = getContentComponent())
-        {
-            content->setBounds (0, 0, width, height);
-        }
-    }
+    void closeButtonPressed() override;
+    void activeWindowStatusChanged() override;
+    void bringEditorToFront();
+    void releaseHeldKeys();
+
+private:
+    class ToolbarComponent;
+    class ContainerComponent;
+
+    void timerCallback() override;
+    void setKeysToMidiEnabled (bool enabled);
+    void setPinnedOnTop (bool pinned);
+    void shiftOctave (int delta);
+
+    MidiCallback midiCallback;
+    PanicCallback panicCallback;
+
+    std::atomic<bool> keysToMidiEnabled { true };
+    std::atomic<bool> pinnedOnTop { true };
+    std::atomic<int> baseOctave { 3 }; // C3 = MIDI 48
+
+    std::map<int, int> heldKeyToMidi;
+    bool wasActive = false;
 };
 
 struct TrackSlot
 {
     juce::String trackId;
+    juce::String pluginPath;
     std::unique_ptr<juce::AudioPluginInstance> instance;
     std::unique_ptr<PluginEditorWindow> editorWindow;
+    juce::Point<int> lastWindowPos { -1, -1 };
     juce::MidiBuffer pendingMidi;
     juce::CriticalSection midiLock;
     std::atomic<float> volume { 0.8f };
@@ -75,11 +89,19 @@ public:
     double getSampleRate() const { return currentSampleRate.load(); }
 
     std::vector<ScannedPluginInfo> scanStandardVst3Folders();
-    bool loadPluginOnTrack (const juce::String& trackId, const juce::String& pluginPath, juce::String& errorOut);
+    std::vector<LoadedTrackInfo> getLoadedTracks() const;
+    bool loadPluginOnTrack (const juce::String& trackId,
+                            const juce::String& pluginPath,
+                            juce::String& pluginNameOut,
+                            juce::String& errorOut);
     void removePluginOnTrack (const juce::String& trackId);
+    void clearAllTracks();
     bool openEditorForTrack (const juce::String& trackId);
+    bool closeEditorForTrack (const juce::String& trackId);
     bool syncEmbeddedEditor (const juce::String& trackId, int x, int y, int width, int height, bool visible);
     void hideAllEditors();
+    void allNotesOff (const juce::String& trackId);
+    void allNotesOffAll();
     void setTrackVolume (const juce::String& trackId, float volume, bool muted);
     void pushMidiNote (const juce::String& trackId, int note, int velocity, bool isNoteOn, int channel);
     void setTransport (bool playing, double bpm, double positionBeats);
@@ -99,9 +121,10 @@ private:
     juce::AudioPluginFormatManager formatManager;
     juce::KnownPluginList knownPlugins;
 
-    juce::CriticalSection tracksLock;
+    mutable juce::CriticalSection tracksLock;
     std::map<juce::String, std::unique_ptr<TrackSlot>> tracks;
 
+    juce::MidiBuffer audioBlockMidi;
     std::atomic<double> currentSampleRate { 48000.0 };
     std::atomic<int> currentBlockSize { 512 };
     std::atomic<bool> transportPlaying { false };

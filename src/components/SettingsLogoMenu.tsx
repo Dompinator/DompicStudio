@@ -7,6 +7,7 @@ import {
   Trash2,
   X,
   AlertTriangle,
+  RefreshCw,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import { isDesktopApp, triggerDesktopUninstall } from '../audio/vstBridge';
@@ -19,6 +20,7 @@ interface SettingsLogoMenuProps {
   onSignOut: () => void;
   align?: 'left' | 'right';
   showAvatar?: boolean;
+  onCheckForUpdates?: () => Promise<'found' | 'up-to-date' | 'web'>;
 }
 
 export const SettingsLogoMenu: React.FC<SettingsLogoMenuProps> = ({
@@ -26,12 +28,14 @@ export const SettingsLogoMenu: React.FC<SettingsLogoMenuProps> = ({
   onSignOut,
   align = 'right',
   showAvatar = false,
+  onCheckForUpdates,
 }) => {
   const [open, setOpen] = useState(false);
   const [settingsExpanded, setSettingsExpanded] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [uninstallError, setUninstallError] = useState<string | null>(null);
   const [uninstalling, setUninstalling] = useState(false);
+  const [updateCheckStatus, setUpdateCheckStatus] = useState<'idle' | 'checking' | 'found' | 'up-to-date' | 'web'>('idle');
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -171,6 +175,38 @@ export const SettingsLogoMenu: React.FC<SettingsLogoMenuProps> = ({
                   </div>
                 </div>
               </div>
+
+              {onCheckForUpdates && (
+                <button
+                  type="button"
+                  disabled={updateCheckStatus === 'checking'}
+                  onClick={() => {
+                    setUpdateCheckStatus('checking');
+                    void onCheckForUpdates().then((res) => {
+                      setUpdateCheckStatus(res);
+                      if (res === 'found') {
+                        setOpen(false);
+                      }
+                    });
+                  }}
+                  className="w-full px-2.5 py-2 rounded-md flex items-center justify-between gap-2 text-xs font-medium text-[#C5CBD6] hover:text-[#ECEEF2] hover:bg-[#232832] disabled:opacity-60 transition-colors text-left"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 text-[#4FA686] shrink-0 ${
+                        updateCheckStatus === 'checking' ? 'animate-spin' : ''
+                      }`}
+                    />
+                    <span className="truncate">Check for updates</span>
+                  </span>
+                  {updateCheckStatus === 'up-to-date' && (
+                    <span className="text-[10px] text-[#4FA686] shrink-0">Up to date</span>
+                  )}
+                  {updateCheckStatus === 'web' && (
+                    <span className="text-[10px] text-[#8E96A4] shrink-0">App only</span>
+                  )}
+                </button>
+              )}
 
               <a
                 href={DOWNLOAD_INSTALLER_URL}

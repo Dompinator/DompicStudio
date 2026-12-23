@@ -25,6 +25,7 @@ import {
   DesktopUpdateInfo,
   HostHealthStatus,
   checkForDesktopUpdate,
+  isDesktopApp,
   triggerDesktopUpdate,
   vstBridge,
 } from './audio/vstBridge';
@@ -40,7 +41,7 @@ import {
 } from './services/projectService';
 import { TopTransportBar } from './components/TopTransportBar';
 import { TrackTimelineScene } from './components/TrackTimelineScene';
-import { InstrumentDock } from './components/InstrumentDock';
+import { InstrumentDock, VstTrackLoadState } from './components/InstrumentDock';
 import { PianoRollEditor } from './components/PianoRollEditor';
 import { AddVstModal } from './components/AddVstModal';
 import { VstHostModal } from './components/VstHostModal';
@@ -99,11 +100,14 @@ export default function App() {
   const [addVstOpen, setAddVstOpen] = useState(false);
   const [vstHostModalOpen, setVstHostModalOpen] = useState(false);
   const [hostStatus, setHostStatus] = useState<HostHealthStatus>({ connected: false });
+  const [vstLoadStates, setVstLoadStates] = useState<Record<string, VstTrackLoadState>>({});
   const [updateInfo, setUpdateInfo] = useState<DesktopUpdateInfo | null>(null);
   const [isUpdating, setIsUpdating] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const lastSavedSignatureRef = useRef<string>('');
   const saveTimerRef = useRef<number | null>(null);
+  const loadedProjectHostRef = useRef<string | null>(null);
+  const lastUpdateCheckRef = useRef<number>(0);
 
   const localDraft = useMemo(() => {
     const saved = loadSavedState();
@@ -323,18 +327,36 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [hostStatus.connected, probeHost]);
 
-  // Check GitHub Releases for a newer desktop build on launch (Tauri app only)
-  useEffect(() => {
-    let cancelled = false;
-    void checkForDesktopUpdate().then((info) => {
-      if (!cancelled && info?.available) {
-        setUpdateInfo(info);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
+  // Check GitHub Releases for a newer desktop build on launch, on focus, and every 10 minutes
+  const runUpdateCheck = useCallback(async (force = false): Promise<'found' | 'up-to-date' | 'web'> => {
+    if (!isDesktopApp()) return 'web';
+    const now = Date.now();
+    if (!force && now - lastUpdateCheckRef.current < 180000) {
+      return 'up-to-date';
+    }
+    lastUpdateCheckRef.current = now;
+    const info = await checkForDesktopUpdate();
+    if (info?.available) {
+      setUpdateInfo(info);
+      return 'found';
+    }
+    return 'up-to-date';
   }, []);
+
+  useEffect(() => {
+    void runUpdateCheck(true);
+    const interval = window.setInterval(() => {
+      void runUpdateCheck(true);
+    }, 10 * 60 * 1000);
+    const onFocus = () => {
+      void runUpdateCheck(false);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [runUpdateCheck]);
 
   const handleInstallUpdate = useCallback(async () => {
     if (!updateInfo) return;
@@ -347,6 +369,72 @@ export default function App() {
       setUpdateError(err instanceof Error ? err.message : 'Update failed.');
     }
   }, [updateInfo]);
+
+  // Load a single VST3 track into the native Windows sidecar and record its live status
+  const loadSingleVstTrack = useCallback(
+    async (track: Track, openEditorAfterLoad = false): Promise<boolean> => {
+      if (track.kind !== 'vst' || !track.vstPluginPath) return false;
+      setVstLoadStates((prev) => ({ ...prev, [track.id]: { status: 'loading' } }));
+      const res = await vstBridge.loadPlugin(track.id, track.vstPluginPath);
+      if (res.ok) {
+        await vstBridge.setTrackVolume(track.id, track.volume, track.muted);
+        setVstLoadStates((prev) => ({ ...prev, [track.id]: { status: 'loaded' } }));
+        if (openEditorAfterLoad) {
+          void vstBridge.openPluginEditor(track.id);
+        }
+        return true;
+      }
+      setVstLoadStates((prev) => ({
+        ...prev,
+        [track.id]: { status: 'error', error: res.error || 'Failed to load VST3 plugin.' },
+      }));
+      return false;
+    },
+    []
+  );
+
+  // Automatically reload ALL VST3 tracks whenever a project is opened or the host connects
+  useEffect(() => {
+    if (!hostStatus.connected || !activeProjectId) {
+      if (!activeProjectId) {
+        loadedProjectHostRef.current = null;
+      }
+      return;
+    }
+
+    if (loadedProjectHostRef.current === activeProjectId) return;
+    loadedProjectHostRef.current = activeProjectId;
+
+    const vstTracks = stateRef.current.tracks.filter(
+      (t) => t.kind === 'vst' && Boolean(t.vstPluginPath)
+    );
+
+    let cancelled = false;
+    void (async () => {
+      await vstBridge.clearAllPlugins();
+      if (cancelled) return;
+      if (vstTracks.length === 0) {
+        setVstLoadStates({});
+        return;
+      }
+      // Mark all as loading up front so track headers show immediate feedback
+      const initialMap: Record<string, VstTrackLoadState> = {};
+      for (const t of vstTracks) {
+        initialMap[t.id] = { status: 'loading' };
+      }
+      setVstLoadStates(initialMap);
+
+      // Load sequentially to keep the JUCE message thread responsive
+      for (const t of vstTracks) {
+        if (cancelled) break;
+        await loadSingleVstTrack(t, false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeProjectId, hostStatus.connected, loadSingleVstTrack]);
 
   // Selected track & clip memoized
   const selectedTrack = useMemo(
@@ -651,10 +739,25 @@ export default function App() {
       setDockCollapsed(false);
 
       if (hostStatus.connected) {
-        void vstBridge.loadPlugin(newTrackId, plugin.path);
+        const trackToLoad: Track = {
+          id: newTrackId,
+          name: plugin.name,
+          kind: 'vst',
+          color: TRACK_COLORS[0],
+          volume: 0.8,
+          muted: false,
+          solo: false,
+          vstPluginId: plugin.id,
+          vstPluginName: plugin.name,
+          vstPluginPath: plugin.path,
+          pianoParams: { ...DEFAULT_PIANO_PARAMS },
+          vstParams: { ...DEFAULT_VST_PARAMS },
+          clips: [],
+        };
+        void loadSingleVstTrack(trackToLoad, true);
       }
     },
-    [hostStatus.connected]
+    [hostStatus.connected, loadSingleVstTrack]
   );
 
   const handleAddVstToLibrary = useCallback((plugin: VstPluginRef) => {
@@ -696,6 +799,12 @@ export default function App() {
       if (hostStatus.connected) {
         void vstBridge.removePlugin(trackId);
       }
+      setVstLoadStates((prev) => {
+        if (!(trackId in prev)) return prev;
+        const next = { ...prev };
+        delete next[trackId];
+        return next;
+      });
       setState((prev) => {
         const nextTracks = prev.tracks.filter((t) => t.id !== trackId);
         const nextSelectedTrack = prev.selectedTrackId === trackId ? nextTracks[0]?.id ?? null : prev.selectedTrackId;
@@ -707,6 +816,56 @@ export default function App() {
           selectedClipId: nextSelectedClip,
         };
       });
+    },
+    [hostStatus.connected]
+  );
+
+  const handleOpenVstWindow = useCallback(
+    async (trackId: string) => {
+      if (!hostStatus.connected) {
+        setVstHostModalOpen(true);
+        return;
+      }
+      const track = stateRef.current.tracks.find((t) => t.id === trackId);
+      if (!track || track.kind !== 'vst') return;
+      const loadState = vstLoadStates[trackId];
+      if (!loadState || loadState.status === 'error') {
+        await loadSingleVstTrack(track, true);
+        return;
+      }
+      const opened = await vstBridge.openPluginEditor(trackId);
+      if (!opened) {
+        await loadSingleVstTrack(track, true);
+      }
+    },
+    [hostStatus.connected, vstLoadStates, loadSingleVstTrack]
+  );
+
+  const handleCloseVstWindow = useCallback(
+    (trackId: string) => {
+      if (!hostStatus.connected) return;
+      void vstBridge.closePluginEditor(trackId);
+    },
+    [hostStatus.connected]
+  );
+
+  const handleReloadVst = useCallback(
+    (trackId: string) => {
+      if (!hostStatus.connected) {
+        setVstHostModalOpen(true);
+        return;
+      }
+      const track = stateRef.current.tracks.find((t) => t.id === trackId);
+      if (!track || track.kind !== 'vst') return;
+      void vstBridge.removePlugin(trackId).then(() => loadSingleVstTrack(track, false));
+    },
+    [hostStatus.connected, loadSingleVstTrack]
+  );
+
+  const handlePanicVst = useCallback(
+    (trackId: string) => {
+      if (!hostStatus.connected) return;
+      void vstBridge.panicTrack(trackId);
     },
     [hostStatus.connected]
   );
@@ -944,6 +1103,11 @@ export default function App() {
 
   const handleSignOut = useCallback(async () => {
     stopScheduler(true);
+    if (hostStatus.connected) {
+      void vstBridge.clearAllPlugins();
+    }
+    loadedProjectHostRef.current = null;
+    setVstLoadStates({});
     if (saveTimerRef.current !== null && user && activeProjectId) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -951,10 +1115,15 @@ export default function App() {
     }
     setActiveProjectId(null);
     await signOut(auth);
-  }, [stopScheduler, user, activeProjectId]);
+  }, [stopScheduler, hostStatus.connected, user, activeProjectId]);
 
   const handleBackToProjects = useCallback(async () => {
     stopScheduler(true);
+    if (hostStatus.connected) {
+      void vstBridge.clearAllPlugins();
+    }
+    loadedProjectHostRef.current = null;
+    setVstLoadStates({});
     if (user && activeProjectId) {
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
@@ -976,7 +1145,7 @@ export default function App() {
         .catch(() => {});
     }
     setActiveProjectId(null);
-  }, [stopScheduler, user, activeProjectId, buildSaveSignature]);
+  }, [stopScheduler, hostStatus.connected, user, activeProjectId, buildSaveSignature]);
 
   const updateBanner = updateInfo ? (
     <div className="shrink-0 px-4 py-1.5 bg-[#23192C] border-b border-[#D96BC9]/40 flex items-center justify-between gap-3 text-xs">
@@ -1051,6 +1220,7 @@ export default function App() {
             onRenameProject={handleRenameCloudProject}
             onDeleteProject={handleDeleteCloudProject}
             onSignOut={() => void handleSignOut()}
+            onCheckForUpdates={() => runUpdateCheck(true)}
           />
         </div>
       </div>
@@ -1089,6 +1259,7 @@ export default function App() {
         onChangeSnapBeats={(snapBeats) => setState((prev) => ({ ...prev, snapBeats }))}
         onExportMidi={() => exportProjectToMidiFile(state.projectName, state.bpm, state.tracks)}
         hasNotes={hasAnyNotes}
+        onCheckForUpdates={() => runUpdateCheck(true)}
       />
 
       {/* Main Arrangement / Track Scene */}
@@ -1126,6 +1297,8 @@ export default function App() {
         onLoopResizeClip={handleLoopResizeClip}
         onDeleteClip={handleDeleteClip}
         onSeekBeat={handleSeekBeat}
+        vstLoadStates={vstLoadStates}
+        onOpenVstWindow={(trackId) => void handleOpenVstWindow(trackId)}
       />
 
       {/* Bottom Dock Resizer Handle */}
@@ -1212,12 +1385,16 @@ export default function App() {
               <InstrumentDock
                 track={selectedTrack}
                 hostStatus={hostStatus}
-                suspendEmbed={addVstOpen || vstHostModalOpen}
+                vstLoadState={selectedTrack ? vstLoadStates[selectedTrack.id] : undefined}
                 onUpdatePianoParams={handleUpdatePianoParams}
                 onUpdateVstParams={handleUpdateVstParams}
                 onNoteOn={handleNoteOn}
                 onNoteOff={handleNoteOff}
                 onOpenVstGuide={() => setVstHostModalOpen(true)}
+                onOpenVstWindow={(trackId) => void handleOpenVstWindow(trackId)}
+                onCloseVstWindow={handleCloseVstWindow}
+                onReloadVst={handleReloadVst}
+                onPanicVst={handlePanicVst}
                 onQuickAddInstrument={handleAddInstrumentTrack}
               />
             ) : (

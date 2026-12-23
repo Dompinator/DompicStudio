@@ -37,6 +37,8 @@ interface TrackTimelineSceneProps {
   onLoopResizeClip: (trackId: string, clipId: string, newLoopBeats: number) => void;
   onDeleteClip: (trackId: string, clipId: string) => void;
   onSeekBeat: (beat: number) => void;
+  vstLoadStates?: Record<string, { status: 'loading' | 'loaded' | 'error'; error?: string }>;
+  onOpenVstWindow?: (trackId: string) => void;
 }
 
 const BEAT_WIDTH = 36; // 144px per bar — spacious and crisp
@@ -107,6 +109,8 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   onLoopResizeClip,
   onDeleteClip,
   onSeekBeat,
+  vstLoadStates,
+  onOpenVstWindow,
 }) => {
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [editingTrackId, setEditingTrackId] = useState<string | null>(null);
@@ -344,7 +348,33 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                       {track.kind === 'instrument' ? (
                         <Piano className="w-3.5 h-3.5 text-[#8E96A4] shrink-0" />
                       ) : (
-                        <Plug className="w-3.5 h-3.5 text-[#4FA686] shrink-0" />
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectTrack(track.id);
+                            onOpenVstWindow?.(track.id);
+                          }}
+                          className="relative flex items-center justify-center w-5 h-5 rounded hover:bg-[#111317] shrink-0 transition-colors"
+                          title={
+                            vstLoadStates?.[track.id]?.status === 'error'
+                              ? `VST failed to load: ${vstLoadStates[track.id]?.error || 'click to retry'}`
+                              : vstLoadStates?.[track.id]?.status === 'loading'
+                              ? `Loading ${track.vstPluginName || track.name}...`
+                              : `Open ${track.vstPluginName || track.name} floating window`
+                          }
+                          aria-label={`Open ${track.vstPluginName || track.name} window`}
+                        >
+                          <Plug
+                            className={`w-3.5 h-3.5 ${
+                              vstLoadStates?.[track.id]?.status === 'error'
+                                ? 'text-[#FCA5A5]'
+                                : vstLoadStates?.[track.id]?.status === 'loading'
+                                ? 'text-[#E88D3F] animate-pulse'
+                                : 'text-[#4FA686]'
+                            }`}
+                          />
+                        </button>
                       )}
 
                       {editingTrackId === track.id ? (

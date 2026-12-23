@@ -41,6 +41,7 @@ interface TopTransportBarProps {
   onChangeSnapBeats: (beats: number) => void;
   onExportMidi: () => void;
   hasNotes: boolean;
+  onCheckForUpdates?: () => Promise<'found' | 'up-to-date' | 'web'>;
 }
 
 export const TopTransportBar: React.FC<TopTransportBarProps> = ({
@@ -65,6 +66,7 @@ export const TopTransportBar: React.FC<TopTransportBarProps> = ({
   onChangeSnapBeats,
   onExportMidi,
   hasNotes,
+  onCheckForUpdates,
 }) => {
   const dragStartRef = useRef<{ y: number; bpm: number } | null>(null);
   const [editingBpm, setEditingBpm] = useState(false);
@@ -110,7 +112,13 @@ export const TopTransportBar: React.FC<TopTransportBarProps> = ({
     <header className="h-14 shrink-0 bg-[#181B21] border-b border-[#2B303A] px-4 flex items-center justify-between gap-4 select-none">
       {/* Left: DOMPICSTUDIO Logo (no PFP) + BPM control */}
       <div className="flex items-center gap-3 min-w-0">
-        <SettingsLogoMenu user={user} onSignOut={onSignOut} align="left" showAvatar={false} />
+        <SettingsLogoMenu
+          user={user}
+          onSignOut={onSignOut}
+          align="left"
+          showAvatar={false}
+          onCheckForUpdates={onCheckForUpdates}
+        />
 
         <div className="h-5 w-px bg-[#2B303A] shrink-0" />
 

@@ -217,6 +217,10 @@ class StudioAudioEngine {
 
     this.scheduledVoices.forEach((voice) => voice.stop(true));
     this.scheduledVoices.clear();
+
+    if (this.desktopHostConnected) {
+      void vstBridge.panicAll();
+    }
   }
 
   private spawnPianoVoice(

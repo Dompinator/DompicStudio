@@ -7,6 +7,11 @@ import {
   ChevronRight,
   Check,
   ChevronDown,
+  ExternalLink,
+  EyeOff,
+  OctagonAlert,
+  Loader2,
+  AlertCircle,
 } from 'lucide-react';
 import {
   INSTRUMENT_CATEGORIES,
@@ -20,34 +25,45 @@ import {
 import {
   HostHealthStatus,
   MidiOutputInfo,
-  getWindowClientOrigin,
-  vstBridge,
   webMidiManager,
 } from '../audio/vstBridge';
 import { PlayablePiano } from './PlayablePiano';
 
+export interface VstTrackLoadState {
+  status: 'loading' | 'loaded' | 'error';
+  error?: string;
+}
+
 interface InstrumentDockProps {
   track: Track | null;
   hostStatus: HostHealthStatus;
+  vstLoadState?: VstTrackLoadState;
   onUpdatePianoParams: (trackId: string, patch: Partial<PianoParams>) => void;
   onUpdateVstParams: (trackId: string, patch: Partial<VstPreviewParams>) => void;
   onNoteOn: (track: Track, pitch: number, velocity: number) => void;
   onNoteOff: (track: Track, pitch: number) => void;
   onOpenVstGuide: () => void;
+  onOpenVstWindow: (trackId: string) => void;
+  onCloseVstWindow: (trackId: string) => void;
+  onReloadVst: (trackId: string) => void;
+  onPanicVst: (trackId: string) => void;
   onQuickAddInstrument: () => void;
-  suspendEmbed?: boolean;
 }
 
 export const InstrumentDock: React.FC<InstrumentDockProps> = ({
   track,
   hostStatus,
+  vstLoadState,
   onUpdatePianoParams,
   onUpdateVstParams,
   onNoteOn,
   onNoteOff,
   onOpenVstGuide,
+  onOpenVstWindow,
+  onCloseVstWindow,
+  onReloadVst,
+  onPanicVst,
   onQuickAddInstrument,
-  suspendEmbed = false,
 }) => {
   const [midiOutputs, setMidiOutputs] = useState<MidiOutputInfo[]>([]);
   const [midiChecked, setMidiChecked] = useState(false);
@@ -57,7 +73,6 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
   const browserRef = useRef<HTMLDivElement>(null);
   const triggerBtnRef = useRef<HTMLButtonElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
-  const vstEmbedHostRef = useRef<HTMLDivElement>(null);
 
   const refreshMidiOutputs = async () => {
     const outputs = await webMidiManager.init();
@@ -72,70 +87,7 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [track?.id, track?.kind]);
 
-  // Keep native VST3 plugin UI docked seamlessly inside the Instrument section on Windows
-  const activeTrackId = track?.id ?? null;
-  const activeTrackKind = track?.kind ?? null;
-  useEffect(() => {
-    if (!hostStatus.connected) return;
-    if (!activeTrackId || activeTrackKind !== 'vst' || suspendEmbed) {
-      void vstBridge.hideAllEditors();
-      return;
-    }
 
-    let cancelled = false;
-
-    const syncBounds = async () => {
-      if (cancelled) return;
-      const el = vstEmbedHostRef.current;
-      if (!el || document.hidden) {
-        await vstBridge.hideAllEditors();
-        return;
-      }
-      const rect = el.getBoundingClientRect();
-      if (rect.width < 40 || rect.height < 40) {
-        await vstBridge.hideAllEditors();
-        return;
-      }
-      const origin = await getWindowClientOrigin();
-      if (cancelled) return;
-      if (origin && origin.minimized) {
-        await vstBridge.hideAllEditors();
-        return;
-      }
-      const baseX = origin ? origin.x : window.screenX;
-      const baseY = origin ? origin.y : window.screenY;
-      await vstBridge.syncEmbeddedEditor(
-        activeTrackId,
-        baseX + rect.left,
-        baseY + rect.top,
-        rect.width,
-        rect.height,
-        true
-      );
-    };
-
-    void syncBounds();
-    const ro = new ResizeObserver(() => {
-      void syncBounds();
-    });
-    if (vstEmbedHostRef.current) {
-      ro.observe(vstEmbedHostRef.current);
-    }
-    const onResize = () => void syncBounds();
-    const onVisibility = () => void syncBounds();
-    window.addEventListener('resize', onResize);
-    document.addEventListener('visibilitychange', onVisibility);
-    const interval = window.setInterval(() => void syncBounds(), 350);
-
-    return () => {
-      cancelled = true;
-      ro.disconnect();
-      window.removeEventListener('resize', onResize);
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.clearInterval(interval);
-      void vstBridge.hideAllEditors();
-    };
-  }, [activeTrackId, activeTrackKind, hostStatus.connected, suspendEmbed]);
 
   // Close instrument browser popup on outside click or Escape
   useEffect(() => {
@@ -361,16 +313,116 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
     );
   }
 
-  // VST3 Track Instrument Panel (embedded directly inside the Instrument section on Windows)
+  // VST3 Track Panel (launches movable floating plugin window on Windows + built-in keyboard)
   if (hostStatus.connected) {
+    const status = vstLoadState?.status;
+    const isLoading = status === 'loading';
+    const isError = status === 'error';
+    const isLoaded = status === 'loaded';
+
     return (
-      <div className="h-full w-full flex flex-col bg-[#111317] overflow-hidden">
-        <div
-          ref={vstEmbedHostRef}
-          className="flex-1 min-h-[160px] w-full flex items-center justify-center bg-[#111317] text-xs text-[#6B7382]"
-        >
-          <span>Loading {track.vstPluginName || track.name}...</span>
+      <div className="h-full flex flex-col gap-3 px-4 py-3 overflow-y-auto daw-scroll">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#2B303A] pb-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <Plug className="w-5 h-5 text-[#4FA686] mt-0.5 shrink-0" />
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-sm font-semibold text-[#ECEEF2]">
+                  {track.vstPluginName || track.name}
+                </span>
+                <span className="text-xs text-[#8E96A4]">VST3</span>
+                <span className="text-[#454D5E]">·</span>
+                {isLoading ? (
+                  <span className="text-xs text-[#E88D3F] flex items-center gap-1">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    Loading...
+                  </span>
+                ) : isError ? (
+                  <span className="text-xs text-[#FCA5A5] flex items-center gap-1" title={vstLoadState?.error}>
+                    <AlertCircle className="w-3 h-3" />
+                    Failed to load
+                  </span>
+                ) : isLoaded ? (
+                  <span className="text-xs text-[#4FA686] flex items-center gap-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#4FA686]" />
+                    Loaded
+                  </span>
+                ) : (
+                  <span className="text-xs text-[#8E96A4]">Ready</span>
+                )}
+              </div>
+              <p className="text-[11px] font-mono text-[#8E96A4] truncate mt-0.5 max-w-[480px]">
+                {isError && vstLoadState?.error
+                  ? vstLoadState.error
+                  : track.vstPluginPath || 'VST3 Plugin'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
+            <button
+              type="button"
+              disabled={isLoading || isError}
+              onClick={() => onOpenVstWindow(track.id)}
+              className="h-8 px-3.5 rounded-md bg-gradient-to-r from-[#E86BB8] to-[#A76FF0] text-white text-xs font-semibold hover:brightness-110 disabled:opacity-45 flex items-center gap-1.5 transition-all whitespace-nowrap"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>Open {track.vstPluginName || 'Plugin'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={isLoading}
+              onClick={() => onCloseVstWindow(track.id)}
+              className="h-8 px-2.5 rounded-md bg-[#232832] border border-[#343A47] text-xs font-medium text-[#C5CBD6] hover:text-white hover:bg-[#2C3240] disabled:opacity-45 flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              title="Hide floating plugin window (keeps synth loaded)"
+            >
+              <EyeOff className="w-3.5 h-3.5" />
+              <span>Hide</span>
+            </button>
+            <button
+              type="button"
+              disabled={isLoading}
+              onClick={() => onReloadVst(track.id)}
+              className="h-8 px-2.5 rounded-md bg-[#232832] border border-[#343A47] text-xs font-medium text-[#C5CBD6] hover:text-white hover:bg-[#2C3240] disabled:opacity-45 flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              title="Reload VST3 plugin from disk"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+              <span>Reload</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onPanicVst(track.id)}
+              className="h-8 px-2.5 rounded-md bg-[#232832] border border-[#343A47] text-xs font-medium text-[#FCA5A5] hover:bg-[#DC2626]/20 hover:border-[#EF4444]/40 flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              title="Stop all hanging notes (All Notes Off)"
+            >
+              <OctagonAlert className="w-3.5 h-3.5" />
+              <span>Panic</span>
+            </button>
+          </div>
         </div>
+
+        <div className="flex items-center justify-between gap-2 text-[11px] text-[#8E96A4]">
+          <span>
+            Move the floating plugin window anywhere. While focused, your computer keyboard plays the plugin directly (toggle{' '}
+            <span className="text-[#ECEEF2] font-medium">Keys → MIDI</span> in its top bar to type preset names).
+          </span>
+          <button
+            type="button"
+            onClick={onOpenVstGuide}
+            className="text-[#A76FF0] hover:text-[#E86BB8] whitespace-nowrap shrink-0 transition-colors"
+          >
+            Host info
+          </button>
+        </div>
+
+        <PlayablePiano
+          baseOctave={track.pianoParams.octave}
+          octaveCount={3}
+          compact
+          onChangeOctave={(oct) => onUpdatePianoParams(track.id, { octave: oct })}
+          onNoteOn={(pitch, vel) => onNoteOn(track, pitch, vel)}
+          onNoteOff={(pitch) => onNoteOff(track, pitch)}
+        />
       </div>
     );
   }

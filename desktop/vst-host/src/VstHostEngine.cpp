@@ -13,8 +13,349 @@ inline float softLimitSample (float x) noexcept
     const float excess = (absX - kThreshold) / (1.0f - kThreshold);
     return sign * (kThreshold + (1.0f - kThreshold) * std::tanh (excess));
 }
+
+struct KeyMidiMapping
+{
+    int keyCode;
+    int offset;
+};
+
+// Matches DompicSTUDIO's PlayablePiano layout (Z-M lower octave, Q-P upper octave)
+const std::vector<KeyMidiMapping>& getKeyMappings()
+{
+    static const std::vector<KeyMidiMapping> kMap = {
+        // Octave 1 (Z - M)
+        { 'Z', 0 },  // C
+        { 'S', 1 },  // C#
+        { 'X', 2 },  // D
+        { 'D', 3 },  // D#
+        { 'C', 4 },  // E
+        { 'V', 5 },  // F
+        { 'G', 6 },  // F#
+        { 'B', 7 },  // G
+        { 'H', 8 },  // G#
+        { 'N', 9 },  // A
+        { 'J', 10 }, // A#
+        { 'M', 11 }, // B
+
+        // Octave 2 (Q - P)
+        { 'Q', 12 }, // C+1
+        { '2', 13 }, // C#+1
+        { 'W', 14 }, // D+1
+        { '3', 15 }, // D#+1
+        { 'E', 16 }, // E+1
+        { 'R', 17 }, // F+1
+        { '5', 18 }, // F#+1
+        { 'T', 19 }, // G+1
+        { '6', 20 }, // G#+1
+        { 'Y', 21 }, // A+1
+        { '7', 22 }, // A#+1
+        { 'U', 23 }, // B+1
+        { 'I', 24 }, // C+2
+        { '9', 25 }, // C#+2
+        { 'O', 26 }, // D+2
+        { '0', 27 }, // D#+2
+        { 'P', 28 }, // E+2
+        { '[', 29 }, // F+2
+        { '-', 30 }, // F#+2
+        { ']', 31 }, // G+2
+    };
+    return kMap;
+}
+
+constexpr int kToolbarHeight = 32;
 } // namespace
 
+//==============================================================================
+// Slim studio control bar rendered at the top of every floating VST3 window
+//==============================================================================
+class PluginEditorWindow::ToolbarComponent : public juce::Component
+{
+public:
+    ToolbarComponent (PluginEditorWindow& ownerRef)
+        : owner (ownerRef)
+    {
+        keysButton.setButtonText ("Keys -> MIDI");
+        keysButton.setClickingTogglesState (true);
+        keysButton.setToggleState (true, juce::dontSendNotification);
+        keysButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff1c2029));
+        keysButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff4f2d4c));
+        keysButton.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff9aa2b1));
+        keysButton.setColour (juce::TextButton::textColourOnId, juce::Colour (0xfff5d0ee));
+        keysButton.setTooltip ("Play this VST directly with your computer keyboard (turn off when typing preset names)");
+        keysButton.onClick = [this]() {
+            owner.setKeysToMidiEnabled (keysButton.getToggleState());
+        };
+        addAndMakeVisible (keysButton);
+
+        octDownButton.setButtonText ("-");
+        octDownButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff1c2029));
+        octDownButton.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffeceef2));
+        octDownButton.onClick = [this]() {
+            owner.shiftOctave (-1);
+            updateOctaveLabel();
+        };
+        addAndMakeVisible (octDownButton);
+
+        octUpButton.setButtonText ("+");
+        octUpButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff1c2029));
+        octUpButton.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffeceef2));
+        octUpButton.onClick = [this]() {
+            owner.shiftOctave (1);
+            updateOctaveLabel();
+        };
+        addAndMakeVisible (octUpButton);
+
+        octaveLabel.setJustificationType (juce::Justification::centred);
+        octaveLabel.setColour (juce::Label::textColourId, juce::Colour (0xffeceef2));
+        octaveLabel.setFont (juce::FontOptions (11.5f));
+        updateOctaveLabel();
+        addAndMakeVisible (octaveLabel);
+
+        pinButton.setButtonText ("Pin");
+        pinButton.setClickingTogglesState (true);
+        pinButton.setToggleState (true, juce::dontSendNotification);
+        pinButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff1c2029));
+        pinButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff273d36));
+        pinButton.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff9aa2b1));
+        pinButton.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff7fd1b0));
+        pinButton.setTooltip ("Keep plugin window floating above DompicSTUDIO");
+        pinButton.onClick = [this]() {
+            owner.setPinnedOnTop (pinButton.getToggleState());
+        };
+        addAndMakeVisible (pinButton);
+
+        panicButton.setButtonText ("Panic");
+        panicButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff1c2029));
+        panicButton.setColour (juce::TextButton::textColourOffId, juce::Colour (0xfffca5a5));
+        panicButton.setTooltip ("All Notes Off");
+        panicButton.onClick = [this]() {
+            owner.releaseHeldKeys();
+            if (owner.panicCallback)
+                owner.panicCallback();
+        };
+        addAndMakeVisible (panicButton);
+
+        hintLabel.setText ("Z-M / Q-P plays synth", juce::dontSendNotification);
+        hintLabel.setColour (juce::Label::textColourId, juce::Colour (0xff6b7382));
+        hintLabel.setFont (juce::FontOptions (11.0f));
+        addAndMakeVisible (hintLabel);
+    }
+
+    void updateOctaveLabel()
+    {
+        const int oct = owner.baseOctave.load();
+        octaveLabel.setText ("C" + juce::String (oct), juce::dontSendNotification);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colour (0xff14171d));
+        g.setColour (juce::Colour (0xff2b303a));
+        g.drawHorizontalLine (getHeight() - 1, 0.0f, (float) getWidth());
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced (6, 4);
+        keysButton.setBounds (area.removeFromLeft (92));
+        area.removeFromLeft (8);
+        octDownButton.setBounds (area.removeFromLeft (24));
+        octaveLabel.setBounds (area.removeFromLeft (30));
+        octUpButton.setBounds (area.removeFromLeft (24));
+        area.removeFromLeft (10);
+
+        panicButton.setBounds (area.removeFromRight (52));
+        area.removeFromRight (6);
+        pinButton.setBounds (area.removeFromRight (44));
+        area.removeFromRight (8);
+
+        hintLabel.setBounds (area);
+    }
+
+private:
+    PluginEditorWindow& owner;
+    juce::TextButton keysButton;
+    juce::TextButton octDownButton;
+    juce::TextButton octUpButton;
+    juce::Label octaveLabel;
+    juce::TextButton pinButton;
+    juce::TextButton panicButton;
+    juce::Label hintLabel;
+};
+
+class PluginEditorWindow::ContainerComponent : public juce::Component
+{
+public:
+    ContainerComponent (PluginEditorWindow& owner, std::unique_ptr<juce::AudioProcessorEditor> ed)
+        : toolbar (owner), editor (std::move (ed))
+    {
+        addAndMakeVisible (toolbar);
+        addAndMakeVisible (*editor);
+        const int w = juce::jmax (420, editor->getWidth());
+        const int h = juce::jmax (240, editor->getHeight());
+        setSize (w, h + kToolbarHeight);
+    }
+
+    void resized() override
+    {
+        auto bounds = getLocalBounds();
+        toolbar.setBounds (bounds.removeFromTop (kToolbarHeight));
+        if (editor != nullptr)
+            editor->setBounds (bounds);
+    }
+
+private:
+    ToolbarComponent toolbar;
+    std::unique_ptr<juce::AudioProcessorEditor> editor;
+};
+
+//==============================================================================
+PluginEditorWindow::PluginEditorWindow (const juce::String& title,
+                                        std::unique_ptr<juce::AudioProcessorEditor> editor,
+                                        MidiCallback onMidi,
+                                        PanicCallback onPanic)
+    : DocumentWindow (title,
+                      juce::Colour (0xff14171d),
+                      juce::DocumentWindow::allButtons),
+      midiCallback (std::move (onMidi)),
+      panicCallback (std::move (onPanic))
+{
+    const bool pluginResizable = editor != nullptr && editor->isResizable();
+    auto container = std::make_unique<ContainerComponent> (*this, std::move (editor));
+
+    setUsingNativeTitleBar (true);
+    setContentOwned (container.release(), true);
+    setResizable (pluginResizable, pluginResizable);
+    setAlwaysOnTop (true);
+    setDropShadowEnabled (true);
+    setWantsKeyboardFocus (true);
+
+    // Reasonable initial placement centered on primary display
+    centreWithSize (getWidth(), getHeight());
+    if (auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
+    {
+        const auto area = display->userArea;
+        const int maxW = juce::jmax (480, area.getWidth() - 80);
+        const int maxH = juce::jmax (320, area.getHeight() - 80);
+        if (getWidth() > maxW || getHeight() > maxH)
+            setSize (juce::jmin (getWidth(), maxW), juce::jmin (getHeight(), maxH));
+        centreWithSize (getWidth(), getHeight());
+    }
+
+    startTimerHz (90);
+}
+
+PluginEditorWindow::~PluginEditorWindow()
+{
+    stopTimer();
+    releaseHeldKeys();
+}
+
+void PluginEditorWindow::closeButtonPressed()
+{
+    releaseHeldKeys();
+    setVisible (false);
+}
+
+void PluginEditorWindow::activeWindowStatusChanged()
+{
+    if (! isActiveWindow())
+    {
+        releaseHeldKeys();
+    }
+}
+
+void PluginEditorWindow::bringEditorToFront()
+{
+    setVisible (true);
+    if (isMinimised())
+        setMinimised (false);
+    toFront (true);
+}
+
+void PluginEditorWindow::releaseHeldKeys()
+{
+    if (heldKeyToMidi.empty())
+        return;
+    for (const auto& [_, midi] : heldKeyToMidi)
+    {
+        if (midiCallback)
+            midiCallback (midi, 0, false);
+    }
+    heldKeyToMidi.clear();
+}
+
+void PluginEditorWindow::setKeysToMidiEnabled (bool enabled)
+{
+    keysToMidiEnabled.store (enabled);
+    if (! enabled)
+        releaseHeldKeys();
+}
+
+void PluginEditorWindow::setPinnedOnTop (bool pinned)
+{
+    pinnedOnTop.store (pinned);
+    setAlwaysOnTop (pinned);
+}
+
+void PluginEditorWindow::shiftOctave (int delta)
+{
+    releaseHeldKeys();
+    const int next = juce::jlimit (1, 5, baseOctave.load() + delta);
+    baseOctave.store (next);
+}
+
+void PluginEditorWindow::timerCallback()
+{
+    const bool activeNow = isVisible()
+                           && ! isMinimised()
+                           && keysToMidiEnabled.load()
+                           && isActiveWindow();
+
+    if (! activeNow)
+    {
+        if (wasActive || ! heldKeyToMidi.empty())
+            releaseHeldKeys();
+        wasActive = false;
+        return;
+    }
+
+    wasActive = true;
+
+    // Never steal OS shortcuts (Ctrl+S, Alt+Tab, etc.)
+    const auto mods = juce::ModifierKeys::getCurrentModifiersRealtime();
+    if (mods.isCtrlDown() || mods.isAltDown() || mods.isCommandDown())
+    {
+        releaseHeldKeys();
+        return;
+    }
+
+    const int startMidi = (baseOctave.load() + 1) * 12;
+    for (const auto& m : getKeyMappings())
+    {
+        const bool down = juce::KeyPress::isKeyCurrentlyDown (m.keyCode);
+        const auto it = heldKeyToMidi.find (m.keyCode);
+        if (down && it == heldKeyToMidi.end())
+        {
+            const int note = juce::jlimit (0, 127, startMidi + m.offset);
+            heldKeyToMidi[m.keyCode] = note;
+            if (midiCallback)
+                midiCallback (note, 108, true);
+        }
+        else if (! down && it != heldKeyToMidi.end())
+        {
+            const int note = it->second;
+            heldKeyToMidi.erase (it);
+            if (midiCallback)
+                midiCallback (note, 0, false);
+        }
+    }
+}
+
+//==============================================================================
+// VstHostEngine
+//==============================================================================
 VstHostEngine::VstHostEngine()
 {
     formatManager.addDefaultFormats();
@@ -55,8 +396,7 @@ VstHostEngine::VstHostEngine()
 VstHostEngine::~VstHostEngine()
 {
     deviceManager.removeAudioCallback (this);
-    const juce::ScopedLock sl (tracksLock);
-    tracks.clear();
+    clearAllTracks();
 }
 
 juce::String VstHostEngine::getAudioDeviceName() const
@@ -124,71 +464,123 @@ std::vector<ScannedPluginInfo> VstHostEngine::scanStandardVst3Folders()
     return results;
 }
 
+std::vector<LoadedTrackInfo> VstHostEngine::getLoadedTracks() const
+{
+    std::vector<LoadedTrackInfo> list;
+    const juce::ScopedLock sl (tracksLock);
+    for (const auto& [id, slot] : tracks)
+    {
+        if (slot->instance != nullptr)
+        {
+            list.push_back ({
+                id,
+                slot->instance->getName(),
+                slot->pluginPath,
+                slot->editorWindow != nullptr && slot->editorWindow->isVisible()
+            });
+        }
+    }
+    return list;
+}
+
 bool VstHostEngine::loadPluginOnTrack (const juce::String& trackId,
                                        const juce::String& pluginPath,
+                                       juce::String& pluginNameOut,
                                        juce::String& errorOut)
 {
-    juce::VST3PluginFormat vst3Format;
-    juce::OwnedArray<juce::PluginDescription> descs;
-    vst3Format.findAllTypesForFile (descs, pluginPath);
-
-    if (descs.isEmpty())
+    if (trackId.isEmpty() || pluginPath.isEmpty())
     {
-        errorOut = "No VST3 plugin descriptor found at: " + pluginPath;
+        errorOut = "Missing trackId or plugin path.";
         return false;
     }
 
-    auto instance = formatManager.createPluginInstance (*descs[0],
-                                                        currentSampleRate.load(),
-                                                        currentBlockSize.load(),
-                                                        errorOut);
-    if (instance == nullptr)
+    // Reuse already-loaded identical plugin on this track to avoid flicker/re-init
     {
-        if (errorOut.isEmpty())
-            errorOut = "Failed to instantiate VST3 plugin.";
+        const juce::ScopedLock sl (tracksLock);
+        auto existing = tracks.find (trackId);
+        if (existing != tracks.end()
+            && existing->second->instance != nullptr
+            && existing->second->pluginPath.equalsIgnoreCase (pluginPath))
+        {
+            pluginNameOut = existing->second->instance->getName();
+            return true;
+        }
+    }
+
+    if (! juce::File (pluginPath).exists())
+    {
+        errorOut = "VST3 file not found on disk: " + pluginPath;
         return false;
     }
 
-    // Configure main stereo output bus cleanly without extraneous sidechain/aux buses
-    juce::AudioProcessor::BusesLayout layout;
-    layout.outputBuses.clear();
-    if (instance->getBusCount (false) > 0)
-        layout.outputBuses.add (juce::AudioChannelSet::stereo());
-    for (int i = 1; i < instance->getBusCount (false); ++i)
-        layout.outputBuses.add (juce::AudioChannelSet::disabled());
-    layout.inputBuses.clear();
-    for (int i = 0; i < instance->getBusCount (true); ++i)
-        layout.inputBuses.add (juce::AudioChannelSet::disabled());
-
-    if (! instance->setBusesLayout (layout))
+    try
     {
-        instance->enableAllBuses();
-    }
+        juce::VST3PluginFormat vst3Format;
+        juce::OwnedArray<juce::PluginDescription> descs;
+        vst3Format.findAllTypesForFile (descs, pluginPath);
 
-    double sr = currentSampleRate.load();
-    int bs = currentBlockSize.load();
-    if (auto* dev = deviceManager.getCurrentAudioDevice())
+        if (descs.isEmpty())
+        {
+            errorOut = "No VST3 plugin descriptor found at: " + pluginPath;
+            return false;
+        }
+
+        double sr = currentSampleRate.load();
+        int bs = currentBlockSize.load();
+        if (auto* dev = deviceManager.getCurrentAudioDevice())
+        {
+            sr = dev->getCurrentSampleRate();
+            bs = dev->getCurrentBufferSizeSamples();
+            currentSampleRate.store (sr);
+            currentBlockSize.store (bs);
+        }
+
+        auto instance = formatManager.createPluginInstance (*descs[0], sr, bs, errorOut);
+        if (instance == nullptr)
+        {
+            if (errorOut.isEmpty())
+                errorOut = "Failed to instantiate VST3 plugin.";
+            return false;
+        }
+
+        // Configure main stereo output bus cleanly without extraneous sidechain/aux buses
+        juce::AudioProcessor::BusesLayout layout;
+        layout.outputBuses.clear();
+        if (instance->getBusCount (false) > 0)
+            layout.outputBuses.add (juce::AudioChannelSet::stereo());
+        for (int i = 1; i < instance->getBusCount (false); ++i)
+            layout.outputBuses.add (juce::AudioChannelSet::disabled());
+        layout.inputBuses.clear();
+        for (int i = 0; i < instance->getBusCount (true); ++i)
+            layout.inputBuses.add (juce::AudioChannelSet::disabled());
+
+        if (! instance->setBusesLayout (layout))
+        {
+            instance->enableAllBuses();
+        }
+
+        instance->setNonRealtime (false);
+        instance->setRateAndBufferSizeDetails (sr, bs);
+        instance->prepareToPlay (sr, bs);
+
+        const int procChannels = juce::jmax (2, juce::jmax (instance->getTotalNumInputChannels(), instance->getTotalNumOutputChannels()));
+        auto slot = std::make_unique<TrackSlot>();
+        slot->trackId = trackId;
+        slot->pluginPath = pluginPath;
+        pluginNameOut = instance->getName();
+        slot->instance = std::move (instance);
+        slot->tempBuffer.setSize (procChannels, juce::jmax (512, bs));
+        slot->tempBuffer.clear();
+
+        const juce::ScopedLock sl (tracksLock);
+        tracks[trackId] = std::move (slot);
+        return true;
+    }
+    catch (...)
     {
-        sr = dev->getCurrentSampleRate();
-        bs = dev->getCurrentBufferSizeSamples();
-        currentSampleRate.store (sr);
-        currentBlockSize.store (bs);
+        errorOut = "Unexpected error while loading VST3 plugin: " + pluginPath;
+        return false;
     }
-
-    instance->setNonRealtime (false);
-    instance->setRateAndBufferSizeDetails (sr, bs);
-    instance->prepareToPlay (sr, bs);
-
-    const int procChannels = juce::jmax (2, juce::jmax (instance->getTotalNumInputChannels(), instance->getTotalNumOutputChannels()));
-    auto slot = std::make_unique<TrackSlot>();
-    slot->trackId = trackId;
-    slot->instance = std::move (instance);
-    slot->tempBuffer.setSize (procChannels, juce::jmax (512, bs));
-    slot->tempBuffer.clear();
-
-    const juce::ScopedLock sl (tracksLock);
-    tracks[trackId] = std::move (slot);
-    return true;
 }
 
 void VstHostEngine::removePluginOnTrack (const juce::String& trackId)
@@ -197,56 +589,83 @@ void VstHostEngine::removePluginOnTrack (const juce::String& trackId)
     tracks.erase (trackId);
 }
 
-bool VstHostEngine::openEditorForTrack (const juce::String& trackId)
-{
-    return syncEmbeddedEditor (trackId, 200, 200, 960, 560, true);
-}
-
-bool VstHostEngine::syncEmbeddedEditor (const juce::String& trackId,
-                                        int x,
-                                        int y,
-                                        int width,
-                                        int height,
-                                        bool visible)
+void VstHostEngine::clearAllTracks()
 {
     const juce::ScopedLock sl (tracksLock);
-    // Hide editors for other tracks so only the active track's UI sits in the Instrument dock
-    for (auto& [id, s] : tracks)
+    for (auto& [_, slot] : tracks)
     {
-        if (id != trackId && s->editorWindow != nullptr)
-            s->editorWindow->setVisible (false);
+        if (slot->editorWindow != nullptr)
+        {
+            slot->editorWindow->releaseHeldKeys();
+            slot->editorWindow->setVisible (false);
+        }
     }
+    tracks.clear();
+}
 
+bool VstHostEngine::openEditorForTrack (const juce::String& trackId)
+{
+    const juce::ScopedLock sl (tracksLock);
     auto it = tracks.find (trackId);
     if (it == tracks.end() || it->second->instance == nullptr)
         return false;
 
     auto& slot = *it->second;
-    if (! visible)
-    {
-        if (slot.editorWindow != nullptr)
-            slot.editorWindow->setVisible (false);
-        return true;
-    }
-
     if (slot.editorWindow == nullptr && slot.instance->hasEditor())
     {
         if (auto* rawEditor = slot.instance->createEditorIfNeeded())
         {
             std::unique_ptr<juce::AudioProcessorEditor> editor (rawEditor);
+            const juce::String idCopy = trackId;
             slot.editorWindow = std::make_unique<PluginEditorWindow> (
                 slot.instance->getName() + " - DompicSTUDIO",
-                std::move (editor));
+                std::move (editor),
+                [this, idCopy] (int note, int velocity, bool isNoteOn) {
+                    pushMidiNote (idCopy, note, velocity, isNoteOn, 1);
+                },
+                [this, idCopy]() {
+                    allNotesOff (idCopy);
+                });
+
+            if (slot.lastWindowPos.x >= 0 && slot.lastWindowPos.y >= 0)
+                slot.editorWindow->setTopLeftPosition (slot.lastWindowPos);
         }
     }
 
     if (slot.editorWindow == nullptr)
         return false;
 
-    slot.editorWindow->setDockedBounds (x, y, width, height);
-    slot.editorWindow->setVisible (true);
-    slot.editorWindow->toFront (false);
+    slot.editorWindow->bringEditorToFront();
     return true;
+}
+
+bool VstHostEngine::closeEditorForTrack (const juce::String& trackId)
+{
+    const juce::ScopedLock sl (tracksLock);
+    auto it = tracks.find (trackId);
+    if (it == tracks.end())
+        return false;
+
+    if (it->second->editorWindow != nullptr)
+    {
+        it->second->lastWindowPos = it->second->editorWindow->getPosition();
+        it->second->editorWindow->releaseHeldKeys();
+        it->second->editorWindow->setVisible (false);
+    }
+    return true;
+}
+
+bool VstHostEngine::syncEmbeddedEditor (const juce::String& trackId,
+                                        int /*x*/,
+                                        int /*y*/,
+                                        int /*width*/,
+                                        int /*height*/,
+                                        bool visible)
+{
+    // Legacy route kept compatible: opens/closes the movable floating plugin window
+    if (visible)
+        return openEditorForTrack (trackId);
+    return closeEditorForTrack (trackId);
 }
 
 void VstHostEngine::hideAllEditors()
@@ -255,7 +674,42 @@ void VstHostEngine::hideAllEditors()
     for (auto& [_, slot] : tracks)
     {
         if (slot->editorWindow != nullptr)
+        {
+            slot->lastWindowPos = slot->editorWindow->getPosition();
+            slot->editorWindow->releaseHeldKeys();
             slot->editorWindow->setVisible (false);
+        }
+    }
+}
+
+void VstHostEngine::allNotesOff (const juce::String& trackId)
+{
+    const juce::ScopedLock sl (tracksLock);
+    auto it = tracks.find (trackId);
+    if (it == tracks.end())
+        return;
+
+    const juce::ScopedLock ml (it->second->midiLock);
+    it->second->pendingMidi.clear();
+    for (int ch = 1; ch <= 16; ++ch)
+    {
+        it->second->pendingMidi.addEvent (juce::MidiMessage::controllerEvent (ch, 64, 0), 0);
+        it->second->pendingMidi.addEvent (juce::MidiMessage::allNotesOff (ch), 0);
+    }
+}
+
+void VstHostEngine::allNotesOffAll()
+{
+    const juce::ScopedLock sl (tracksLock);
+    for (auto& [_, slot] : tracks)
+    {
+        const juce::ScopedLock ml (slot->midiLock);
+        slot->pendingMidi.clear();
+        for (int ch = 1; ch <= 16; ++ch)
+        {
+            slot->pendingMidi.addEvent (juce::MidiMessage::controllerEvent (ch, 64, 0), 0);
+            slot->pendingMidi.addEvent (juce::MidiMessage::allNotesOff (ch), 0);
+        }
     }
 }
 
@@ -346,19 +800,18 @@ void VstHostEngine::audioDeviceIOCallbackWithContext (const float* const* /*inpu
 
     // Master headroom scalar prevents loud VST3 presets (like Vital chords) from hard-clipping
     constexpr float kMasterHeadroom = 0.72f;
-    juce::MidiBuffer blockMidi;
 
     for (auto& [_, slot] : tracks)
     {
         if (slot->instance == nullptr)
             continue;
 
-        blockMidi.clear();
+        audioBlockMidi.clear();
         {
             const juce::ScopedTryLock ml (slot->midiLock);
             if (ml.isLocked() && ! slot->pendingMidi.isEmpty())
             {
-                blockMidi.swapWith (slot->pendingMidi);
+                audioBlockMidi.swapWith (slot->pendingMidi);
             }
         }
 
@@ -370,7 +823,7 @@ void VstHostEngine::audioDeviceIOCallbackWithContext (const float* const* /*inpu
         juce::AudioBuffer<float> blockView (slot->tempBuffer.getArrayOfWritePointers(), procChannels, numSamples);
         blockView.clear();
 
-        slot->instance->processBlock (blockView, blockMidi);
+        slot->instance->processBlock (blockView, audioBlockMidi);
 
         if (slot->muted.load())
             continue;

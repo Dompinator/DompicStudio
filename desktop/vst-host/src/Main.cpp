@@ -174,23 +174,42 @@ private:
             return obj;
         }
 
+        if (method == "GET" && path == "/api/tracks")
+        {
+            juce::Array<juce::var> arr;
+            for (const auto& info : engine.getLoadedTracks())
+            {
+                auto item = makeJsonObject();
+                item.getDynamicObject()->setProperty ("trackId", info.trackId);
+                item.getDynamicObject()->setProperty ("name", info.name);
+                item.getDynamicObject()->setProperty ("path", info.path);
+                item.getDynamicObject()->setProperty ("editorOpen", info.editorOpen);
+                arr.add (item);
+            }
+            d->setProperty ("tracks", arr);
+            return obj;
+        }
+
         if (method == "POST" && path == "/api/track/load-plugin")
         {
             auto trackId = body.getProperty ("trackId", "").toString();
             auto pluginPath = body.getProperty ("path", "").toString();
             bool ok = false;
+            juce::String pluginName;
             juce::String errMsg;
 
             juce::WaitableEvent done;
             juce::MessageManager::callAsync ([&]() {
-                ok = engine.loadPluginOnTrack (trackId, pluginPath, errMsg);
+                ok = engine.loadPluginOnTrack (trackId, pluginPath, pluginName, errMsg);
                 done.signal();
             });
-            done.wait (7000);
+            done.wait (20000);
 
             d->setProperty ("ok", ok);
-            if (! ok)
-                d->setProperty ("error", errMsg);
+            if (ok)
+                d->setProperty ("pluginName", pluginName);
+            else
+                d->setProperty ("error", errMsg.isNotEmpty() ? errMsg : "Timed out loading VST3 plugin.");
             return obj;
         }
 
@@ -204,6 +223,18 @@ private:
             return obj;
         }
 
+        if (method == "POST" && path == "/api/tracks/clear")
+        {
+            juce::WaitableEvent done;
+            juce::MessageManager::callAsync ([&]() {
+                engine.clearAllTracks();
+                done.signal();
+            });
+            done.wait (3000);
+            d->setProperty ("ok", true);
+            return obj;
+        }
+
         if (method == "POST" && path == "/api/track/open-editor")
         {
             auto trackId = body.getProperty ("trackId", "").toString();
@@ -211,6 +242,20 @@ private:
             juce::WaitableEvent done;
             juce::MessageManager::callAsync ([&]() {
                 ok = engine.openEditorForTrack (trackId);
+                done.signal();
+            });
+            done.wait (5000);
+            d->setProperty ("ok", ok);
+            return obj;
+        }
+
+        if (method == "POST" && path == "/api/track/close-editor")
+        {
+            auto trackId = body.getProperty ("trackId", "").toString();
+            bool ok = false;
+            juce::WaitableEvent done;
+            juce::MessageManager::callAsync ([&]() {
+                ok = engine.closeEditorForTrack (trackId);
                 done.signal();
             });
             done.wait (3000);
@@ -232,7 +277,7 @@ private:
                 ok = engine.syncEmbeddedEditor (trackId, x, y, w, h, visible);
                 done.signal();
             });
-            done.wait (3000);
+            done.wait (5000);
             d->setProperty ("ok", ok);
             return obj;
         }
@@ -242,6 +287,17 @@ private:
             juce::MessageManager::callAsync ([this]() {
                 engine.hideAllEditors();
             });
+            d->setProperty ("ok", true);
+            return obj;
+        }
+
+        if (method == "POST" && path == "/api/track/panic")
+        {
+            auto trackId = body.getProperty ("trackId", "").toString();
+            if (trackId.isNotEmpty())
+                engine.allNotesOff (trackId);
+            else
+                engine.allNotesOffAll();
             d->setProperty ("ok", true);
             return obj;
         }
