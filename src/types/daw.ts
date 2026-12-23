@@ -9,8 +9,17 @@ import {
   normalizeTrackFxParams,
 } from './trackFx';
 
+import {
+  AutomationPoint,
+  DEFAULT_AUTOMATION_TARGET_ID,
+  TrackAutomationState,
+  TrackSidechainConfig,
+  evaluateAutomationCurve,
+} from './automation';
+
 export * from './dompicWave';
 export * from './trackFx';
+export * from './automation';
 
 export type TrackKind = 'instrument' | 'vst' | 'audio' | 'sampler' | 'dompicwave';
 
@@ -260,6 +269,8 @@ export interface Track {
   vstParams: VstPreviewParams;
   dompicWaveParams?: DompicWaveParams;
   fx?: TrackFxParams;
+  automation?: TrackAutomationState;
+  sidechain?: TrackSidechainConfig;
   clips: MidiClip[];
   audioClips?: AudioClip[];
   samplerPads?: SamplerPad[];
@@ -273,6 +284,18 @@ export function getTrackDompicWaveParams(track: Track): DompicWaveParams {
 
 export function getTrackFxParams(track: Track): TrackFxParams {
   return track.fx ? normalizeTrackFxParams(track.fx) : createDefaultTrackFxParams();
+}
+
+export function getTrackAutomationPoints(track: Track, targetId: string): AutomationPoint[] {
+  const lanes = track.automation?.lanes;
+  if (!lanes || !Array.isArray(lanes[targetId]) || lanes[targetId].length === 0) {
+    const baseVal = targetId === 'volume' ? track.volume : targetId === 'pan' ? 0.5 : 0.5;
+    return [
+      { id: 'p_start', beat: 0, value: baseVal, curve: 0 },
+      { id: 'p_end', beat: 64, value: baseVal, curve: 0 },
+    ];
+  }
+  return lanes[targetId];
 }
 
 export interface DawState {

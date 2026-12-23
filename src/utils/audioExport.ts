@@ -321,6 +321,55 @@ export async function exportProjectToAudioFile(
 
   for (const track of activeTracks) {
     const trackFxParams = getTrackFxParams(track);
+
+    // Track output gain for volume automation and sidechain ducking
+    const trackOutputGain = offline.createGain();
+    trackOutputGain.gain.setValueAtTime(Math.max(0, Math.min(1, track.volume)), 0);
+    trackOutputGain.connect(compressor);
+
+    // 1. Schedule Volume Automation
+    const volPoints = track.automation?.lanes?.['volume'];
+    if (volPoints && volPoints.length > 0) {
+      const sorted = [...volPoints].sort((a, b) => a.beat - b.beat);
+      trackOutputGain.gain.cancelScheduledValues(0);
+      trackOutputGain.gain.setValueAtTime(sorted[0].value, 0);
+      for (const pt of sorted) {
+        const ptTime = Math.max(0, Math.min(durationSec, pt.beat * secPerBeat));
+        trackOutputGain.gain.linearRampToValueAtTime(Math.max(0, Math.min(1, pt.value)), ptTime);
+      }
+    }
+
+    // 2. Schedule Sidechain Ducking
+    if (track.sidechain?.sourceTrackId) {
+      const srcTrack = state.tracks.find((t) => t.id === track.sidechain?.sourceTrackId);
+      if (srcTrack) {
+        const duckAmount = Math.max(0, Math.min(1, track.sidechain.amount ?? 0.75));
+        const releaseSec = Math.max(0.04, Math.min(0.8, (track.sidechain.releaseMs ?? 180) / 1000));
+        const attackSec = 0.01;
+
+        for (const clip of srcTrack.clips) {
+          const totalClipBeats = getClipTotalBeats(clip);
+          const patternLen = Math.max(0.25, clip.lengthBeats);
+          for (let repOffset = 0; repOffset < totalClipBeats - 0.001; repOffset += patternLen) {
+            for (const note of clip.notes) {
+              if (note.startBeat >= patternLen - 0.001) continue;
+              const hitTime = (clip.startBeat + repOffset + note.startBeat) * secPerBeat;
+              if (hitTime >= durationSec) continue;
+              const baseGain = track.volume;
+              const duckedGain = baseGain * Math.max(0.05, 1 - duckAmount);
+              try {
+                trackOutputGain.gain.setValueAtTime(baseGain, Math.max(0, hitTime));
+                trackOutputGain.gain.linearRampToValueAtTime(duckedGain, hitTime + attackSec);
+                trackOutputGain.gain.linearRampToValueAtTime(baseGain, hitTime + attackSec + releaseSec);
+              } catch {
+                // Ignore schedule overlap
+              }
+            }
+          }
+        }
+      }
+    }
+
     if (track.kind === 'vst') {
       const events = collectTrackOfflineEvents(track);
       if (events.length === 0) continue;
@@ -345,7 +394,7 @@ export async function exportProjectToAudioFile(
             src.buffer = decoded;
             const gain = offline.createGain();
             gain.gain.value = Math.max(0, Math.min(1, track.volume));
-            const vstFxBus = new TrackFxBus(offline, masterGain, trackFxParams, state.bpm);
+            const vstFxBus = new TrackFxBus(offline, trackOutputGain, trackFxParams, state.bpm);
             src.connect(gain);
             gain.connect(vstFxBus.input);
             src.start(0);
@@ -366,7 +415,7 @@ export async function exportProjectToAudioFile(
         vstFallbackReason = 'VST3 host is not connected (open the Windows desktop app to export real VST3 audio).';
       }
 
-      const trackFxBus = new TrackFxBus(offline, compressor, trackFxParams, state.bpm);
+      const trackFxBus = new TrackFxBus(offline, trackOutputGain, trackFxParams, state.bpm);
       for (const clip of track.clips) {
         const totalClipBeats = getClipTotalBeats(clip);
         const patternLen = Math.max(0.25, clip.lengthBeats);
@@ -394,7 +443,7 @@ export async function exportProjectToAudioFile(
       continue;
     }
 
-    const trackFxBus = new TrackFxBus(offline, compressor, trackFxParams, state.bpm);
+    const trackFxBus = new TrackFxBus(offline, trackOutputGain, trackFxParams, state.bpm);
 
     if (track.kind === 'sampler') {
       const bufferCache = new Map<string, AudioBuffer | null>();

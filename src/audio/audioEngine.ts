@@ -8,6 +8,10 @@ import {
   getTrackDompicWaveParams,
   getTrackFxParams,
 } from '../types/daw';
+import {
+  applyAutomationValueToFxParams,
+  evaluateAutomationCurve,
+} from '../types/automation';
 import { midiToFrequency } from '../utils/music';
 import { getDecodedAudioBuffer } from './audioStore';
 import { dompicModRuntime } from './dompicModRuntime';
@@ -39,6 +43,8 @@ class StudioAudioEngine {
   private currentBpm = 120;
   private dompicBuses = new Map<string, DompicWaveFxBus>();
   private trackFxBuses = new Map<string, TrackFxBus>();
+  private trackOutputGains = new Map<string, GainNode>();
+  private sidechainSmoothGain = new Map<string, number>();
 
   setDesktopHostConnected(connected: boolean, apiLevel = 1): void {
     this.desktopHostConnected = connected;
@@ -53,13 +59,26 @@ class StudioAudioEngine {
     return this.currentBpm;
   }
 
+  private getOrCreateTrackOutputGain(trackId: string): GainNode {
+    const ctx = this.ensureContext();
+    let gain = this.trackOutputGains.get(trackId);
+    if (!gain) {
+      gain = ctx.createGain();
+      gain.gain.value = 1;
+      const target = this.compressor ?? ctx.destination;
+      gain.connect(target);
+      this.trackOutputGains.set(trackId, gain);
+    }
+    return gain;
+  }
+
   private getOrUpdateTrackFxBus(track: Track): TrackFxBus {
     const ctx = this.ensureContext();
-    const target = this.compressor ?? ctx.destination;
+    const trackOut = this.getOrCreateTrackOutputGain(track.id);
     const fxParams = getTrackFxParams(track);
     let bus = this.trackFxBuses.get(track.id);
     if (!bus) {
-      bus = new TrackFxBus(ctx, target, fxParams, this.currentBpm);
+      bus = new TrackFxBus(ctx, trackOut, fxParams, this.currentBpm);
       this.trackFxBuses.set(track.id, bus);
     } else {
       bus.update(fxParams, this.currentBpm, false);
@@ -82,6 +101,16 @@ class StudioAudioEngine {
       bus.disconnect();
       this.trackFxBuses.delete(trackId);
     }
+    const gain = this.trackOutputGains.get(trackId);
+    if (gain) {
+      try {
+        gain.disconnect();
+      } catch {
+        // Ignore
+      }
+      this.trackOutputGains.delete(trackId);
+    }
+    this.sidechainSmoothGain.delete(trackId);
   }
 
   getTrackFxAnalyser(trackId: string): AnalyserNode | null {
@@ -90,6 +119,84 @@ class StudioAudioEngine {
 
   ensureTrackFxAnalyser(track: Track): AnalyserNode | null {
     return this.getOrUpdateTrackFxBus(track).analyser;
+  }
+
+  /**
+   * Computes an RMS volume level (0..1) of a track in real-time from its analyser.
+   */
+  getTrackLiveLevel(trackId: string): number {
+    const analyser = this.getTrackFxAnalyser(trackId) ?? this.getDompicWaveAnalyser(trackId);
+    if (!analyser) return 0;
+    const data = new Uint8Array(64);
+    analyser.getByteTimeDomainData(data);
+    let sumSquares = 0;
+    for (let i = 0; i < data.length; i++) {
+      const norm = (data[i] - 128) / 128;
+      sumSquares += norm * norm;
+    }
+    const rms = Math.sqrt(sumSquares / data.length);
+    return Math.min(1, rms * 2.8);
+  }
+
+  /**
+   * Evaluates automation curves for all tracks at currentBeat, applies sidechain ducking,
+   * and adjusts track output gains and FX parameters in real time.
+   */
+  updateLiveAutomationAndSidechain(tracks: Track[], currentBeat: number): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const hasSolo = tracks.some((t) => t.solo);
+
+    for (const track of tracks) {
+      const outputGain = this.getOrCreateTrackOutputGain(track.id);
+
+      // 1. Calculate effective volume (taking into account mute, solo, and volume automation)
+      let baseVolume = track.muted || (hasSolo && !track.solo) ? 0 : track.volume;
+      const volCurve = track.automation?.lanes?.['volume'];
+      if (volCurve && volCurve.length > 0) {
+        const autoNorm = evaluateAutomationCurve(volCurve, currentBeat, track.volume);
+        baseVolume = track.muted || (hasSolo && !track.solo) ? 0 : autoNorm;
+      }
+
+      // 2. Calculate Sidechain ducking
+      // The connected source track ducks THIS track's volume when the source plays
+      if (track.sidechain?.sourceTrackId) {
+        const srcLevel = this.getTrackLiveLevel(track.sidechain.sourceTrackId);
+        const amount = Math.max(0, Math.min(1, track.sidechain.amount ?? 0.75));
+        const targetDuck = Math.max(0.04, 1 - Math.min(1, srcLevel * 1.7) * amount);
+        const prevDuck = this.sidechainSmoothGain.get(track.id) ?? 1;
+        // Fast attack (~10ms) when ducking, smooth release (~150ms)
+        const attackAlpha = 0.5;
+        const relAlpha = 0.08;
+        const duck = targetDuck < prevDuck
+          ? prevDuck + (targetDuck - prevDuck) * attackAlpha
+          : prevDuck + (targetDuck - prevDuck) * relAlpha;
+        this.sidechainSmoothGain.set(track.id, duck);
+        baseVolume *= duck;
+      }
+
+      outputGain.gain.setTargetAtTime(Math.max(0, baseVolume), now, 0.015);
+
+      // 3. Automated FX parameters (filter cutoff, reverb mix, delay feedback, etc.)
+      if (track.automation?.lanes) {
+        const bus = this.trackFxBuses.get(track.id);
+        if (bus) {
+          let updatedFx = getTrackFxParams(track);
+          let fxChanged = false;
+          for (const [targetId, points] of Object.entries(track.automation.lanes)) {
+            if (targetId === 'volume' || !points || points.length === 0) continue;
+            if (targetId.startsWith('fx.')) {
+              const val = evaluateAutomationCurve(points, currentBeat, 0.5);
+              updatedFx = applyAutomationValueToFxParams(updatedFx, targetId, val);
+              fxChanged = true;
+            }
+          }
+          if (fxChanged) {
+            bus.update(updatedFx, this.currentBpm, false);
+          }
+        }
+      }
+    }
   }
 
   private getOrUpdateDompicBus(track: Track): DompicWaveFxBus {

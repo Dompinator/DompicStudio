@@ -12,6 +12,9 @@ import {
   LayoutGrid,
   Waves,
   Sparkles,
+  Play,
+  Zap,
+  Cable,
 } from 'lucide-react';
 import {
   AudioClip,
@@ -28,6 +31,7 @@ import {
   getClipTotalBeats,
   isClipLooped,
 } from '../types/daw';
+import { AutomationPoint } from '../types/automation';
 import { floorToGrid, formatBarLength, snapBeat } from '../utils/music';
 import {
   ExplorerAudioItem,
@@ -42,6 +46,7 @@ import {
 } from '../utils/midiImport';
 import { AddTrackMenu } from './AddTrackMenu';
 import { DOMPIC_AUDIO_MIME } from './FileExplorerSidebar';
+import { AutomationLane } from './AutomationLane';
 
 interface TrackTimelineSceneProps {
   tracks: Track[];
@@ -93,6 +98,11 @@ interface TrackTimelineSceneProps {
   draggingFxSource?: { sourceTrackId: string; fxId?: TrackFxId; label: string } | null;
   onCloneTrackFx: (sourceTrackId: string, targetTrackId: string, singleFxId?: TrackFxId) => void;
   externalAudioDropTarget?: string | 'new' | null;
+  onToggleTrackAutomation?: (trackId: string) => void;
+  onUpdateTrackAutomationPoints?: (trackId: string, targetId: string, points: AutomationPoint[]) => void;
+  onSelectTrackAutomationTarget?: (trackId: string, targetId: string) => void;
+  onConnectSidechain?: (sourceTrackId: string, targetTrackId: string) => void;
+  onDisconnectSidechain?: (trackId: string) => void;
 }
 
 const DEFAULT_BEAT_WIDTH = 36;
@@ -212,6 +222,11 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   draggingFxSource = null,
   onCloneTrackFx,
   externalAudioDropTarget = null,
+  onToggleTrackAutomation,
+  onUpdateTrackAutomationPoints,
+  onSelectTrackAutomationTarget,
+  onConnectSidechain,
+  onDisconnectSidechain,
 }) => {
   const [beatWidth, setBeatWidth] = useState(DEFAULT_BEAT_WIDTH);
   const [isPanning, setIsPanning] = useState(false);
@@ -225,6 +240,52 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   const [midiHoverTarget, setMidiHoverTarget] = useState<{ trackId: string; blocked: boolean } | null>(null);
   const [marquee, setMarquee] = useState<{ startX: number; startY: number; currentX: number; currentY: number } | null>(null);
   const activeDropTargetId = externalAudioDropTarget ?? dropTargetId;
+
+  // Sidechain cable drag patching state
+  // sourceTrackId: the track whose volume will be ducked (Track A)
+  const [cableDrag, setCableDrag] = useState<{
+    sourceTrackId: string;
+    startX: number;
+    startY: number;
+    currentX: number;
+    currentY: number;
+  } | null>(null);
+  const [cableHoverTrackId, setCableHoverTrackId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!cableDrag) return;
+
+    const handleMouseMove = (e: MouseEvent) => {
+      setCableDrag((prev) => (prev ? { ...prev, currentX: e.clientX, currentY: e.clientY } : null));
+      const el = document.elementFromPoint(e.clientX, e.clientY);
+      const trackRow = el?.closest('[data-drop-track-id]');
+      const trId = trackRow?.getAttribute('data-drop-track-id');
+      if (trId && trId !== cableDrag.sourceTrackId) {
+        setCableHoverTrackId(trId);
+      } else {
+        setCableHoverTrackId(null);
+      }
+    };
+
+    const handleMouseUp = (e: MouseEvent) => {
+      const el = document.elementFromPoint(e.clientX, e.clientY);
+      const trackRow = el?.closest('[data-drop-track-id]');
+      const trId = trackRow?.getAttribute('data-drop-track-id');
+      if (trId && trId !== cableDrag.sourceTrackId) {
+        // Track A (cableDrag.sourceTrackId) is ducked by Track B (trId)
+        onConnectSidechain?.(cableDrag.sourceTrackId, trId);
+      }
+      setCableDrag(null);
+      setCableHoverTrackId(null);
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+  }, [cableDrag, onConnectSidechain]);
 
   const timelineScrollRef = useRef<HTMLDivElement>(null);
   const lanesContainerRef = useRef<HTMLDivElement>(null);
@@ -791,9 +852,31 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
       >
         {/* Track Column Header with "+" Button & Zoom Readout */}
         <div className="h-9 shrink-0 px-3 border-b border-[#2B303A] flex items-center justify-between gap-2 relative">
-          <span className="text-xs font-medium text-[#8E96A4]">
-            Tracks {tracks.length > 0 ? `· ${tracks.length}` : ''}
-          </span>
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-xs font-medium text-[#8E96A4] truncate">
+              Tracks {tracks.length > 0 ? `· ${tracks.length}` : ''}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const anyOpen = tracks.some((t) => t.automation?.isOpen);
+                tracks.forEach((t) => {
+                  if ((anyOpen && t.automation?.isOpen) || (!anyOpen && !t.automation?.isOpen)) {
+                    onToggleTrackAutomation?.(t.id);
+                  }
+                });
+              }}
+              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded transition-colors flex items-center gap-1 ${
+                tracks.some((t) => t.automation?.isOpen)
+                  ? 'bg-[#E88D3F] text-[#111317]'
+                  : 'text-[#8E96A4] hover:text-[#ECEEF2] bg-[#111317] border border-[#2B303A]'
+              }`}
+              title="Toggle all track automation lanes"
+            >
+              <Play className="w-2 h-2 fill-current" />
+              <span>Auto</span>
+            </button>
+          </div>
           <div className="flex items-center gap-1.5">
             {zoomPct !== 100 && (
               <button
@@ -1038,7 +1121,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                     </button>
                   </div>
 
-                  {/* Right column: Row 1 (color + name + delete) & Row 2 (M / S / Volume) */}
+                  {/* Right column: Row 1 (color + name + automation play button + delete) & Row 2 (M / S / Cable / Volume) */}
                   <div className="flex-1 min-w-0 flex flex-col justify-between">
                     <div className="flex items-center justify-between gap-1.5 min-w-0">
                       <div className="flex items-center gap-1.5 min-w-0 flex-1">
@@ -1075,6 +1158,28 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                             {track.name}
                           </button>
                         )}
+
+                        {/* User Request: A new button to the right of the title. It should look like a play button pekande to the right. When opening it, the tracks change into a automation section */}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleTrackAutomation?.(track.id);
+                          }}
+                          className={`w-4 h-4 rounded flex items-center justify-center transition-colors shrink-0 ml-0.5 ${
+                            track.automation?.isOpen
+                              ? 'bg-[#E88D3F] text-[#111317] ring-1 ring-[#E88D3F]'
+                              : 'text-[#8E96A4] hover:text-[#ECEEF2] hover:bg-[#111317]'
+                          }`}
+                          title={
+                            track.automation?.isOpen
+                              ? 'Close track automation lane'
+                              : 'Open track automation lane (points & curves for volume & effects)'
+                          }
+                          aria-label={`Toggle automation for ${track.name}`}
+                        >
+                          <Play className="w-2.5 h-2.5 fill-current" />
+                        </button>
                       </div>
 
                       <button
@@ -1091,7 +1196,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                       </button>
                     </div>
 
-                    {/* Row 2: Mute / Solo / Volume */}
+                    {/* Row 2: Mute / Solo / Sidechain Cable / Volume */}
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1 shrink-0">
                         <button
@@ -1127,6 +1232,46 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                       </div>
 
                       <div className="flex items-center gap-1 flex-1 min-w-0 justify-end" onClick={(e) => e.stopPropagation()}>
+                        {/* User Request: cable button to the left of the volume sign. Drag a cable from one track to another to sidechain duck it */}
+                        <button
+                          type="button"
+                          data-cable-track-id={track.id}
+                          onMouseDown={(e) => {
+                            e.stopPropagation();
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            setCableDrag({
+                              sourceTrackId: track.id,
+                              startX: rect.left + rect.width / 2,
+                              startY: rect.top + rect.height / 2,
+                              currentX: e.clientX,
+                              currentY: e.clientY,
+                            });
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (track.sidechain?.sourceTrackId) {
+                              onDisconnectSidechain?.(track.id);
+                            }
+                          }}
+                          className={`w-4 h-4 rounded flex items-center justify-center transition-all shrink-0 ${
+                            track.sidechain?.sourceTrackId
+                              ? 'bg-[#38BDF8] text-[#111317] ring-1 ring-[#38BDF8]'
+                              : cableDrag?.sourceTrackId === track.id
+                              ? 'bg-[#E88D3F] text-[#111317] ring-2 ring-[#E88D3F] animate-pulse'
+                              : cableHoverTrackId === track.id
+                              ? 'bg-[#38BDF8]/40 text-[#38BDF8] ring-2 ring-[#38BDF8] scale-110'
+                              : 'text-[#8E96A4] hover:text-[#38BDF8] hover:bg-[#111317]'
+                          }`}
+                          title={
+                            track.sidechain?.sourceTrackId
+                              ? `Sidechained to "${tracks.find((t) => t.id === track.sidechain?.sourceTrackId)?.name || 'Source'}". Click to disconnect, or drag cable to reconnect.`
+                              : 'Sidechain Cable: Drag cable to another track so this track ducks when the other plays!'
+                          }
+                          aria-label={`Sidechain cable for ${track.name}`}
+                        >
+                          <Zap className="w-2.5 h-2.5 fill-current" />
+                        </button>
+
                         {track.muted ? (
                           <VolumeX className="w-3 h-3 text-[#8E96A4] shrink-0" />
                         ) : (
@@ -1389,8 +1534,56 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                         : 'Double-click to create a 1-Bar MIDI zone · Drop a .mid file · Shift+drag to select multiple'
                     }
                   >
-                    {/* MIDI Clips */}
-                    {track.clips.map((clip) => {
+                    {track.automation?.isOpen ? (
+                      <AutomationLane
+                        track={track}
+                        beatWidth={beatWidth}
+                        snapBeats={snapBeats}
+                        totalBeats={totalBeats}
+                        playheadBeat={playheadBeat}
+                        renderGhostClips={() => (
+                          <div className="absolute inset-0 pointer-events-none opacity-20 overflow-hidden">
+                            {track.clips.map((clip) => {
+                              const totalClipBeats = getClipTotalBeats(clip);
+                              const widthPx = Math.max(MIN_CLIP_BEATS * beatWidth, totalClipBeats * beatWidth);
+                              return (
+                                <div
+                                  key={clip.id}
+                                  className="absolute top-1 bottom-1 rounded border border-[#ECEEF2]/40 bg-black/40"
+                                  style={{
+                                    left: clip.startBeat * beatWidth,
+                                    width: widthPx,
+                                  }}
+                                >
+                                  {renderClipNotesPreview(clip, track.kind === 'sampler')}
+                                </div>
+                              );
+                            })}
+                            {track.audioClips?.map((clip) => (
+                              <div
+                                key={clip.id}
+                                className="absolute top-1 bottom-1 rounded border border-[#ECEEF2]/40 bg-black/40"
+                                style={{
+                                  left: clip.startBeat * beatWidth,
+                                  width: clip.lengthBeats * beatWidth,
+                                }}
+                              >
+                                {renderAudioWaveform(clip, track.color)}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        onUpdatePoints={(targetId, pts) => {
+                          onUpdateTrackAutomationPoints?.(track.id, targetId, pts);
+                        }}
+                        onSelectTarget={(targetId) => {
+                          onSelectTrackAutomationTarget?.(track.id, targetId);
+                        }}
+                      />
+                    ) : (
+                      <>
+                        {/* MIDI Clips */}
+                        {track.clips.map((clip) => {
                       const isClipSelected = clip.id === selectedClipId || selectedClipIds.has(clip.id);
                       const totalClipBeats = getClipTotalBeats(clip);
                       const looped = isClipLooped(clip);
@@ -1696,6 +1889,8 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                         </div>
                       );
                     })}
+                      </>
+                    )}
                   </div>
                 );
               })}
@@ -1750,6 +1945,69 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Floating Sidechain Cable Overlay while user drags from one track's cable port to another */}
+      {cableDrag && (
+        <svg className="fixed inset-0 pointer-events-none z-50 w-screen h-screen">
+          <defs>
+            <filter id="cableGlow" x="-30%" y="-30%" width="160%" height="160%">
+              <feGaussianBlur stdDeviation="3.5" result="blur" />
+              <feMerge>
+                <feMergeNode in="blur" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
+          </defs>
+          {(() => {
+            const dx = cableDrag.currentX - cableDrag.startX;
+            const dy = cableDrag.currentY - cableDrag.startY;
+            const dist = Math.sqrt(dx * dx + dy * dy);
+            const sag = Math.min(100, dist * 0.25 + 24);
+            const cx1 = cableDrag.startX + dx * 0.25;
+            const cy1 = cableDrag.startY + sag;
+            const cx2 = cableDrag.currentX - dx * 0.25;
+            const cy2 = cableDrag.currentY + sag;
+            const d = `M ${cableDrag.startX} ${cableDrag.startY} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${cableDrag.currentX} ${cableDrag.currentY}`;
+            return (
+              <g>
+                <path
+                  d={d}
+                  fill="none"
+                  stroke="#38BDF8"
+                  strokeWidth="7"
+                  opacity="0.35"
+                  filter="url(#cableGlow)"
+                />
+                <path
+                  d={d}
+                  fill="none"
+                  stroke="#38BDF8"
+                  strokeWidth="3.5"
+                  strokeLinecap="round"
+                />
+                {/* Jack connector plug at start */}
+                <circle
+                  cx={cableDrag.startX}
+                  cy={cableDrag.startY}
+                  r="5"
+                  fill="#38BDF8"
+                  stroke="#111317"
+                  strokeWidth="1.5"
+                />
+                {/* Jack connector plug at mouse cursor */}
+                <circle
+                  cx={cableDrag.currentX}
+                  cy={cableDrag.currentY}
+                  r="6"
+                  fill={cableHoverTrackId ? '#34D399' : '#38BDF8'}
+                  stroke="#111317"
+                  strokeWidth="2"
+                />
+              </g>
+            );
+          })()}
+        </svg>
+      )}
     </section>
   );
 };

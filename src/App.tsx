@@ -32,6 +32,7 @@ import { createId, formatBarLength, snapBeat } from './utils/music';
 import { exportProjectToMidiFile } from './utils/midiExport';
 import { ImportedMidiClipData } from './utils/midiImport';
 import { AudioExportFormat, collectTrackOfflineEvents, exportProjectToAudioFile } from './utils/audioExport';
+import { AutomationPoint, DEFAULT_AUTOMATION_TARGET_ID } from './types/automation';
 import { audioEngine } from './audio/audioEngine';
 import {
   ExplorerAudioItem,
@@ -1059,6 +1060,10 @@ export default function App() {
       const audioNow = audioEngine.getCurrentTime();
       const beat = Math.max(0, s.anchorBeat + (audioNow - s.anchorTime) / secPerBeat);
       playheadRef.current = beat;
+
+      // Real-time track automation evaluation and sidechain ducking
+      audioEngine.updateLiveAutomationAndSidechain(currentState.tracks, beat);
+
       // Throttle full-app React re-renders (~30fps) so UI never starves audio scheduling
       if (ts - lastUiUpdateMs >= 33) {
         lastUiUpdateMs = ts;
@@ -1700,6 +1705,98 @@ export default function App() {
     },
     [hostStatus.connected]
   );
+
+  const handleToggleTrackAutomation = useCallback((trackId: string) => {
+    setState((prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((t) => {
+        if (t.id !== trackId) return t;
+        const currentOpen = t.automation?.isOpen ?? false;
+        return {
+          ...t,
+          automation: {
+            isOpen: !currentOpen,
+            activeTargetId: t.automation?.activeTargetId ?? DEFAULT_AUTOMATION_TARGET_ID,
+            lanes: t.automation?.lanes ?? {},
+          },
+        };
+      }),
+    }));
+  }, []);
+
+  const handleUpdateTrackAutomationPoints = useCallback(
+    (trackId: string, targetId: string, points: AutomationPoint[]) => {
+      setState((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) => {
+          if (t.id !== trackId) return t;
+          const lanes = { ...(t.automation?.lanes ?? {}) };
+          lanes[targetId] = points;
+          return {
+            ...t,
+            automation: {
+              isOpen: t.automation?.isOpen ?? true,
+              activeTargetId: targetId,
+              lanes,
+            },
+          };
+        }),
+      }));
+    },
+    []
+  );
+
+  const handleSelectTrackAutomationTarget = useCallback(
+    (trackId: string, targetId: string) => {
+      setState((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) => {
+          if (t.id !== trackId) return t;
+          return {
+            ...t,
+            automation: {
+              isOpen: t.automation?.isOpen ?? true,
+              activeTargetId: targetId,
+              lanes: t.automation?.lanes ?? {},
+            },
+          };
+        }),
+      }));
+    },
+    []
+  );
+
+  const handleConnectSidechain = useCallback((sourceTrackId: string, targetTrackId: string) => {
+    // User specification:
+    // "drag a cable from one tracks volume cable thingy to anothers. The first one is the one getting effected by the other. So when the other one has a higher volume the first one gets lowered volume by how much the other went up. So you can sidechain!"
+    setState((prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((t) => {
+        if (t.id !== sourceTrackId) return t;
+        return {
+          ...t,
+          sidechain: {
+            sourceTrackId: targetTrackId,
+            amount: 0.75,
+            releaseMs: 180,
+          },
+        };
+      }),
+    }));
+  }, []);
+
+  const handleDisconnectSidechain = useCallback((trackId: string) => {
+    setState((prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((t) => {
+        if (t.id !== trackId) return t;
+        return {
+          ...t,
+          sidechain: undefined,
+        };
+      }),
+    }));
+  }, []);
 
   const handleOpenVstWindow = useCallback(
     async (trackId: string) => {
@@ -2788,6 +2885,11 @@ export default function App() {
           draggingFxSource={draggingFxSource}
           onCloneTrackFx={handleCloneTrackFx}
           externalAudioDropTarget={externalAudioDropTarget}
+          onToggleTrackAutomation={handleToggleTrackAutomation}
+          onUpdateTrackAutomationPoints={handleUpdateTrackAutomationPoints}
+          onSelectTrackAutomationTarget={handleSelectTrackAutomationTarget}
+          onConnectSidechain={handleConnectSidechain}
+          onDisconnectSidechain={handleDisconnectSidechain}
         />
       </div>
 
