@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { User, onAuthStateChanged, signOut } from 'firebase/auth';
-import { Piano, Sliders, ChevronDown, ChevronUp, AudioWaveform, Plug } from 'lucide-react';
+import { Piano, Sliders, ChevronDown, ChevronUp, AudioWaveform, Plug, LayoutGrid } from 'lucide-react';
 import {
   AudioClip,
   BEATS_PER_BAR,
@@ -13,10 +13,12 @@ import {
   MidiClip,
   MidiNote,
   PianoParams,
+  SamplerPad,
   TRACK_COLORS,
   Track,
   VstPluginRef,
   VstPreviewParams,
+  createDefaultSamplerPads,
   getClipTotalBeats,
 } from './types/daw';
 import { createId, formatBarLength, snapBeat } from './utils/music';
@@ -57,6 +59,7 @@ import { AuthGate } from './components/AuthGate';
 import { ProjectsDashboard } from './components/ProjectsDashboard';
 import { FileExplorerSidebar } from './components/FileExplorerSidebar';
 import { SoundTrackDock } from './components/SoundTrackDock';
+import { SamplerDock } from './components/SamplerDock';
 
 const STORAGE_KEY = 'klang-studio-daw-v1';
 const GLOBAL_VST_LIBRARY_KEY = 'dompic-studio-vst-library-v1';
@@ -155,6 +158,7 @@ export default function App() {
   const [isExportingAudio, setIsExportingAudio] = useState(false);
   const [exportNotice, setExportNotice] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
   const [externalAudioDropTarget, setExternalAudioDropTarget] = useState<string | 'new' | null>(null);
+  const [externalSamplerPadHover, setExternalSamplerPadHover] = useState<{ trackId: string; padIndex: number } | null>(null);
   const lastSavedSignatureRef = useRef<string>('');
   const saveTimerRef = useRef<number | null>(null);
   const loadedProjectHostRef = useRef<string | null>(null);
@@ -1067,6 +1071,105 @@ export default function App() {
       };
     });
     setDockCollapsed(false);
+  }, []);
+
+  const handleAddSamplerTrack = useCallback(() => {
+    setState((prev) => {
+      const count = prev.tracks.filter((t) => t.kind === 'sampler').length + 1;
+      const color = '#A76FF0';
+      const newTrack: Track = {
+        id: createId('trk'),
+        name: count === 1 ? 'Sampler' : `Sampler ${count}`,
+        kind: 'sampler',
+        color,
+        volume: 0.9,
+        muted: false,
+        solo: false,
+        pianoParams: { ...DEFAULT_PIANO_PARAMS },
+        vstParams: { ...DEFAULT_VST_PARAMS },
+        clips: [],
+        samplerPads: createDefaultSamplerPads(),
+      };
+      return {
+        ...prev,
+        tracks: [...prev.tracks, newTrack],
+        selectedTrackId: newTrack.id,
+        selectedClipId: null,
+        bottomTab: 'instrument',
+      };
+    });
+    setDockCollapsed(false);
+  }, []);
+
+  const handleAssignSamplerPad = useCallback(
+    (trackId: string, padIndex: number, item: ExplorerAudioItem) => {
+      if (padIndex < 0 || padIndex >= 16) return;
+      setExplorerItems((prev) =>
+        prev.some((i) => i.id === item.id) ? prev : [...prev, item]
+      );
+      setState((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) => {
+          if (t.id !== trackId) return t;
+          const pads =
+            t.samplerPads && t.samplerPads.length === 16
+              ? [...t.samplerPads]
+              : createDefaultSamplerPads();
+          const current = pads[padIndex];
+          pads[padIndex] = {
+            ...current,
+            audioAssetId: item.id,
+            name: item.name,
+            durationSec: item.durationSec,
+            peaks: item.peaks,
+            gain: current.gain ?? 1,
+          };
+          return { ...t, samplerPads: pads };
+        }),
+      }));
+    },
+    []
+  );
+
+  const handleUpdateSamplerPad = useCallback(
+    (trackId: string, padIndex: number, patch: Partial<SamplerPad>) => {
+      if (padIndex < 0 || padIndex >= 16) return;
+      setState((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) => {
+          if (t.id !== trackId) return t;
+          const pads =
+            t.samplerPads && t.samplerPads.length === 16
+              ? [...t.samplerPads]
+              : createDefaultSamplerPads();
+          pads[padIndex] = { ...pads[padIndex], ...patch };
+          return { ...t, samplerPads: pads };
+        }),
+      }));
+    },
+    []
+  );
+
+  const handleClearSamplerPad = useCallback((trackId: string, padIndex: number) => {
+    if (padIndex < 0 || padIndex >= 16) return;
+    setState((prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((t) => {
+        if (t.id !== trackId) return t;
+        const pads =
+          t.samplerPads && t.samplerPads.length === 16
+            ? [...t.samplerPads]
+            : createDefaultSamplerPads();
+        pads[padIndex] = {
+          ...pads[padIndex],
+          audioAssetId: null,
+          name: '',
+          durationSec: 0,
+          peaks: [],
+        };
+        return { ...t, samplerPads: pads };
+      }),
+    }));
   }, []);
 
   const handleAddExplorerItems = useCallback((newItems: ExplorerAudioItem[]) => {
@@ -2308,6 +2411,8 @@ export default function App() {
           onQuickAddAudioClip={handleQuickAddAudioClip}
           onDropAudioItem={handleDropAudioItem}
           onAudioDragTargetChange={setExternalAudioDropTarget}
+          onDropAudioToSamplerPad={handleAssignSamplerPad}
+          onSamplerPadHoverChange={setExternalSamplerPadHover}
         />
 
         <TrackTimelineScene
@@ -2342,6 +2447,7 @@ export default function App() {
           onSelectClip={handleSelectClip}
           onSelectClips={handleSelectClips}
           onAddInstrumentTrack={handleAddInstrumentTrack}
+          onAddSamplerTrack={handleAddSamplerTrack}
           onAddSoundTrack={handleAddSoundTrack}
           onOpenAddVstModal={() => setAddVstOpen(true)}
           onAddExistingVstTrack={handleAddVstTrack}
@@ -2400,6 +2506,8 @@ export default function App() {
             >
               {selectedTrack?.kind === 'vst' ? (
                 <Plug className="w-3.5 h-3.5 text-[#4FA686]" />
+              ) : selectedTrack?.kind === 'sampler' ? (
+                <LayoutGrid className="w-3.5 h-3.5 text-[#A76FF0]" />
               ) : selectedTrack?.kind === 'audio' ? (
                 <AudioWaveform className="w-3.5 h-3.5 text-[#4FA686]" />
               ) : (
@@ -2477,6 +2585,15 @@ export default function App() {
                     handleDropAudioItem(trackId, item, startBeat)
                   }
                   onDeleteAudioClip={handleDeleteAudioClip}
+                />
+              ) : selectedTrack?.kind === 'sampler' ? (
+                <SamplerDock
+                  track={selectedTrack}
+                  externalPadHover={externalSamplerPadHover}
+                  onAssignPad={handleAssignSamplerPad}
+                  onUpdatePad={handleUpdateSamplerPad}
+                  onClearPad={handleClearSamplerPad}
+                  onTriggerPad={handleNoteOn}
                 />
               ) : (
                 <InstrumentDock

@@ -26,13 +26,21 @@ import { snapBeat } from '../utils/music';
 
 export const DOMPIC_AUDIO_MIME = 'application/x-dompic-audio';
 
-interface ResolvedDropTarget {
-  trackId: string | null;
-  highlightId: string | 'new';
-  startBeat: number;
-  isExistingAudio: boolean;
-  label: string;
-}
+type ResolvedDropTarget =
+  | {
+      kind: 'sampler-pad';
+      trackId: string;
+      padIndex: number;
+      label: string;
+    }
+  | {
+      kind: 'timeline';
+      trackId: string | null;
+      highlightId: string | 'new';
+      startBeat: number;
+      isExistingAudio: boolean;
+      label: string;
+    };
 
 interface ActivePointerDrag {
   item: ExplorerAudioItem;
@@ -53,6 +61,21 @@ function resolveAudioDropTarget(clientX: number, clientY: number): ResolvedDropT
   const el = document.elementFromPoint(clientX, clientY);
   if (!el) return null;
 
+  const padEl = el.closest<HTMLElement>('[data-sampler-pad-index]');
+  if (padEl) {
+    const trackId = padEl.dataset.samplerPadTrackId ?? '';
+    const padIndex = Number(padEl.dataset.samplerPadIndex);
+    const padLabel = padEl.dataset.samplerPadLabel ?? String(padIndex);
+    if (trackId && Number.isFinite(padIndex)) {
+      return {
+        kind: 'sampler-pad',
+        trackId,
+        padIndex,
+        label: `Load onto Pad ${padLabel}`,
+      };
+    }
+  }
+
   const trackEl = el.closest<HTMLElement>('[data-drop-track-id]');
   if (trackEl) {
     const trackId = trackEl.dataset.dropTrackId ?? null;
@@ -71,6 +94,7 @@ function resolveAudioDropTarget(clientX: number, clientY: number): ResolvedDropT
     }
 
     return {
+      kind: 'timeline',
       trackId: isAudio ? trackId : null,
       highlightId: isAudio && trackId ? trackId : 'new',
       startBeat,
@@ -93,6 +117,7 @@ function resolveAudioDropTarget(clientX: number, clientY: number): ResolvedDropT
     }
 
     return {
+      kind: 'timeline',
       trackId: null,
       highlightId: 'new',
       startBeat,
@@ -111,6 +136,8 @@ interface FileExplorerSidebarProps {
   onQuickAddAudioClip: (item: ExplorerAudioItem) => void;
   onDropAudioItem: (trackId: string | null, item: ExplorerAudioItem, startBeat: number) => void;
   onAudioDragTargetChange: (targetId: string | 'new' | null) => void;
+  onDropAudioToSamplerPad: (trackId: string, padIndex: number, item: ExplorerAudioItem) => void;
+  onSamplerPadHoverChange: (hover: { trackId: string; padIndex: number } | null) => void;
 }
 
 const MIN_WIDTH = 190;
@@ -124,6 +151,8 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
   onQuickAddAudioClip,
   onDropAudioItem,
   onAudioDragTargetChange,
+  onDropAudioToSamplerPad,
+  onSamplerPadHoverChange,
 }) => {
   const [width, setWidth] = useState(0); // Hidden to the left until widened or opened
   const [lastOpenWidth, setLastOpenWidth] = useState(DEFAULT_WIDTH);
@@ -143,6 +172,10 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
   onDropAudioItemRef.current = onDropAudioItem;
   const onAudioDragTargetChangeRef = useRef(onAudioDragTargetChange);
   onAudioDragTargetChangeRef.current = onAudioDragTargetChange;
+  const onDropAudioToSamplerPadRef = useRef(onDropAudioToSamplerPad);
+  onDropAudioToSamplerPadRef.current = onDropAudioToSamplerPad;
+  const onSamplerPadHoverChangeRef = useRef(onSamplerPadHoverChange);
+  onSamplerPadHoverChangeRef.current = onSamplerPadHoverChange;
 
   useEffect(() => {
     const clearDrag = () => {
@@ -150,6 +183,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
       document.body.style.cursor = '';
       setDragGhost(null);
       onAudioDragTargetChangeRef.current(null);
+      onSamplerPadHoverChangeRef.current(null);
     };
 
     const handlePointerMove = (e: PointerEvent) => {
@@ -167,12 +201,18 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
       }
 
       const target = resolveAudioDropTarget(e.clientX, e.clientY);
-      onAudioDragTargetChangeRef.current(target ? target.highlightId : null);
+      if (target?.kind === 'sampler-pad') {
+        onAudioDragTargetChangeRef.current(null);
+        onSamplerPadHoverChangeRef.current({ trackId: target.trackId, padIndex: target.padIndex });
+      } else {
+        onSamplerPadHoverChangeRef.current(null);
+        onAudioDragTargetChangeRef.current(target?.kind === 'timeline' ? target.highlightId : null);
+      }
       setDragGhost({
         item: drag.item,
         x: e.clientX,
         y: e.clientY,
-        label: target ? target.label : 'Drag onto a track or timeline',
+        label: target ? target.label : 'Drag onto a track or sampler pad',
         valid: Boolean(target),
       });
     };
@@ -187,7 +227,10 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
 
       if (!wasActive) return;
       const target = resolveAudioDropTarget(e.clientX, e.clientY);
-      if (target) {
+      if (!target) return;
+      if (target.kind === 'sampler-pad') {
+        onDropAudioToSamplerPadRef.current(target.trackId, target.padIndex, draggedItem);
+      } else {
         onDropAudioItemRef.current(target.trackId, draggedItem, target.startBeat);
       }
     };

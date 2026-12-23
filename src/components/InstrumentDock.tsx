@@ -188,7 +188,7 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
             {browserOpen && popupPos && (
               <div
                 ref={popupRef}
-                className="fixed z-50 flex items-stretch h-[252px] rounded-lg bg-[#1E222A] border border-[#343A47] shadow-2xl overflow-hidden"
+                className="fixed z-50 flex items-stretch h-[272px] rounded-lg bg-[#1E222A] border border-[#343A47] shadow-2xl overflow-hidden"
                 style={{ left: popupPos.left, bottom: popupPos.bottom }}
               >
                 {/* Categories column — locked height & top-aligned */}

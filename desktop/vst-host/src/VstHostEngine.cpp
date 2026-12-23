@@ -2,12 +2,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 namespace
 {
 inline float softLimitSample (float x) noexcept
 {
-    constexpr float kThreshold = 0.88f;
+    constexpr float kThreshold = 0.95f;
     const float absX = std::fabs (x);
     if (absX <= kThreshold)
         return x;
@@ -184,12 +185,20 @@ void writeU32LE (uint8_t* dst, uint32_t v) noexcept
     dst[3] = (uint8_t) ((v >> 24) & 0xffu);
 }
 
-void writeWavPcm16 (const juce::AudioBuffer<float>& buffer, double sampleRate, juce::MemoryBlock& out)
+void writeF32LE (uint8_t* dst, float v) noexcept
+{
+    const float safe = std::isfinite (v) ? juce::jlimit (-4.0f, 4.0f, v) : 0.0f;
+    uint32_t bits = 0;
+    std::memcpy (&bits, &safe, sizeof (bits));
+    writeU32LE (dst, bits);
+}
+
+void writeWavFloat32 (const juce::AudioBuffer<float>& buffer, double sampleRate, juce::MemoryBlock& out)
 {
     const uint32_t numChannels = 2;
     const uint32_t numFrames = (uint32_t) juce::jmax (0, buffer.getNumSamples());
     const uint32_t sr = (uint32_t) juce::jlimit (8000.0, 192000.0, sampleRate);
-    const uint16_t bitsPerSample = 16;
+    const uint16_t bitsPerSample = 32;
     const uint16_t blockAlign = (uint16_t) (numChannels * (bitsPerSample / 8));
     const uint32_t dataSize = numFrames * blockAlign;
     const uint32_t totalSize = 44u + dataSize;
@@ -202,7 +211,7 @@ void writeWavPcm16 (const juce::AudioBuffer<float>& buffer, double sampleRate, j
     bytes[8] = 'W'; bytes[9] = 'A'; bytes[10] = 'V'; bytes[11] = 'E';
     bytes[12] = 'f'; bytes[13] = 'm'; bytes[14] = 't'; bytes[15] = ' ';
     writeU32LE (bytes + 16, 16u);
-    writeU16LE (bytes + 20, 1u); // PCM
+    writeU16LE (bytes + 20, 3u); // IEEE 32-bit float
     writeU16LE (bytes + 22, (uint16_t) numChannels);
     writeU32LE (bytes + 24, sr);
     writeU32LE (bytes + 28, sr * blockAlign);
@@ -217,13 +226,9 @@ void writeWavPcm16 (const juce::AudioBuffer<float>& buffer, double sampleRate, j
     uint8_t* dst = bytes + 44;
     for (uint32_t i = 0; i < numFrames; ++i)
     {
-        const float l = ch0 != nullptr ? softLimitSample (ch0[i]) : 0.0f;
-        const float r = ch1 != nullptr ? softLimitSample (ch1[i]) : 0.0f;
-        const int il = juce::jlimit (-32768, 32767, (int) std::lrint (l * 32767.0f));
-        const int ir = juce::jlimit (-32768, 32767, (int) std::lrint (r * 32767.0f));
-        writeU16LE (dst, (uint16_t) (int16_t) il);
-        writeU16LE (dst + 2, (uint16_t) (int16_t) ir);
-        dst += 4;
+        writeF32LE (dst, ch0 != nullptr ? ch0[i] : 0.0f);
+        writeF32LE (dst + 4, ch1 != nullptr ? ch1[i] : 0.0f);
+        dst += 8;
     }
 }
 } // namespace
@@ -553,8 +558,11 @@ VstHostEngine::VstHostEngine()
             setup.bufferSize = 480;
 
         deviceManager.setAudioDeviceSetup (setup, true);
-        currentSampleRate.store (dev->getCurrentSampleRate());
-        currentBlockSize.store (dev->getCurrentBufferSizeSamples());
+        if (auto* updatedDev = deviceManager.getCurrentAudioDevice())
+        {
+            currentSampleRate.store (updatedDev->getCurrentSampleRate());
+            currentBlockSize.store (updatedDev->getCurrentBufferSizeSamples());
+        }
     }
 
     deviceManager.addAudioCallback (this);
@@ -1291,7 +1299,7 @@ bool VstHostEngine::renderTrackOffline (const juce::String& trackId,
         instance->processBlock (procBuffer, midi);
         instance->reset();
 
-        writeWavPcm16 (outBuffer, sr, wavBytesOut);
+        writeWavFloat32 (outBuffer, sr, wavBytesOut);
         sampleRateOut = sr;
         return true;
     }
@@ -1365,8 +1373,8 @@ void VstHostEngine::audioDeviceIOCallbackWithContext (const float* const* /*inpu
     if (! sl.isLocked())
         return;
 
-    // Master headroom scalar prevents loud VST3 presets (like Vital chords) from hard-clipping
-    constexpr float kMasterHeadroom = 0.72f;
+    // Master headroom scalar keeps Vital/VST3 chords punchy while avoiding harsh digital clipping
+    constexpr float kMasterHeadroom = 0.85f;
 
     for (auto& [_, slot] : tracks)
     {

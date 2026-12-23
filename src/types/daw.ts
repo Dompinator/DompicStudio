@@ -1,18 +1,40 @@
-export type TrackKind = 'instrument' | 'vst' | 'audio';
+export type TrackKind = 'instrument' | 'vst' | 'audio' | 'sampler';
 
-export type InstrumentCategoryId = 'piano' | 'synths' | 'basses';
+export type InstrumentCategoryId =
+  | 'piano'
+  | 'pads'
+  | 'winds'
+  | 'strings'
+  | 'synths'
+  | 'basses';
 
 export type PianoPresetId =
   | 'grand'
   | 'studio'
   | 'rhodes'
   | 'bright'
+  | 'electric'
+  | 'pad-warm'
+  | 'pad-shimmer'
+  | 'pad-glass'
+  | 'pad-dark'
+  | 'wind-flute'
+  | 'wind-pan'
+  | 'wind-clarinet'
+  | 'wind-sax'
+  | 'str-ensemble'
+  | 'str-pluck'
+  | 'str-harp'
+  | 'str-bell'
+  | 'synth-supersaw'
   | 'synth-square'
   | 'synth-sine'
   | 'synth-saw'
   | 'synth-triangle'
   | 'bass-reese'
-  | 'bass-organ';
+  | 'bass-organ'
+  | 'bass-808'
+  | 'bass-acid';
 
 export interface InstrumentPresetMeta {
   id: PianoPresetId;
@@ -32,20 +54,52 @@ export const INSTRUMENT_CATEGORIES: InstrumentCategoryMeta[] = [
     id: 'piano',
     label: 'Piano',
     items: [
-      { id: 'grand', label: 'Grand Piano', category: 'piano', detail: 'Warm concert body' },
-      { id: 'studio', label: 'Studio Piano', category: 'piano', detail: 'Tight midrange clarity' },
-      { id: 'rhodes', label: 'Warm Rhodes', category: 'piano', detail: 'Mellow electric tine' },
-      { id: 'bright', label: 'Bright Keys', category: 'piano', detail: 'Crisp upper sparkle' },
+      { id: 'grand', label: 'Grand Piano', category: 'piano', detail: 'Concert felt hammer & body' },
+      { id: 'studio', label: 'Studio Upright', category: 'piano', detail: 'Intimate wooden midrange' },
+      { id: 'rhodes', label: 'Warm Rhodes', category: 'piano', detail: 'Electric tine with tremolo' },
+      { id: 'bright', label: 'Concert Bright', category: 'piano', detail: 'Sparkling steel strings' },
+      { id: 'electric', label: 'DX FM Bell Keys', category: 'piano', detail: 'Glassy 80s electric piano' },
+    ],
+  },
+  {
+    id: 'pads',
+    label: 'Pads',
+    items: [
+      { id: 'pad-warm', label: 'Warm Analog Pad', category: 'pads', detail: 'Lush detuned stereo swell' },
+      { id: 'pad-shimmer', label: 'Shimmer Choir', category: 'pads', detail: 'Airy formant vocal texture' },
+      { id: 'pad-glass', label: 'Glass Cloud', category: 'pads', detail: 'Ethereal crystalline drift' },
+      { id: 'pad-dark', label: 'Midnight Sub Pad', category: 'pads', detail: 'Deep moody low-end wash' },
+    ],
+  },
+  {
+    id: 'winds',
+    label: 'Winds',
+    items: [
+      { id: 'wind-flute', label: 'Concert Flute', category: 'winds', detail: 'Breathy pipe with vibrato' },
+      { id: 'wind-pan', label: 'Pan Flute', category: 'winds', detail: 'Warm airy bamboo tone' },
+      { id: 'wind-clarinet', label: 'Clarinet', category: 'winds', detail: 'Hollow woody reed voice' },
+      { id: 'wind-sax', label: 'Warm Sax', category: 'winds', detail: 'Smooth expressive reed' },
+    ],
+  },
+  {
+    id: 'strings',
+    label: 'Strings',
+    items: [
+      { id: 'str-ensemble', label: 'String Ensemble', category: 'strings', detail: 'Wide bowed stereo section' },
+      { id: 'str-pluck', label: 'Acoustic Pluck', category: 'strings', detail: 'Crisp woody string attack' },
+      { id: 'str-harp', label: 'Concert Harp', category: 'strings', detail: 'Delicate shimmering tail' },
+      { id: 'str-bell', label: 'Celesta / Bell', category: 'strings', detail: 'Glassy music-box sparkle' },
     ],
   },
   {
     id: 'synths',
     label: 'Synths',
     items: [
+      { id: 'synth-supersaw', label: 'Supersaw Lead', category: 'synths', detail: '5-voice wide stereo stack' },
       { id: 'synth-square', label: 'Square Wave', category: 'synths', detail: 'Hollow analog pulse' },
-      { id: 'synth-sine', label: 'Sine Wave', category: 'synths', detail: 'Pure clean tone' },
+      { id: 'synth-sine', label: 'Sine Wave', category: 'synths', detail: 'Pure smooth tone' },
       { id: 'synth-saw', label: 'Saw Wave', category: 'synths', detail: 'Rich bright harmonics' },
-      { id: 'synth-triangle', label: 'Triangle Wave', category: 'synths', detail: 'Soft smooth wave' },
+      { id: 'synth-triangle', label: 'Triangle Wave', category: 'synths', detail: 'Warm mellow wave' },
     ],
   },
   {
@@ -54,6 +108,8 @@ export const INSTRUMENT_CATEGORIES: InstrumentCategoryMeta[] = [
     items: [
       { id: 'bass-reese', label: 'DompicReese', category: 'basses', detail: 'Thick detuned sub bass' },
       { id: 'bass-organ', label: 'Organ Bass', category: 'basses', detail: 'Classic house organ' },
+      { id: 'bass-808', label: 'Punchy 808 Sub', category: 'basses', detail: 'Saturated pitch-drop sub' },
+      { id: 'bass-acid', label: 'Acid 303 Bass', category: 'basses', detail: 'Resonant squelchy filter' },
     ],
   },
 ];
@@ -106,6 +162,44 @@ export interface AudioClip {
   peaks: number[]; // Compact normalized 0..1 waveform envelope
 }
 
+export const SAMPLER_PAD_LABELS = [
+  'A', 'B', 'C', 'D',
+  'E', 'F', 'G', 'H',
+  'I', 'J', 'K', 'L',
+  'M', 'N', 'O', 'P',
+] as const;
+
+export const SAMPLER_BASE_PITCH = 36; // C2 maps to pad A; 36..51 map to pads A..P
+export const SAMPLER_PAD_COUNT = 16;
+
+export interface SamplerPad {
+  id: string; // 'A'..'P'
+  audioAssetId: string | null; // IndexedDB binary audio store ID
+  name: string;
+  durationSec: number;
+  gain: number; // 0..1.5
+  peaks: number[]; // Compact normalized 0..1 waveform envelope
+}
+
+export function createDefaultSamplerPads(): SamplerPad[] {
+  return SAMPLER_PAD_LABELS.map((label) => ({
+    id: label,
+    audioAssetId: null,
+    name: '',
+    durationSec: 0,
+    gain: 1,
+    peaks: [],
+  }));
+}
+
+export function pitchToSamplerPadIndex(pitch: number): number {
+  return pitch - SAMPLER_BASE_PITCH;
+}
+
+export function samplerPadIndexToLabel(index: number): string {
+  return SAMPLER_PAD_LABELS[index] ?? String(index);
+}
+
 export interface VstPluginRef {
   id: string;
   name: string;
@@ -152,6 +246,7 @@ export interface Track {
   vstParams: VstPreviewParams;
   clips: MidiClip[];
   audioClips?: AudioClip[];
+  samplerPads?: SamplerPad[];
 }
 
 export interface DawState {

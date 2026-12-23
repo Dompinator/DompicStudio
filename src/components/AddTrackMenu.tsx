@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { AudioWaveform, Piano, Plug, Plus, X } from 'lucide-react';
+import { AudioWaveform, LayoutGrid, Piano, Plug, Plus, X } from 'lucide-react';
 import { VstPluginRef } from '../types/daw';
 
 interface AddTrackMenuProps {
@@ -7,6 +7,7 @@ interface AddTrackMenuProps {
   onClose: () => void;
   vstLibrary: VstPluginRef[];
   onAddInstrument: () => void;
+  onAddSamplerTrack: () => void;
   onAddSoundTrack: () => void;
   onOpenAddVstModal: () => void;
   onAddExistingVst: (plugin: VstPluginRef) => void;
@@ -18,6 +19,7 @@ export const AddTrackMenu: React.FC<AddTrackMenuProps> = ({
   onClose,
   vstLibrary,
   onAddInstrument,
+  onAddSamplerTrack,
   onAddSoundTrack,
   onOpenAddVstModal,
   onAddExistingVst,
@@ -65,6 +67,22 @@ export const AddTrackMenu: React.FC<AddTrackMenuProps> = ({
         <div className="min-w-0">
           <div className="text-sm font-medium text-[#ECEEF2]">Instrument</div>
           <div className="text-xs text-[#8E96A4]">Playable built-in Piano</div>
+        </div>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
+          onAddSamplerTrack();
+          onClose();
+        }}
+        className="w-full px-3 py-2.5 flex items-start gap-3 text-left hover:bg-[#282D38] transition-colors"
+        role="menuitem"
+      >
+        <LayoutGrid className="w-4 h-4 text-[#A76FF0] mt-0.5 shrink-0" />
+        <div className="min-w-0">
+          <div className="text-sm font-medium text-[#ECEEF2]">Sampler</div>
+          <div className="text-xs text-[#8E96A4]">4×4 pad grid (A–P) for audio clips</div>
         </div>
       </button>
 

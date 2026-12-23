@@ -9,12 +9,15 @@ import {
   X,
   Repeat,
   AudioWaveform,
+  LayoutGrid,
 } from 'lucide-react';
 import {
   AudioClip,
   BEATS_PER_BAR,
   MIN_CLIP_BEATS,
   MidiClip,
+  SAMPLER_BASE_PITCH,
+  SAMPLER_PAD_COUNT,
   Track,
   VstPluginRef,
   getClipTotalBeats,
@@ -54,6 +57,7 @@ interface TrackTimelineSceneProps {
   onSelectClip: (trackId: string, clipId: string, openMidi?: boolean) => void;
   onSelectClips: (clipIds: string[], primaryTrackId?: string, primaryClipId?: string) => void;
   onAddInstrumentTrack: () => void;
+  onAddSamplerTrack: () => void;
   onAddSoundTrack: () => void;
   onOpenAddVstModal: () => void;
   onAddExistingVstTrack: (plugin: VstPluginRef) => void;
@@ -168,6 +172,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   onSelectClip,
   onSelectClips,
   onAddInstrumentTrack,
+  onAddSamplerTrack,
   onAddSoundTrack,
   onOpenAddVstModal,
   onAddExistingVstTrack,
@@ -649,13 +654,13 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
     setEditingTrackId(null);
   };
 
-  const renderClipNotesPreview = (clip: MidiClip) => {
+  const renderClipNotesPreview = (clip: MidiClip, isSampler = false) => {
     if (clip.notes.length === 0) return null;
     const totalClipBeats = getClipTotalBeats(clip);
     const patternLen = Math.max(0.25, clip.lengthBeats);
     const pitches = clip.notes.map((n) => n.pitch);
-    const minP = Math.min(...pitches) - 2;
-    const maxP = Math.max(...pitches) + 2;
+    const minP = isSampler ? SAMPLER_BASE_PITCH : Math.min(...pitches) - 2;
+    const maxP = isSampler ? SAMPLER_BASE_PITCH + SAMPLER_PAD_COUNT - 1 : Math.max(...pitches) + 2;
     const span = Math.max(12, maxP - minP);
 
     const elements: React.ReactNode[] = [];
@@ -793,6 +798,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
             onClose={() => setAddMenuOpen(false)}
             vstLibrary={vstLibrary}
             onAddInstrument={onAddInstrumentTrack}
+            onAddSamplerTrack={onAddSamplerTrack}
             onAddSoundTrack={onAddSoundTrack}
             onOpenAddVstModal={onOpenAddVstModal}
             onAddExistingVst={onAddExistingVstTrack}
@@ -886,6 +892,8 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                       />
                       {track.kind === 'instrument' ? (
                         <Piano className="w-3.5 h-3.5 text-[#8E96A4] shrink-0" />
+                      ) : track.kind === 'sampler' ? (
+                        <LayoutGrid className="w-3.5 h-3.5 text-[#A76FF0] shrink-0" />
                       ) : track.kind === 'audio' ? (
                         <AudioWaveform className="w-3.5 h-3.5 text-[#4FA686] shrink-0" />
                       ) : (
@@ -1131,6 +1139,14 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                 >
                   <Piano className="w-3.5 h-3.5" />
                   <span>Add Instrument</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onAddSamplerTrack}
+                  className="h-9 px-4 rounded-md bg-[#1E222A] border border-[#2B303A] text-[#ECEEF2] text-xs font-medium hover:bg-[#272C37] flex items-center gap-1.5 transition-colors"
+                >
+                  <LayoutGrid className="w-3.5 h-3.5 text-[#A76FF0]" />
+                  <span>Add Sampler</span>
                 </button>
                 <button
                   type="button"
@@ -1409,7 +1425,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                           </div>
 
                           {renderLoopDividers(clip)}
-                          {renderClipNotesPreview(clip)}
+                          {renderClipNotesPreview(clip, track.kind === 'sampler')}
 
                           {looped && (
                             <div

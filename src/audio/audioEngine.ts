@@ -1,6 +1,14 @@
-import { AudioClip, PianoParams, Track, VstPreviewParams } from '../types/daw';
+import {
+  AudioClip,
+  PianoParams,
+  SAMPLER_BASE_PITCH,
+  SamplerPad,
+  Track,
+  VstPreviewParams,
+} from '../types/daw';
 import { midiToFrequency } from '../utils/music';
 import { getDecodedAudioBuffer } from './audioStore';
+import { spawnInstrumentVoice } from './instruments';
 import { vstBridge, webMidiManager } from './vstBridge';
 
 interface ActiveVoice {
@@ -33,11 +41,11 @@ class StudioAudioEngine {
       this.ctx = new AudioCtx({ latencyHint: 'playback' });
 
       this.compressor = this.ctx.createDynamicsCompressor();
-      this.compressor.threshold.value = -14;
-      this.compressor.knee.value = 16;
-      this.compressor.ratio.value = 3;
-      this.compressor.attack.value = 0.006;
-      this.compressor.release.value = 0.12;
+      this.compressor.threshold.value = -8;
+      this.compressor.knee.value = 18;
+      this.compressor.ratio.value = 2.2;
+      this.compressor.attack.value = 0.014;
+      this.compressor.release.value = 0.18;
 
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = 0.8;
@@ -125,6 +133,15 @@ class StudioAudioEngine {
       return;
     }
 
+    if (track.kind === 'sampler') {
+      if (track.muted) return;
+      const padIdx = pitch - SAMPLER_BASE_PITCH;
+      const pad = track.samplerPads?.[padIdx];
+      if (!pad?.audioAssetId) return;
+      this.triggerSamplerPad(pad, velocity, track.volume);
+      return;
+    }
+
     if (track.muted) return;
     const voice = this.spawnPianoVoice(track.pianoParams, pitch, velocity, track.volume);
     this.activeVoices.set(voiceKey, voice);
@@ -188,8 +205,62 @@ class StudioAudioEngine {
       return;
     }
 
+    if (track.kind === 'sampler') {
+      const padIdx = pitch - SAMPLER_BASE_PITCH;
+      const pad = track.samplerPads?.[padIdx];
+      if (!pad?.audioAssetId) return;
+      this.triggerSamplerPad(pad, velocity, track.volume, safeStart, this.playbackGeneration);
+      return;
+    }
+
     const voice = this.spawnPianoVoice(track.pianoParams, pitch, velocity, track.volume, safeStart, safeDur);
     this.trackScheduledVoice(voice);
+  }
+
+  private triggerSamplerPad(
+    pad: SamplerPad,
+    velocity: number,
+    trackVolume: number,
+    scheduledStart?: number,
+    expectedGen?: number
+  ): void {
+    if (!pad.audioAssetId) return;
+    const ctx = this.ensureContext();
+    if (!this.compressor) return;
+    const targetNode = this.compressor;
+    const velNorm = Math.max(0.08, Math.min(1, velocity / 127));
+    const gainLevel = Math.max(0, Math.min(1.5, pad.gain ?? 1)) * Math.max(0, Math.min(1, trackVolume)) * velNorm;
+
+    void getDecodedAudioBuffer(pad.audioAssetId).then((buffer) => {
+      if (!buffer) return;
+      if (expectedGen !== undefined && expectedGen !== this.playbackGeneration) return;
+      const now = ctx.currentTime;
+      const safeStart = scheduledStart !== undefined ? Math.max(now + 0.002, scheduledStart) : now;
+      const lateSec = scheduledStart !== undefined ? Math.max(0, now - scheduledStart) : 0;
+      if (lateSec >= buffer.duration - 0.01) return;
+
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+
+      const gain = ctx.createGain();
+      gain.gain.value = gainLevel;
+
+      src.connect(gain);
+      gain.connect(targetNode);
+
+      this.activeAudioSources.add(src);
+      src.onended = () => {
+        this.activeAudioSources.delete(src);
+        try {
+          src.disconnect();
+          gain.disconnect();
+        } catch {
+          // Ignore disconnect errors
+        }
+      };
+
+      src.start(safeStart, lateSec);
+    });
   }
 
   scheduleMetronomeClick(time: number, accent: boolean): void {
@@ -342,223 +413,18 @@ class StudioAudioEngine {
     scheduledDuration?: number
   ): ActiveVoice {
     const ctx = this.ensureContext();
-    const startTime = scheduledStart ?? ctx.currentTime;
-    const freq = midiToFrequency(pitch);
-    const velNorm = Math.max(0.08, Math.min(1, velocity / 127));
-    const amp = velNorm * trackVolume * 0.2;
-
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    const isReese = params.preset === 'bass-reese';
-    const isOrganBass = params.preset === 'bass-organ';
-    const isSynth = params.preset.startsWith('synth-');
-
-    if (isReese) {
-      // Thick moody Reese low-pass with gentle warmth
-      const reeseCutoff = 190 + params.brightness * 1400;
-      filter.frequency.setValueAtTime(reeseCutoff + velNorm * 320, startTime);
-      filter.frequency.exponentialRampToValueAtTime(Math.max(120, reeseCutoff * 0.72), startTime + 0.3);
-      filter.Q.value = 1.6;
-    } else if (isOrganBass) {
-      // Classic house organ bass: snappy woody filter punch
-      const organCutoff = 900 + params.brightness * 2800;
-      filter.frequency.setValueAtTime(Math.min(5500, organCutoff * 1.45), startTime);
-      filter.frequency.exponentialRampToValueAtTime(Math.max(420, organCutoff * 0.55), startTime + 0.14);
-      filter.Q.value = 1.1;
-    } else if (isSynth) {
-      const synthCutoff = 380 + params.brightness * 5600;
-      filter.frequency.setValueAtTime(Math.min(9000, synthCutoff + velNorm * 900), startTime);
-      filter.Q.value = 0.85;
-    } else {
-      // Warm, natural piano tone without metallic upper-frequency clang
-      const warmBase = params.preset === 'studio'
-        ? 620 + params.brightness * 2600
-        : params.preset === 'bright'
-        ? 750 + params.brightness * 3200
-        : 420 + params.brightness * 2200;
-      const peakCutoff = Math.min(6200, warmBase + velNorm * 1100);
-      filter.frequency.setValueAtTime(peakCutoff, startTime);
-      filter.frequency.exponentialRampToValueAtTime(Math.max(280, warmBase * 0.65), startTime + 0.35);
-      filter.Q.value = 0.6;
-    }
-
-    const env = ctx.createGain();
-    const attack = Math.max(isOrganBass ? 0.003 : 0.006, Math.min(0.35, params.attack));
-    // Clamp release gently for crisp articulation without muddy stacking
-    const release = scheduledDuration !== undefined
-      ? Math.max(0.05, Math.min(0.28, params.release))
-      : Math.max(0.06, Math.min(0.85, params.release));
-
-    const peakTime = startTime + attack;
-    env.gain.setValueAtTime(0.0001, startTime);
-    env.gain.linearRampToValueAtTime(amp, peakTime);
-
-    const oscs: OscillatorNode[] = [];
-    const oscGains: GainNode[] = [];
-
-    const addOsc = (
-      type: OscillatorType,
-      ratio: number,
-      gainAmt: number,
-      decaySec?: number,
-      detuneCents = 0
-    ) => {
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = type;
-      osc.frequency.setValueAtTime(freq * ratio, startTime);
-      if (detuneCents !== 0) {
-        osc.detune.setValueAtTime(detuneCents, startTime);
-      }
-      g.gain.setValueAtTime(gainAmt, startTime);
-      if (decaySec) {
-        g.gain.exponentialRampToValueAtTime(0.001, startTime + decaySec);
-      }
-      osc.connect(g);
-      g.connect(filter);
-      osc.start(startTime);
-      oscs.push(osc);
-      oscGains.push(g);
-    };
-
-    switch (params.preset) {
-      case 'grand':
-        // Clean warm concert piano
-        addOsc('sine', 1, 0.72);
-        addOsc('triangle', 1, 0.24);
-        addOsc('sine', 2, 0.1, 0.22);
-        break;
-      case 'studio':
-        // Punchier, tighter modern studio piano
-        addOsc('triangle', 1, 0.52);
-        addOsc('sine', 1, 0.48);
-        addOsc('triangle', 2, 0.18, 0.18);
-        addOsc('sine', 3, 0.06, 0.09);
-        break;
-      case 'rhodes':
-        // Mellow electric tine piano
-        addOsc('sine', 1, 0.82);
-        addOsc('triangle', 1, 0.16);
-        addOsc('sine', 2, 0.08, 0.24);
-        break;
-      case 'bright':
-        // Crisp bright keys
-        addOsc('triangle', 1, 0.62);
-        addOsc('sine', 2, 0.26, 0.3);
-        addOsc('sine', 3, 0.08, 0.14);
-        break;
-      case 'synth-square':
-        addOsc('square', 1, 0.42);
-        break;
-      case 'synth-sine':
-        addOsc('sine', 1, 0.88);
-        break;
-      case 'synth-saw':
-        addOsc('sawtooth', 1, 0.44);
-        break;
-      case 'synth-triangle':
-        addOsc('triangle', 1, 0.82);
-        break;
-      case 'bass-reese':
-        // DompicReese: signature thick detuned dual-saw + sub sine foundation
-        addOsc('sawtooth', 0.5, 0.36, undefined, -14);
-        addOsc('sawtooth', 0.5, 0.36, undefined, 14);
-        addOsc('sine', 0.5, 0.52);
-        addOsc('triangle', 1, 0.14, undefined, 5);
-        break;
-      case 'bass-organ':
-        // Classic 90s House Organ Bass (Korg M1 Organ 2 inspired percussive drawbars)
-        addOsc('sine', 0.5, 0.58);
-        addOsc('sine', 1, 0.54);
-        addOsc('triangle', 2, 0.38, 0.18);
-        addOsc('sine', 3, 0.28, 0.11); // Distinctive house "donk" fifth/twelfth transient
-        addOsc('sine', 4, 0.16, 0.055); // Woody key click
-        break;
-      default:
-        addOsc('sine', 1, 0.72);
-        addOsc('triangle', 1, 0.24);
-        break;
-    }
-
-    filter.connect(env);
-    if (this.compressor) {
-      env.connect(this.compressor);
-    }
-
-    const reverbScale = isReese ? 0.14 : isOrganBass ? 0.22 : 0.45;
-    let reverbSend: GainNode | null = null;
-    if (this.reverbNode && params.reverb > 0.02) {
-      reverbSend = ctx.createGain();
-      reverbSend.gain.value = Math.min(0.4, params.reverb * reverbScale);
-      env.connect(reverbSend);
-      reverbSend.connect(this.reverbNode);
-    }
-
-    const cleanupNodes = () => {
-      try {
-        oscs.forEach((o) => o.disconnect());
-        oscGains.forEach((g) => g.disconnect());
-        filter.disconnect();
-        env.disconnect();
-        reverbSend?.disconnect();
-      } catch {
-        // Ignore already-disconnected nodes
-      }
-    };
-    if (oscs[0]) {
-      oscs[0].onended = cleanupNodes;
-    }
-
-    let endTime = startTime + 12;
-
-    if (scheduledDuration !== undefined) {
-      const noteOffTime = Math.max(peakTime + 0.01, startTime + scheduledDuration);
-      const decayTarget = isReese || isSynth
-        ? amp * 0.85
-        : isOrganBass
-        ? amp * 0.36
-        : amp * 0.48;
-      if (noteOffTime > peakTime + 0.02) {
-        env.gain.exponentialRampToValueAtTime(Math.max(0.0005, decayTarget), noteOffTime);
-      } else {
-        env.gain.setValueAtTime(amp, noteOffTime);
-      }
-      env.gain.exponentialRampToValueAtTime(0.0001, noteOffTime + release);
-      endTime = noteOffTime + release + 0.04;
-      oscs.forEach((osc) => {
-        osc.stop(endTime);
-      });
-    } else {
-      const sustainTarget = isReese || isSynth ? amp * 0.86 : isOrganBass ? amp * 0.32 : amp * 0.42;
-      env.gain.exponentialRampToValueAtTime(Math.max(0.0005, sustainTarget), peakTime + (isOrganBass ? 0.26 : 0.55));
-    }
-
-    let stopped = false;
-    return {
-      endTime,
-      stop: (immediate = false) => {
-        if (stopped) return;
-        stopped = true;
-        const now = ctx.currentTime;
-        const rel = immediate ? 0.03 : release;
-        try {
-          env.gain.cancelScheduledValues(now);
-          const safeVal = Math.max(0.0001, env.gain.value || amp * 0.25);
-          env.gain.setValueAtTime(safeVal, now);
-          env.gain.exponentialRampToValueAtTime(0.0001, now + rel);
-        } catch {
-          // Ignore AudioParam edge cases
-        }
-        const stopAt = now + rel + 0.03;
-        oscs.forEach((osc) => {
-          try {
-            osc.stop(stopAt);
-          } catch {
-            // Already stopped
-          }
-        });
-      },
-    };
+    const target = this.compressor ?? ctx.destination;
+    return spawnInstrumentVoice(
+      ctx,
+      target,
+      this.reverbNode,
+      params,
+      pitch,
+      velocity,
+      trackVolume,
+      scheduledStart,
+      scheduledDuration
+    );
   }
 
   private spawnVstPreviewVoice(
