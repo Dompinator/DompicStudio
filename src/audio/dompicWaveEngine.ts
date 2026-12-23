@@ -675,7 +675,8 @@ export class DompicWaveFxBus {
     setVal(this.revDry.gain, 1 - rMix * 0.32);
     setVal(this.revWet.gain, rMix * 0.9);
 
-    setVal(this.masterGain.gain, Math.max(0, Math.min(1.2, masterLevel)));
+    const effMaster = Math.max(0, Math.min(1.2, masterLevel + macroFxMod('master.gain') * 0.75));
+    setVal(this.masterGain.gain, effMaster);
   }
 
   disconnect(): void {
@@ -878,13 +879,19 @@ export function spawnDompicWaveVoice(
   const directSum = ctx.createGain();
   directSum.gain.value = 1;
 
+  const voiceOutGain = ctx.createGain();
+  const masterVelMod = computeScalarMod(params, 'master.gain', velNorm);
+  voiceOutGain.gain.setValueAtTime(Math.max(0.05, Math.min(1.5, 1 + masterVelMod * 0.7)), startTime);
+
   f1Stage.output.connect(envGain);
   f2Stage.output.connect(envGain);
   directSum.connect(envGain);
-  envGain.connect(destination);
+  envGain.connect(voiceOutGain);
+  voiceOutGain.connect(destination);
 
   const nodesToCleanup: AudioNode[] = [
     envGain,
+    voiceOutGain,
     directSum,
     ...f1Stage.nodes,
     ...f2Stage.nodes,
@@ -1078,6 +1085,15 @@ export function spawnDompicWaveVoice(
           if (eHold > 0.001) p.setValueAtTime(peakG, tH);
           p.linearRampToValueAtTime(susG, tD);
         }
+      } else if (mod.target === 'master.gain') {
+        const baseG = voiceOutGain.gain.value;
+        const peakG = Math.max(0.02, Math.min(1.6, baseG + mod.amount * 0.75));
+        const susG = Math.max(0.02, Math.min(1.6, baseG + mod.amount * 0.75 * eSus));
+        voiceOutGain.gain.setValueAtTime(baseG, startTime);
+        if (eDel > 0.001) voiceOutGain.gain.setValueAtTime(baseG, tA);
+        voiceOutGain.gain.linearRampToValueAtTime(peakG, tP);
+        if (eHold > 0.001) voiceOutGain.gain.setValueAtTime(peakG, tH);
+        voiceOutGain.gain.linearRampToValueAtTime(susG, tD);
       }
       continue;
     }
@@ -1161,6 +1177,8 @@ export function spawnDompicWaveVoice(
         routeModToParams(oscDetuneParams[1], mod.amount * 35);
       } else if (mod.target === 'osc3.unisonDetune' || mod.target === 'osc3.wtPos') {
         routeModToParams(oscDetuneParams[2], mod.amount * 35);
+      } else if (mod.target === 'master.gain') {
+        routeModToParams([voiceOutGain.gain], mod.amount * 0.75);
       }
     }
   }

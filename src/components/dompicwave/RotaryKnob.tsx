@@ -141,7 +141,7 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
         const pos = polarToCartesian(liveAngle, r + 1.4);
         liveModDotRef.current.setAttribute('cx', pos.x.toFixed(2));
         liveModDotRef.current.setAttribute('cy', pos.y.toFixed(2));
-        liveModDotRef.current.setAttribute('opacity', Math.abs(modDelta) > 0.008 ? '1' : '0.45');
+        liveModDotRef.current.setAttribute('opacity', Math.abs(modDelta) > 0.004 ? '1' : '0');
       }
 
       rafId = window.requestAnimationFrame(updateLiveMod);
@@ -209,8 +209,10 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
       }`}
       data-mod-target={modTargetId}
       onDragOver={(e) => {
-        if (!modTargetId || !draggingModSource) return;
+        if (!modTargetId) return;
+        if (!draggingModSource && !e.dataTransfer.types.includes('text/dompic-mod')) return;
         e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
         setIsModOver(true);
       }}
       onDragLeave={() => setIsModOver(false)}

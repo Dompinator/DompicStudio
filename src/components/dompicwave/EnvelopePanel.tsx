@@ -18,7 +18,7 @@ export const EnvelopePanel: React.FC<EnvelopePanelProps> = ({
   onStartModDrag,
   onEndModDrag,
 }) => {
-  const { trackId, theme } = useDompicWaveUi();
+  const { trackId, params, theme } = useDompicWaveUi();
   const [activeIdx, setActiveIdx] = useState<0 | 1 | 2>(0);
   const env = envelopes[activeIdx] ?? envelopes[0];
   const liveDotRef = useRef<SVGCircleElement>(null);
@@ -81,7 +81,7 @@ export const EnvelopePanel: React.FC<EnvelopePanelProps> = ({
       const dot = liveDotRef.current;
       if (dot) {
         const now = performance.now();
-        const voice = dompicModRuntime.getLatestVoice(trackId, now);
+        const voice = dompicModRuntime.getActiveVoice(trackId, params, now);
         if (voice) {
           const elapsed = (now - voice.startPerfMs) / 1000;
           const relElapsed =
@@ -111,7 +111,7 @@ export const EnvelopePanel: React.FC<EnvelopePanelProps> = ({
 
     rafId = window.requestAnimationFrame(animateDot);
     return () => window.cancelAnimationFrame(rafId);
-  }, [trackId, env, geometry, totalTime]);
+  }, [trackId, params, env, geometry, totalTime]);
 
   const startDragHandle = (
     e: React.PointerEvent,

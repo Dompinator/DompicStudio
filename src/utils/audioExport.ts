@@ -2,6 +2,7 @@ import { Mp3Encoder } from '@breezystack/lamejs';
 import { getDecodedAudioBuffer } from '../audio/audioStore';
 import { DompicWaveFxBus, spawnDompicWaveVoice } from '../audio/dompicWaveEngine';
 import { spawnInstrumentVoice } from '../audio/instruments';
+import { TrackFxBus } from '../audio/trackFxEngine';
 import { OfflineRenderNoteEvent, vstBridge } from '../audio/vstBridge';
 import {
   BEATS_PER_BAR,
@@ -12,6 +13,7 @@ import {
   VstPreviewParams,
   getClipTotalBeats,
   getTrackDompicWaveParams,
+  getTrackFxParams,
 } from '../types/daw';
 import { midiToFrequency } from './music';
 
@@ -318,6 +320,7 @@ export async function exportProjectToAudioFile(
   let vstFallbackReason: string | undefined;
 
   for (const track of activeTracks) {
+    const trackFxParams = getTrackFxParams(track);
     if (track.kind === 'vst') {
       const events = collectTrackOfflineEvents(track);
       if (events.length === 0) continue;
@@ -341,10 +344,10 @@ export async function exportProjectToAudioFile(
             const src = offline.createBufferSource();
             src.buffer = decoded;
             const gain = offline.createGain();
-            // Route lossless VST3 render straight to masterGain (0.85) to match live headroom
             gain.gain.value = Math.max(0, Math.min(1, track.volume));
+            const vstFxBus = new TrackFxBus(offline, masterGain, trackFxParams, state.bpm);
             src.connect(gain);
-            gain.connect(masterGain);
+            gain.connect(vstFxBus.input);
             src.start(0);
             vstRenderedCount += 1;
             continue;
@@ -363,7 +366,7 @@ export async function exportProjectToAudioFile(
         vstFallbackReason = 'VST3 host is not connected (open the Windows desktop app to export real VST3 audio).';
       }
 
-      // Fallback to preview synth only when desktop VST3 host is unavailable or failed
+      const trackFxBus = new TrackFxBus(offline, compressor, trackFxParams, state.bpm);
       for (const clip of track.clips) {
         const totalClipBeats = getClipTotalBeats(clip);
         const patternLen = Math.max(0.25, clip.lengthBeats);
@@ -377,7 +380,7 @@ export async function exportProjectToAudioFile(
             const durSec = Math.max(0.05, Math.min(note.durationBeats, maxDurBeats) * secPerBeat);
             scheduleOfflineVstPreviewNote(
               offline,
-              compressor,
+              trackFxBus.input,
               track.vstParams,
               note.pitch,
               note.velocity,
@@ -390,6 +393,8 @@ export async function exportProjectToAudioFile(
       }
       continue;
     }
+
+    const trackFxBus = new TrackFxBus(offline, compressor, trackFxParams, state.bpm);
 
     if (track.kind === 'sampler') {
       const bufferCache = new Map<string, AudioBuffer | null>();
@@ -422,7 +427,7 @@ export async function exportProjectToAudioFile(
               Math.max(0, Math.min(1, track.volume)) *
               velNorm;
             src.connect(gain);
-            gain.connect(compressor);
+            gain.connect(trackFxBus.input);
             src.start(startTime);
           }
         }
@@ -432,7 +437,7 @@ export async function exportProjectToAudioFile(
 
     if (track.kind === 'dompicwave') {
       const dwParams = getTrackDompicWaveParams(track);
-      const fxBus = new DompicWaveFxBus(offline, compressor, dwParams.fx, state.bpm, dwParams.masterGain, dwParams);
+      const fxBus = new DompicWaveFxBus(offline, trackFxBus.input, dwParams.fx, state.bpm, dwParams.masterGain, dwParams);
       for (const clip of track.clips) {
         const totalClipBeats = getClipTotalBeats(clip);
         const patternLen = Math.max(0.25, clip.lengthBeats);
@@ -475,7 +480,7 @@ export async function exportProjectToAudioFile(
             const durSec = Math.max(0.05, Math.min(note.durationBeats, maxDurBeats) * secPerBeat);
             scheduleOfflinePianoNote(
               offline,
-              compressor,
+              trackFxBus.input,
               reverbNode,
               track.pianoParams,
               note.pitch,
@@ -501,7 +506,7 @@ export async function exportProjectToAudioFile(
       const gain = offline.createGain();
       gain.gain.value = Math.max(0, Math.min(1, track.volume));
       src.connect(gain);
-      gain.connect(compressor);
+      gain.connect(trackFxBus.input);
       src.start(startTime, safeOffset, remaining);
     }
   }

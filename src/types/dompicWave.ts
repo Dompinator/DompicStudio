@@ -120,7 +120,8 @@ export type DompicModTargetId =
   | 'fx.phaserRate'
   | 'fx.phaserMix'
   | 'fx.delayMix'
-  | 'fx.reverbMix';
+  | 'fx.reverbMix'
+  | 'master.gain';
 
 export interface DompicModRoute {
   id: string;
@@ -582,6 +583,7 @@ export const MOD_TARGET_LABELS: Record<DompicModTargetId, string> = {
   'fx.phaserMix': 'Phaser Mix',
   'fx.delayMix': 'Delay Mix',
   'fx.reverbMix': 'Reverb Mix',
+  'master.gain': 'Master Out',
 };
 
 function createInitBaseParams(): DompicWaveParams {

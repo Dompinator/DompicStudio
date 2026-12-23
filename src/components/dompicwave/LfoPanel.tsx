@@ -50,7 +50,7 @@ export const LfoPanel: React.FC<LfoPanelProps> = ({
   onStartModDrag,
   onEndModDrag,
 }) => {
-  const { trackId, bpm, theme } = useDompicWaveUi();
+  const { trackId, params, bpm, theme } = useDompicWaveUi();
   const [activeIdx, setActiveIdx] = useState<0 | 1 | 2 | 3>(0);
   const [activeRandIdx, setActiveRandIdx] = useState<0 | 1>(0);
   const lfo = lfos[activeIdx];
@@ -91,32 +91,37 @@ export const LfoPanel: React.FC<LfoPanelProps> = ({
     return { w, h, padX, padY, iw, ih, mapped, linePath, fillPath };
   }, [sortedPoints]);
 
-  // Animate moving LFO phase dot at 60fps
+  // Animate moving LFO phase dot at 60fps ONLY while notes are actively playing/releasing
   useEffect(() => {
     let rafId = 0;
     const animate = () => {
       const dot = lfoDotRef.current;
       if (dot) {
         const now = performance.now();
-        const periodSec = Math.max(0.04, tempoToSeconds(lfo.tempo, bpm));
-        const voice = trackId ? dompicModRuntime.getLatestVoice(trackId, now) : null;
-        let timeSec = now / 1000;
-        if (lfo.mode !== 'sync' && voice) {
-          timeSec = Math.max(0, (now - voice.startPerfMs) / 1000 - lfo.delay);
+        const voice = trackId ? dompicModRuntime.getActiveVoice(trackId, params, now) : null;
+        if (!voice) {
+          dot.setAttribute('opacity', '0');
+        } else {
+          const periodSec = Math.max(0.04, tempoToSeconds(lfo.tempo, bpm));
+          let timeSec = Math.max(0, (now - voice.startPerfMs) / 1000 - lfo.delay);
+          if (lfo.mode === 'sync') {
+            timeSec = Math.max(0, now / 1000 - lfo.delay);
+          }
+          let phase = (timeSec / periodSec) % 1;
+          if (lfo.mode === 'env' && timeSec >= periodSec) phase = 1;
+          const amp = evaluateLfoCurve(lfo.points, phase);
+          const cx = svgGeom.padX + phase * svgGeom.iw;
+          const cy = svgGeom.padY + (1 - amp) * svgGeom.ih;
+          dot.setAttribute('cx', cx.toFixed(1));
+          dot.setAttribute('cy', cy.toFixed(1));
+          dot.setAttribute('opacity', '1');
         }
-        let phase = (timeSec / periodSec) % 1;
-        if (lfo.mode === 'env' && timeSec >= periodSec) phase = 1;
-        const amp = evaluateLfoCurve(lfo.points, phase);
-        const cx = svgGeom.padX + phase * svgGeom.iw;
-        const cy = svgGeom.padY + (1 - amp) * svgGeom.ih;
-        dot.setAttribute('cx', cx.toFixed(1));
-        dot.setAttribute('cy', cy.toFixed(1));
       }
       rafId = window.requestAnimationFrame(animate);
     };
     rafId = window.requestAnimationFrame(animate);
     return () => window.cancelAnimationFrame(rafId);
-  }, [lfo, bpm, trackId, svgGeom]);
+  }, [lfo, params, bpm, trackId, svgGeom]);
 
   const selectShape = (shape: DompicLfoShape) => {
     if (shape === 'custom') {

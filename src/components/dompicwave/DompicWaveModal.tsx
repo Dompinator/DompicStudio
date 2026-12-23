@@ -55,6 +55,7 @@ import {
 } from '../../services/dompicWaveLibrary';
 import { PlayablePiano } from '../PlayablePiano';
 import { DompicWaveUiProvider } from './DompicWaveContext';
+import { ModSlider } from './ModSlider';
 import { RotaryKnob } from './RotaryKnob';
 import { OscillatorCard } from './OscillatorCard';
 import { FilterCard } from './FilterCard';
@@ -654,19 +655,27 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                 <span>Standalone</span>
               </button>
 
-              <label className="flex items-center gap-2 text-[10px] font-semibold text-[#94A3B8]">
+              <div className="flex items-center gap-2 text-[10px] font-semibold text-[#94A3B8]">
                 <span>OUT</span>
-                <input
-                  type="range"
+                <ModSlider
+                  orientation="horizontal"
+                  label="MASTER OUT"
+                  value={params.masterGain}
                   min={0.05}
                   max={1}
-                  step={0.01}
-                  value={params.masterGain}
-                  onChange={(e) => commit((cur) => ({ ...cur, masterGain: Number(e.target.value) }))}
-                  className="studio-slider w-20"
-                  style={{ accentColor: theme.buttonAccent }}
+                  defaultValue={0.78}
+                  modScale={0.75}
+                  accentColor={theme.buttonAccent}
+                  className="w-20 h-3 rounded-full"
+                  formatValue={(v) => `${Math.round(v * 100)}%`}
+                  onChange={(masterGain) => commit((cur) => ({ ...cur, masterGain }))}
+                  modTargetId="master.gain"
+                  activeMods={params.mods}
+                  draggingModSource={draggingModSource}
+                  onDropModSource={handleDropModSource}
+                  onRemoveMod={handleRemoveMod}
                 />
-              </label>
+              </div>
 
               <canvas
                 ref={scopeCanvasRef}
@@ -1086,7 +1095,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                 <div>
                   <h3 className="text-sm font-semibold text-[#F1F5F9]">Modulation Matrix</h3>
                   <p className="text-xs text-[#94A3B8]">
-                    Drag any Macro, ENV 1–3, LFO 1–4, RAND 1–2, or VELOCITY onto a knob in Voice/Effects, or add routes below.
+                    Drag any Macro, ENV 1–3, LFO 1–4, RAND 1–2, or VELOCITY onto any knob or slider in Voice/Effects, or add routes below.
                   </p>
                 </div>
 

@@ -132,6 +132,26 @@ class DompicModRuntime {
     this.voicesByTrack.clear();
   }
 
+  getActiveVoice(
+    trackId: string,
+    params: DompicWaveParams | null | undefined,
+    nowPerfMs: number
+  ): TrackedVoice | null {
+    const list = this.voicesByTrack.get(trackId);
+    if (!list || list.length === 0) return null;
+    const ampRelease = Math.max(0.05, params?.envelopes?.[0]?.release ?? params?.env1?.release ?? 0.25);
+    const maxTailMs = (ampRelease + 0.08) * 1000;
+
+    for (let i = list.length - 1; i >= 0; i--) {
+      const v = list[i];
+      if (v.startPerfMs > nowPerfMs + 5) continue;
+      if (v.releasePerfMs === null || nowPerfMs < v.releasePerfMs + maxTailMs) {
+        return v;
+      }
+    }
+    return null;
+  }
+
   getLatestVoice(trackId: string, nowPerfMs: number): TrackedVoice | null {
     const list = this.voicesByTrack.get(trackId);
     if (!list || list.length === 0) return null;
@@ -156,26 +176,22 @@ class DompicModRuntime {
       return params.macros[idx]?.value ?? 0;
     }
 
+    const activeVoice = this.getActiveVoice(trackId, params, nowPerfMs);
+    if (!activeVoice) {
+      return 0;
+    }
+
     if (source === 'velocity') {
-      const v = this.lastVelocityByTrack.get(trackId);
-      if (!v) return 0;
-      const latest = this.getLatestVoice(trackId, nowPerfMs);
-      if (!latest) return 0;
-      if (latest.releasePerfMs !== null && nowPerfMs - latest.releasePerfMs > 1200) {
-        return 0;
-      }
-      return latest.velocityNorm;
+      return activeVoice.velocityNorm;
     }
 
     if (source === 'env1' || source === 'env2' || source === 'env3') {
       const idx = source === 'env1' ? 0 : source === 'env2' ? 1 : 2;
       const env = params.envelopes?.[idx] ?? params.env1;
-      const voice = this.getLatestVoice(trackId, nowPerfMs);
-      if (!voice) return 0;
-      const elapsedSec = (nowPerfMs - voice.startPerfMs) / 1000;
+      const elapsedSec = (nowPerfMs - activeVoice.startPerfMs) / 1000;
       const releasedSec =
-        voice.releasePerfMs !== null && nowPerfMs >= voice.releasePerfMs
-          ? (nowPerfMs - voice.releasePerfMs) / 1000
+        activeVoice.releasePerfMs !== null && nowPerfMs >= activeVoice.releasePerfMs
+          ? (nowPerfMs - activeVoice.releasePerfMs) / 1000
           : null;
       return evaluateEnvelopeLevel(env, elapsedSec, releasedSec);
     }
@@ -185,10 +201,9 @@ class DompicModRuntime {
       const lfo = params.lfos[idx];
       if (!lfo) return 0;
       const periodSec = Math.max(0.04, tempoToSeconds(lfo.tempo, bpm));
-      const voice = this.getLatestVoice(trackId, nowPerfMs);
-      let timeSec = nowPerfMs / 1000;
-      if (lfo.mode !== 'sync' && voice) {
-        timeSec = Math.max(0, (nowPerfMs - voice.startPerfMs) / 1000 - lfo.delay);
+      let timeSec = Math.max(0, (nowPerfMs - activeVoice.startPerfMs) / 1000 - lfo.delay);
+      if (lfo.mode === 'sync') {
+        timeSec = Math.max(0, nowPerfMs / 1000 - lfo.delay);
       }
       let phase = (timeSec / periodSec) % 1;
       if (lfo.mode === 'env' && timeSec >= periodSec) {
@@ -203,7 +218,8 @@ class DompicModRuntime {
       const tempo = rand?.tempo ?? '1/4';
       const style = rand?.style ?? 'perlin';
       const periodSec = Math.max(0.05, tempoToSeconds(tempo, bpm));
-      const stepFloat = (nowPerfMs / 1000) / periodSec;
+      const elapsedSec = Math.max(0, (nowPerfMs - activeVoice.startPerfMs) / 1000);
+      const stepFloat = elapsedSec / periodSec;
       return evaluateRandAtPhase(idx === 0 ? 17.3 : 53.7, style, stepFloat);
     }
 
@@ -211,7 +227,7 @@ class DompicModRuntime {
   }
 
   /**
-   * Returns total normalized modulation offset [-1..+1] currently acting on a knob target.
+   * Returns total normalized modulation offset [-1..+1] currently acting on a target.
    */
   computeTargetModDelta(
     target: DompicModTargetId,

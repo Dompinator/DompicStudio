@@ -6,12 +6,14 @@ import {
   Track,
   VstPreviewParams,
   getTrackDompicWaveParams,
+  getTrackFxParams,
 } from '../types/daw';
 import { midiToFrequency } from '../utils/music';
 import { getDecodedAudioBuffer } from './audioStore';
 import { dompicModRuntime } from './dompicModRuntime';
 import { DompicWaveFxBus, spawnDompicWaveVoice } from './dompicWaveEngine';
 import { spawnInstrumentVoice } from './instruments';
+import { TrackFxBus } from './trackFxEngine';
 import { vstBridge, webMidiManager } from './vstBridge';
 
 interface ActiveVoice {
@@ -36,6 +38,7 @@ class StudioAudioEngine {
   private playbackGeneration = 0;
   private currentBpm = 120;
   private dompicBuses = new Map<string, DompicWaveFxBus>();
+  private trackFxBuses = new Map<string, TrackFxBus>();
 
   setDesktopHostConnected(connected: boolean, apiLevel = 1): void {
     this.desktopHostConnected = connected;
@@ -50,13 +53,52 @@ class StudioAudioEngine {
     return this.currentBpm;
   }
 
-  private getOrUpdateDompicBus(track: Track): DompicWaveFxBus {
+  private getOrUpdateTrackFxBus(track: Track): TrackFxBus {
     const ctx = this.ensureContext();
     const target = this.compressor ?? ctx.destination;
+    const fxParams = getTrackFxParams(track);
+    let bus = this.trackFxBuses.get(track.id);
+    if (!bus) {
+      bus = new TrackFxBus(ctx, target, fxParams, this.currentBpm);
+      this.trackFxBuses.set(track.id, bus);
+    } else {
+      bus.update(fxParams, this.currentBpm, false);
+    }
+    return bus;
+  }
+
+  syncTrackFx(track: Track, bpm: number): void {
+    this.currentBpm = Math.max(40, Math.min(240, bpm || 120));
+    if (!this.ctx) return;
+    const bus = this.trackFxBuses.get(track.id);
+    if (bus) {
+      bus.update(getTrackFxParams(track), this.currentBpm, false);
+    }
+  }
+
+  disposeTrackFx(trackId: string): void {
+    const bus = this.trackFxBuses.get(trackId);
+    if (bus) {
+      bus.disconnect();
+      this.trackFxBuses.delete(trackId);
+    }
+  }
+
+  getTrackFxAnalyser(trackId: string): AnalyserNode | null {
+    return this.trackFxBuses.get(trackId)?.analyser ?? null;
+  }
+
+  ensureTrackFxAnalyser(track: Track): AnalyserNode | null {
+    return this.getOrUpdateTrackFxBus(track).analyser;
+  }
+
+  private getOrUpdateDompicBus(track: Track): DompicWaveFxBus {
+    const ctx = this.ensureContext();
+    const trackFxBus = this.getOrUpdateTrackFxBus(track);
     const params = getTrackDompicWaveParams(track);
     let bus = this.dompicBuses.get(track.id);
     if (!bus) {
-      bus = new DompicWaveFxBus(ctx, target, params.fx, this.currentBpm, params.masterGain, params);
+      bus = new DompicWaveFxBus(ctx, trackFxBus.input, params.fx, this.currentBpm, params.masterGain, params);
       this.dompicBuses.set(track.id, bus);
     } else {
       bus.update(params.fx, this.currentBpm, params.masterGain, false, params);
@@ -66,7 +108,9 @@ class StudioAudioEngine {
 
   syncDompicWaveTrack(track: Track, bpm: number): void {
     this.currentBpm = Math.max(40, Math.min(240, bpm || 120));
-    if (track.kind !== 'dompicwave' || !this.ctx) return;
+    if (!this.ctx) return;
+    this.syncTrackFx(track, this.currentBpm);
+    if (track.kind !== 'dompicwave') return;
     const bus = this.dompicBuses.get(track.id);
     if (bus) {
       const params = getTrackDompicWaveParams(track);
@@ -80,6 +124,7 @@ class StudioAudioEngine {
       bus.disconnect();
       this.dompicBuses.delete(trackId);
     }
+    this.disposeTrackFx(trackId);
   }
 
   getDompicWaveAnalyser(trackId: string): AnalyserNode | null {
@@ -183,7 +228,8 @@ class StudioAudioEngine {
         webMidiManager.sendNoteOn(track.vstParams.midiOutputId, pitch, velocity, track.vstParams.midiChannel);
       }
       if (!this.desktopHostConnected && track.vstParams.previewEnabled && !track.muted) {
-        const voice = this.spawnVstPreviewVoice(track.vstParams, pitch, velocity, track.volume);
+        const fxBus = this.getOrUpdateTrackFxBus(track);
+        const voice = this.spawnVstPreviewVoice(track.vstParams, pitch, velocity, track.volume, fxBus.input);
         this.activeVoices.set(voiceKey, voice);
       }
       return;
@@ -194,7 +240,8 @@ class StudioAudioEngine {
       const padIdx = pitch - SAMPLER_BASE_PITCH;
       const pad = track.samplerPads?.[padIdx];
       if (!pad?.audioAssetId) return;
-      this.triggerSamplerPad(pad, velocity, track.volume);
+      const fxBus = this.getOrUpdateTrackFxBus(track);
+      this.triggerSamplerPad(pad, velocity, track.volume, fxBus.input);
       return;
     }
 
@@ -218,7 +265,8 @@ class StudioAudioEngine {
     }
 
     if (track.muted) return;
-    const voice = this.spawnPianoVoice(track.pianoParams, pitch, velocity, track.volume);
+    const fxBus = this.getOrUpdateTrackFxBus(track);
+    const voice = this.spawnPianoVoice(track.pianoParams, pitch, velocity, track.volume, fxBus.input);
     this.activeVoices.set(voiceKey, voice);
   }
 
@@ -276,7 +324,16 @@ class StudioAudioEngine {
         this.scheduledTimers.add(t2);
       }
       if (!this.desktopHostConnected && track.vstParams.previewEnabled) {
-        const voice = this.spawnVstPreviewVoice(track.vstParams, pitch, velocity, track.volume, safeStart, safeDur);
+        const fxBus = this.getOrUpdateTrackFxBus(track);
+        const voice = this.spawnVstPreviewVoice(
+          track.vstParams,
+          pitch,
+          velocity,
+          track.volume,
+          fxBus.input,
+          safeStart,
+          safeDur
+        );
         this.trackScheduledVoice(voice);
       }
       return;
@@ -286,7 +343,8 @@ class StudioAudioEngine {
       const padIdx = pitch - SAMPLER_BASE_PITCH;
       const pad = track.samplerPads?.[padIdx];
       if (!pad?.audioAssetId) return;
-      this.triggerSamplerPad(pad, velocity, track.volume, safeStart, this.playbackGeneration);
+      const fxBus = this.getOrUpdateTrackFxBus(track);
+      this.triggerSamplerPad(pad, velocity, track.volume, fxBus.input, safeStart, this.playbackGeneration);
       return;
     }
 
@@ -310,7 +368,16 @@ class StudioAudioEngine {
       return;
     }
 
-    const voice = this.spawnPianoVoice(track.pianoParams, pitch, velocity, track.volume, safeStart, safeDur);
+    const fxBus = this.getOrUpdateTrackFxBus(track);
+    const voice = this.spawnPianoVoice(
+      track.pianoParams,
+      pitch,
+      velocity,
+      track.volume,
+      fxBus.input,
+      safeStart,
+      safeDur
+    );
     this.trackScheduledVoice(voice);
   }
 
@@ -318,13 +385,13 @@ class StudioAudioEngine {
     pad: SamplerPad,
     velocity: number,
     trackVolume: number,
+    destNode: AudioNode,
     scheduledStart?: number,
     expectedGen?: number
   ): void {
     if (!pad.audioAssetId) return;
     const ctx = this.ensureContext();
-    if (!this.compressor) return;
-    const targetNode = this.compressor;
+    const targetNode = destNode;
     const velNorm = Math.max(0.08, Math.min(1, velocity / 127));
     const gainLevel = Math.max(0, Math.min(1.5, pad.gain ?? 1)) * Math.max(0, Math.min(1, trackVolume)) * velNorm;
 
@@ -424,8 +491,7 @@ class StudioAudioEngine {
   ): void {
     if (track.muted || playDurationSec <= 0.01) return;
     const ctx = this.ensureContext();
-    if (!this.compressor) return;
-    const targetNode = this.compressor;
+    const targetNode = this.getOrUpdateTrackFxBus(track).input;
 
     void getDecodedAudioBuffer(clip.audioAssetId).then((buffer) => {
       if (!buffer) return;
@@ -507,11 +573,12 @@ class StudioAudioEngine {
     pitch: number,
     velocity: number,
     trackVolume: number,
+    destNode?: AudioNode,
     scheduledStart?: number,
     scheduledDuration?: number
   ): ActiveVoice {
     const ctx = this.ensureContext();
-    const target = this.compressor ?? ctx.destination;
+    const target = destNode ?? this.compressor ?? ctx.destination;
     return spawnInstrumentVoice(
       ctx,
       target,
@@ -530,6 +597,7 @@ class StudioAudioEngine {
     pitch: number,
     velocity: number,
     trackVolume: number,
+    destNode?: AudioNode,
     scheduledStart?: number,
     scheduledDuration?: number
   ): ActiveVoice {
@@ -574,8 +642,9 @@ class StudioAudioEngine {
     gA.connect(filter);
     gB.connect(filter);
     filter.connect(env);
-    if (this.compressor) {
-      env.connect(this.compressor);
+    const dest = destNode ?? this.compressor;
+    if (dest) {
+      env.connect(dest);
     }
 
     oscA.onended = () => {

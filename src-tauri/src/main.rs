@@ -99,6 +99,13 @@ fn ensure_dompicwave_subdirs(root: &Path) -> Result<(PathBuf, PathBuf, PathBuf),
     Ok((presets, wavetables, standalone))
 }
 
+fn ensure_effects_dir(root: &Path) -> Result<PathBuf, String> {
+    let effects = root.join("Effects");
+    fs::create_dir_all(&effects)
+        .map_err(|e| format!("Failed to create Effects folder: {}", e))?;
+    Ok(effects)
+}
+
 fn resolve_studio_root(app: &tauri::AppHandle) -> Option<PathBuf> {
     if let Ok(cfg_path) = library_config_file(app) {
         if let Ok(saved) = fs::read_to_string(&cfg_path) {
@@ -144,6 +151,7 @@ fn dompic_get_library_status(app: tauri::AppHandle) -> Result<serde_json::Value,
     let suggested_parent = default_suggested_parent(&app);
     if let Some(root) = resolve_studio_root(&app) {
         let (presets_dir, wavetables_dir, standalone_dir) = ensure_dompicwave_subdirs(&root)?;
+        let effects_dir = ensure_effects_dir(&root)?;
         return Ok(serde_json::json!({
             "isDesktop": true,
             "configured": true,
@@ -151,6 +159,7 @@ fn dompic_get_library_status(app: tauri::AppHandle) -> Result<serde_json::Value,
             "presetsDir": presets_dir.to_string_lossy(),
             "wavetablesDir": wavetables_dir.to_string_lossy(),
             "standaloneDir": standalone_dir.to_string_lossy(),
+            "effectsDir": effects_dir.to_string_lossy(),
             "suggestedParentDir": suggested_parent
         }));
     }
@@ -162,6 +171,7 @@ fn dompic_get_library_status(app: tauri::AppHandle) -> Result<serde_json::Value,
         "presetsDir": serde_json::Value::Null,
         "wavetablesDir": serde_json::Value::Null,
         "standaloneDir": serde_json::Value::Null,
+        "effectsDir": serde_json::Value::Null,
         "suggestedParentDir": suggested_parent
     }))
 }
@@ -221,6 +231,7 @@ fn dompic_set_library_root(app: tauri::AppHandle, folder_path: String) -> Result
 
     fs::create_dir_all(&root).map_err(|e| format!("Failed to create DompicStudio folder: {}", e))?;
     let (presets_dir, wavetables_dir, standalone_dir) = ensure_dompicwave_subdirs(&root)?;
+    let effects_dir = ensure_effects_dir(&root)?;
 
     let cfg_path = library_config_file(&app)?;
     fs::write(&cfg_path, root.to_string_lossy().as_bytes())
@@ -233,6 +244,7 @@ fn dompic_set_library_root(app: tauri::AppHandle, folder_path: String) -> Result
         "presetsDir": presets_dir.to_string_lossy(),
         "wavetablesDir": wavetables_dir.to_string_lossy(),
         "standaloneDir": standalone_dir.to_string_lossy(),
+        "effectsDir": effects_dir.to_string_lossy(),
         "suggestedParentDir": default_suggested_parent(&app)
     }))
 }
@@ -324,6 +336,41 @@ fn dompic_delete_wave_wavetable(app: tauri::AppHandle, name: String) -> Result<(
     let target = wavetables_dir.join(format!("{}.json", safe));
     if target.exists() {
         fs::remove_file(&target).map_err(|e| format!("Failed to delete wavetable: {}", e))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn dompic_list_track_fx_presets(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+    let Some(root) = resolve_studio_root(&app) else {
+        return Ok(Vec::new());
+    };
+    let effects_dir = ensure_effects_dir(&root)?;
+    read_json_dir(&effects_dir)
+}
+
+#[tauri::command]
+fn dompic_save_track_fx_preset(app: tauri::AppHandle, name: String, json_content: String) -> Result<String, String> {
+    let root = resolve_studio_root(&app)
+        .ok_or_else(|| "DompicStudio folder has not been created yet.".to_string())?;
+    let effects_dir = ensure_effects_dir(&root)?;
+    let safe = sanitize_stem(&name);
+    let target = effects_dir.join(format!("{}.json", safe));
+    fs::write(&target, json_content.as_bytes())
+        .map_err(|e| format!("Failed to save Effects preset file: {}", e))?;
+    Ok(target.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn dompic_delete_track_fx_preset(app: tauri::AppHandle, name: String) -> Result<(), String> {
+    let Some(root) = resolve_studio_root(&app) else {
+        return Ok(());
+    };
+    let effects_dir = ensure_effects_dir(&root)?;
+    let safe = sanitize_stem(&name);
+    let target = effects_dir.join(format!("{}.json", safe));
+    if target.exists() {
+        fs::remove_file(&target).map_err(|e| format!("Failed to delete Effects preset: {}", e))?;
     }
     Ok(())
 }
@@ -572,6 +619,9 @@ fn main() {
             dompic_list_wave_wavetables,
             dompic_save_wave_wavetable,
             dompic_delete_wave_wavetable,
+            dompic_list_track_fx_presets,
+            dompic_save_track_fx_preset,
+            dompic_delete_track_fx_preset,
             dompic_load_wave_theme,
             dompic_save_wave_theme,
             dompic_export_standalone

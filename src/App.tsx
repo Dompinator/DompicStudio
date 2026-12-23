@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { User, onAuthStateChanged, signOut } from 'firebase/auth';
-import { Piano, Sliders, ChevronDown, ChevronUp, AudioWaveform, Plug, LayoutGrid, Waves } from 'lucide-react';
+import { Piano, Sliders, ChevronDown, ChevronUp, AudioWaveform, Plug, LayoutGrid, Waves, Sparkles } from 'lucide-react';
 import {
   AudioClip,
   BEATS_PER_BAR,
@@ -16,12 +16,17 @@ import {
   PianoParams,
   SamplerPad,
   TRACK_COLORS,
+  TRACK_FX_CATALOG,
   Track,
+  TrackFxId,
+  TrackFxParams,
   VstPluginRef,
   VstPreviewParams,
+  cloneTrackFxParams,
   createDefaultDompicWaveParams,
   createDefaultSamplerPads,
   getClipTotalBeats,
+  getTrackFxParams,
 } from './types/daw';
 import { createId, formatBarLength, snapBeat } from './utils/music';
 import { exportProjectToMidiFile } from './utils/midiExport';
@@ -64,6 +69,7 @@ import { FileExplorerSidebar } from './components/FileExplorerSidebar';
 import { SoundTrackDock } from './components/SoundTrackDock';
 import { SamplerDock } from './components/SamplerDock';
 import { DompicWaveModal } from './components/dompicwave/DompicWaveModal';
+import { CopiedTrackFxClipboard, TrackEffectsDock } from './components/TrackEffectsDock';
 
 const STORAGE_KEY = 'klang-studio-daw-v1';
 const GLOBAL_VST_LIBRARY_KEY = 'dompic-studio-vst-library-v1';
@@ -164,6 +170,12 @@ export default function App() {
   const [exportNotice, setExportNotice] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
   const [externalAudioDropTarget, setExternalAudioDropTarget] = useState<string | 'new' | null>(null);
   const [externalSamplerPadHover, setExternalSamplerPadHover] = useState<{ trackId: string; padIndex: number } | null>(null);
+  const [copiedTrackFx, setCopiedTrackFx] = useState<CopiedTrackFxClipboard | null>(null);
+  const [draggingFxSource, setDraggingFxSource] = useState<{
+    sourceTrackId: string;
+    fxId?: TrackFxId;
+    label: string;
+  } | null>(null);
   const lastSavedSignatureRef = useRef<string>('');
   const saveTimerRef = useRef<number | null>(null);
   const loadedProjectHostRef = useRef<string | null>(null);
@@ -1064,6 +1076,7 @@ export default function App() {
   const handleChangeBpm = useCallback((nextBpm: number) => {
     audioEngine.setBpm(nextBpm);
     stateRef.current.tracks.forEach((t) => {
+      audioEngine.syncTrackFx(t, nextBpm);
       if (t.kind === 'dompicwave') audioEngine.syncDompicWaveTrack(t, nextBpm);
     });
     setState((prev) => ({ ...prev, bpm: nextBpm }));
@@ -1204,7 +1217,7 @@ export default function App() {
       };
     });
     setDompicWaveTrackId(newId);
-    setDockCollapsed(false);
+    setDockCollapsed(true);
   }, []);
 
   const handleAddSoundTrack = useCallback(() => {
@@ -1658,6 +1671,7 @@ export default function App() {
   const handleDeleteTrack = useCallback(
     (trackId: string) => {
       audioEngine.disposeDompicWaveTrack(trackId);
+      audioEngine.disposeTrackFx(trackId);
       setDompicWaveTrackId((cur) => (cur === trackId ? null : cur));
       if (hostStatus.connected) {
         void vstBridge.removePlugin(trackId);
@@ -2363,6 +2377,116 @@ export default function App() {
     });
   }, []);
 
+  const handleUpdateTrackFx = useCallback((trackId: string, nextFx: TrackFxParams) => {
+    setState((prev) => {
+      const tracks = prev.tracks.map((t) => {
+        if (t.id !== trackId) return t;
+        const updated = { ...t, fx: nextFx };
+        audioEngine.syncTrackFx(updated, prev.bpm);
+        return updated;
+      });
+      return { ...prev, tracks };
+    });
+  }, []);
+
+  const handleOpenTrackEffects = useCallback((trackId: string) => {
+    setState((prev) => {
+      const target = prev.tracks.find((t) => t.id === trackId);
+      return {
+        ...prev,
+        selectedTrackId: trackId,
+        selectedClipId: target?.clips[0]?.id ?? prev.selectedClipId,
+        bottomTab: 'effects',
+      };
+    });
+    setDockCollapsed(false);
+  }, []);
+
+  const applySingleFxFromSource = useCallback(
+    (targetFx: TrackFxParams, sourceFx: TrackFxParams, fxId: TrackFxId): TrackFxParams => {
+      const next = cloneTrackFxParams(targetFx);
+      const src = cloneTrackFxParams(sourceFx);
+      if (!next.chain.includes(fxId)) {
+        next.chain.push(fxId);
+      }
+      if (src.bypassed[fxId]) {
+        next.bypassed[fxId] = true;
+      } else {
+        delete next.bypassed[fxId];
+      }
+      (next as unknown as Record<string, unknown>)[fxId] = (
+        src as unknown as Record<string, unknown>
+      )[fxId];
+      return next;
+    },
+    []
+  );
+
+  const handleCloneTrackFx = useCallback(
+    (sourceTrackId: string, targetTrackId: string, singleFxId?: TrackFxId) => {
+      setDraggingFxSource(null);
+      if (sourceTrackId === targetTrackId) return;
+      const sourceTrack = stateRef.current.tracks.find((t) => t.id === sourceTrackId);
+      const targetTrack = stateRef.current.tracks.find((t) => t.id === targetTrackId);
+      if (!sourceTrack || !targetTrack) return;
+
+      const srcFx = getTrackFxParams(sourceTrack);
+      const nextTargetFx = singleFxId
+        ? applySingleFxFromSource(getTrackFxParams(targetTrack), srcFx, singleFxId)
+        : cloneTrackFxParams(srcFx);
+
+      handleUpdateTrackFx(targetTrackId, nextTargetFx);
+      const label = singleFxId
+        ? TRACK_FX_CATALOG.find((item) => item.id === singleFxId)?.shortLabel ?? singleFxId
+        : 'FX chain';
+      showExportNotice(
+        'info',
+        `Cloned ${label} from "${sourceTrack.name}" to "${targetTrack.name}".`
+      );
+    },
+    [applySingleFxFromSource, handleUpdateTrackFx, showExportNotice]
+  );
+
+  const handleCopyFxChain = useCallback((track: Track) => {
+    const params = cloneTrackFxParams(getTrackFxParams(track));
+    setCopiedTrackFx({
+      label: `${track.name} (${params.chain.length} FX)`,
+      mode: 'chain',
+      params,
+    });
+  }, []);
+
+  const handleCopySingleFx = useCallback((track: Track, fxId: TrackFxId) => {
+    const params = cloneTrackFxParams(getTrackFxParams(track));
+    const shortLabel = TRACK_FX_CATALOG.find((item) => item.id === fxId)?.shortLabel ?? fxId;
+    setCopiedTrackFx({
+      label: shortLabel,
+      mode: 'single',
+      fxId,
+      params,
+    });
+  }, []);
+
+  const handlePasteFx = useCallback(
+    (targetTrackId: string) => {
+      if (!copiedTrackFx) return;
+      const targetTrack = stateRef.current.tracks.find((t) => t.id === targetTrackId);
+      if (!targetTrack) return;
+
+      const nextFx =
+        copiedTrackFx.mode === 'single' && copiedTrackFx.fxId
+          ? applySingleFxFromSource(
+              getTrackFxParams(targetTrack),
+              copiedTrackFx.params,
+              copiedTrackFx.fxId
+            )
+          : cloneTrackFxParams(copiedTrackFx.params);
+
+      handleUpdateTrackFx(targetTrackId, nextFx);
+    },
+    [copiedTrackFx, applySingleFxFromSource, handleUpdateTrackFx]
+  );
+
   // Bottom dock drag-resize splitter
   const handleDockSplitterDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -2390,6 +2514,10 @@ export default function App() {
       void handleOpenVstWindow(selectedTrack.id);
       return;
     }
+    if (tab === 'instrument' && selectedTrack?.kind === 'dompicwave') {
+      setDompicWaveTrackId(selectedTrack.id);
+      return;
+    }
     if (!dockCollapsed && state.bottomTab === tab) {
       setDockCollapsed(true);
       return;
@@ -2398,9 +2526,10 @@ export default function App() {
     setDockCollapsed(false);
   };
 
-  const vstSelectedOnInstrumentTab =
-    selectedTrack?.kind === 'vst' && state.bottomTab === 'instrument';
-  const showDockBody = !dockCollapsed && !vstSelectedOnInstrumentTab;
+  const popoutInstrumentSelected =
+    (selectedTrack?.kind === 'vst' || selectedTrack?.kind === 'dompicwave') &&
+    state.bottomTab === 'instrument';
+  const showDockBody = !dockCollapsed && !popoutInstrumentSelected;
 
   const handleNoteOn = useCallback((track: Track, pitch: number, vel: number) => {
     audioEngine.noteOn(track, pitch, vel);
@@ -2618,7 +2747,10 @@ export default function App() {
                 selectedClipId: track?.clips[0]?.id ?? null,
               };
             });
-            if (target?.kind === 'vst' && stateRef.current.bottomTab === 'instrument') {
+            if (
+              (target?.kind === 'vst' || target?.kind === 'dompicwave') &&
+              stateRef.current.bottomTab === 'instrument'
+            ) {
               setDockCollapsed(true);
             }
           }}
@@ -2649,6 +2781,12 @@ export default function App() {
           vstLoadStates={vstLoadStates}
           onOpenVstWindow={(trackId) => void handleOpenVstWindow(trackId)}
           onOpenDompicWave={(trackId) => setDompicWaveTrackId(trackId)}
+          onOpenTrackEffects={handleOpenTrackEffects}
+          activeEffectsTrackId={
+            state.bottomTab === 'effects' && showDockBody ? state.selectedTrackId : null
+          }
+          draggingFxSource={draggingFxSource}
+          onCloneTrackFx={handleCloneTrackFx}
           externalAudioDropTarget={externalAudioDropTarget}
         />
       </div>
@@ -2660,13 +2798,13 @@ export default function App() {
         title="Drag to resize bottom panel"
       />
 
-      {/* Bottom Dock: Small bar to switch between "Instrument" and "MIDI" */}
+      {/* Bottom Dock: Switch between "Instrument", "MIDI", and "Effects" */}
       <section
         className="shrink-0 flex flex-col bg-[#181B21] overflow-hidden"
         style={{ height: showDockBody ? dockHeight : 40 }}
       >
         <div className="h-10 shrink-0 px-3 bg-[#15181E] border-b border-[#2B303A] flex items-center justify-between gap-4 select-none">
-          {/* Primary Segmented Switch: Instrument | MIDI */}
+          {/* Primary Segmented Switch: Instrument | MIDI | Effects */}
           <div className="flex items-center gap-1 bg-[#111317] border border-[#2B303A] rounded-md p-0.5">
             <button
               type="button"
@@ -2674,11 +2812,15 @@ export default function App() {
               title={
                 selectedTrack?.kind === 'vst'
                   ? `Pop out ${selectedTrack.vstPluginName || selectedTrack.name} window`
+                  : selectedTrack?.kind === 'dompicwave'
+                  ? 'Pop out DompicWAVE synth window'
                   : 'Open instrument panel'
               }
               className={`h-7 px-3 rounded text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                 selectedTrack?.kind === 'vst'
                   ? 'text-[#7FD1B0] hover:bg-[#1E2A26] hover:text-[#A3E5CB]'
+                  : selectedTrack?.kind === 'dompicwave'
+                  ? 'text-[#FCA5A5] hover:bg-[#2A151B] hover:text-white'
                   : state.bottomTab === 'instrument' && showDockBody
                   ? 'bg-[#262B36] text-[#ECEEF2]'
                   : 'text-[#8E96A4] hover:text-[#ECEEF2]'
@@ -2687,7 +2829,7 @@ export default function App() {
               {selectedTrack?.kind === 'vst' ? (
                 <Plug className="w-3.5 h-3.5 text-[#4FA686]" />
               ) : selectedTrack?.kind === 'dompicwave' ? (
-                <Waves className="w-3.5 h-3.5 text-[#A78BFA]" />
+                <Waves className="w-3.5 h-3.5 text-[#EF4444]" />
               ) : selectedTrack?.kind === 'sampler' ? (
                 <LayoutGrid className="w-3.5 h-3.5 text-[#A76FF0]" />
               ) : selectedTrack?.kind === 'audio' ? (
@@ -2709,6 +2851,24 @@ export default function App() {
               <Sliders className="w-3.5 h-3.5 text-[#4E8CC7]" />
               <span>MIDI</span>
             </button>
+            <button
+              type="button"
+              onClick={() => switchBottomTab('effects')}
+              className={`h-7 px-3 rounded text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                state.bottomTab === 'effects' && showDockBody
+                  ? 'bg-[#262B36] text-[#ECEEF2]'
+                  : 'text-[#8E96A4] hover:text-[#ECEEF2]'
+              }`}
+              title="Open Track Effects Rack"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#E88D3F]" />
+              <span>Effects</span>
+              {(selectedTrack?.fx?.chain?.length ?? 0) > 0 && (
+                <span className="px-1 py-0.2 rounded bg-[#E88D3F]/20 text-[#E88D3F] text-[10px] font-mono leading-tight">
+                  {selectedTrack?.fx?.chain.length}
+                </span>
+              )}
+            </button>
           </div>
 
           {/* Active Track / Clip Context */}
@@ -2729,6 +2889,16 @@ export default function App() {
                     </span>
                   </>
                 )}
+                {state.bottomTab === 'effects' && (
+                  <>
+                    <span className="text-[#454D5E]">·</span>
+                    <span className="whitespace-nowrap text-[#E88D3F]">
+                      {selectedTrack.fx?.chain.length
+                        ? `${selectedTrack.fx.chain.length} Track FX`
+                        : 'Track Effects'}
+                    </span>
+                  </>
+                )}
               </>
             ) : (
               <span className="truncate">No track selected</span>
@@ -2739,7 +2909,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
-              if (vstSelectedOnInstrumentTab) {
+              if (popoutInstrumentSelected) {
                 setState((prev) => ({ ...prev, bottomTab: 'midi' }));
                 setDockCollapsed(false);
                 return;
@@ -2757,7 +2927,19 @@ export default function App() {
         {/* Dock Body */}
         {showDockBody && (
           <div className="flex-1 min-h-0 overflow-hidden bg-[#181B21]">
-            {state.bottomTab === 'instrument' ? (
+            {state.bottomTab === 'effects' ? (
+              <TrackEffectsDock
+                track={selectedTrack}
+                bpm={state.bpm}
+                clipboard={copiedTrackFx}
+                onUpdateTrackFx={handleUpdateTrackFx}
+                onCopyFxChain={handleCopyFxChain}
+                onCopySingleFx={handleCopySingleFx}
+                onPasteFx={handlePasteFx}
+                onFxDragStart={(info) => setDraggingFxSource(info)}
+                onFxDragEnd={() => setDraggingFxSource(null)}
+              />
+            ) : state.bottomTab === 'instrument' ? (
               selectedTrack?.kind === 'audio' ? (
                 <SoundTrackDock
                   track={selectedTrack}
@@ -2792,8 +2974,6 @@ export default function App() {
                   onReloadVst={handleReloadVst}
                   onPanicVst={handlePanicVst}
                   onQuickAddInstrument={handleAddInstrumentTrack}
-                  onOpenDompicWave={(trackId) => setDompicWaveTrackId(trackId)}
-                  onUpdateDompicWaveParams={handleUpdateDompicWaveParams}
                 />
               )
             ) : (

@@ -12,20 +12,15 @@ import {
   OctagonAlert,
   Loader2,
   AlertCircle,
-  Waves,
 } from 'lucide-react';
 import {
-  DOMPIC_WAVE_PRESETS,
-  DompicWaveParams,
   INSTRUMENT_CATEGORIES,
   InstrumentCategoryId,
   PianoParams,
   PianoPresetId,
   Track,
   VstPreviewParams,
-  cloneDompicWaveParams,
   getInstrumentMeta,
-  getTrackDompicWaveParams,
 } from '../types/daw';
 import {
   HostHealthStatus,
@@ -33,7 +28,6 @@ import {
   webMidiManager,
 } from '../audio/vstBridge';
 import { PlayablePiano } from './PlayablePiano';
-import { RotaryKnob } from './dompicwave/RotaryKnob';
 
 export interface VstTrackLoadState {
   status: 'loading' | 'loaded' | 'error';
@@ -54,8 +48,6 @@ interface InstrumentDockProps {
   onReloadVst: (trackId: string) => void;
   onPanicVst: (trackId: string) => void;
   onQuickAddInstrument: () => void;
-  onOpenDompicWave?: (trackId: string) => void;
-  onUpdateDompicWaveParams?: (trackId: string, next: DompicWaveParams) => void;
 }
 
 export const InstrumentDock: React.FC<InstrumentDockProps> = ({
@@ -72,8 +64,6 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
   onReloadVst,
   onPanicVst,
   onQuickAddInstrument,
-  onOpenDompicWave,
-  onUpdateDompicWaveParams,
 }) => {
   const [midiOutputs, setMidiOutputs] = useState<MidiOutputInfo[]>([]);
   const [midiChecked, setMidiChecked] = useState(false);
@@ -148,104 +138,7 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
   }
 
   if (track.kind === 'dompicwave') {
-    const dw = getTrackDompicWaveParams(track);
-    return (
-      <div className="h-full flex flex-col gap-2 px-4 py-2.5 overflow-y-auto daw-scroll bg-[#0F172A]/40">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#1E2D45] pb-2">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-8 h-8 rounded-md bg-[#231524] border border-[#EF4444]/50 flex items-center justify-center shrink-0">
-              <Waves className="w-4 h-4 text-[#EF4444]" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-semibold text-[#F1F5F9]">DompicWAVE</span>
-                <span className="text-xs text-[#F87171]">Wavetable Synth</span>
-              </div>
-              <div className="flex items-center gap-2 mt-0.5">
-                <select
-                  value={dw.presetName}
-                  onChange={(e) => {
-                    const found = DOMPIC_WAVE_PRESETS.find((p) => p.name === e.target.value);
-                    if (found && onUpdateDompicWaveParams) {
-                      onUpdateDompicWaveParams(track.id, cloneDompicWaveParams(found.params));
-                    }
-                  }}
-                  className="h-6 bg-[#090F1D] border border-[#1E2D45] rounded px-2 text-xs text-[#F1F5F9] focus:outline-none focus:border-[#EF4444]"
-                >
-                  {DOMPIC_WAVE_PRESETS.map((p) => (
-                    <option key={p.name} value={p.name}>
-                      {p.name}
-                    </option>
-                  ))}
-                  {!DOMPIC_WAVE_PRESETS.some((p) => p.name === dw.presetName) && (
-                    <option value={dw.presetName}>{dw.presetName}</option>
-                  )}
-                </select>
-              </div>
-            </div>
-          </div>
-
-          {/* Quick Macro Knobs & Yellow Filter 1 */}
-          <div className="flex items-center gap-4">
-            {dw.macros.map((m, idx) => (
-              <RotaryKnob
-                key={m.id}
-                label={m.name}
-                value={m.value}
-                min={0}
-                max={1}
-                defaultValue={0}
-                size={32}
-                accentColor="#EF4444"
-                formatValue={(v) => `${Math.round(v * 100)}%`}
-                onChange={(val) => {
-                  if (!onUpdateDompicWaveParams) return;
-                  const nextMacros = [...dw.macros] as DompicWaveParams['macros'];
-                  nextMacros[idx] = { ...nextMacros[idx], value: val };
-                  onUpdateDompicWaveParams(track.id, { ...dw, macros: nextMacros });
-                }}
-              />
-            ))}
-            <RotaryKnob
-              label="FILT 1"
-              value={dw.filters[0].cutoffHz}
-              min={20}
-              max={20000}
-              defaultValue={12000}
-              logarithmic
-              size={32}
-              accentColor="#FACC15"
-              formatValue={(v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${Math.round(v)}Hz`)}
-              onChange={(hz) => {
-                if (!onUpdateDompicWaveParams) return;
-                const nextFilters = [...dw.filters] as DompicWaveParams['filters'];
-                nextFilters[0] = { ...nextFilters[0], cutoffHz: hz };
-                onUpdateDompicWaveParams(track.id, { ...dw, filters: nextFilters });
-              }}
-            />
-          </div>
-
-          <button
-            type="button"
-            onClick={() => onOpenDompicWave?.(track.id)}
-            className="h-8 px-3.5 rounded-md bg-[#EF4444] text-white text-xs font-bold hover:bg-[#DC2626] flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            <span>Open DompicWAVE</span>
-          </button>
-        </div>
-
-        <PlayablePiano
-          baseOctave={track.pianoParams.octave}
-          octaveCount={4}
-          size="mini"
-          accent="red"
-          onChangeOctave={(oct) => onUpdatePianoParams(track.id, { octave: oct })}
-          onNoteOn={(pitch, vel) => onNoteOn(track, pitch, vel)}
-          onNoteOff={(pitch) => onNoteOff(track, pitch)}
-        />
-      </div>
-    );
+    return null;
   }
 
   if (track.kind === 'instrument') {

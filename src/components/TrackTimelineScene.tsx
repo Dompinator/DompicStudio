@@ -11,6 +11,7 @@ import {
   AudioWaveform,
   LayoutGrid,
   Waves,
+  Sparkles,
 } from 'lucide-react';
 import {
   AudioClip,
@@ -19,7 +20,10 @@ import {
   MidiClip,
   SAMPLER_BASE_PITCH,
   SAMPLER_PAD_COUNT,
+  TRACK_FX_MIME_CHAIN,
+  TRACK_FX_MIME_SINGLE,
   Track,
+  TrackFxId,
   VstPluginRef,
   getClipTotalBeats,
   isClipLooped,
@@ -84,6 +88,10 @@ interface TrackTimelineSceneProps {
   vstLoadStates?: Record<string, { status: 'loading' | 'loaded' | 'error'; error?: string }>;
   onOpenVstWindow?: (trackId: string) => void;
   onOpenDompicWave?: (trackId: string) => void;
+  onOpenTrackEffects: (trackId: string) => void;
+  activeEffectsTrackId?: string | null;
+  draggingFxSource?: { sourceTrackId: string; fxId?: TrackFxId; label: string } | null;
+  onCloneTrackFx: (sourceTrackId: string, targetTrackId: string, singleFxId?: TrackFxId) => void;
   externalAudioDropTarget?: string | 'new' | null;
 }
 
@@ -199,6 +207,10 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   vstLoadStates,
   onOpenVstWindow,
   onOpenDompicWave,
+  onOpenTrackEffects,
+  activeEffectsTrackId = null,
+  draggingFxSource = null,
+  onCloneTrackFx,
   externalAudioDropTarget = null,
 }) => {
   const [beatWidth, setBeatWidth] = useState(DEFAULT_BEAT_WIDTH);
@@ -209,6 +221,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   const [dragState, setDragState] = useState<DragMode | null>(null);
   const [dragHint, setDragHint] = useState<{ clipId: string; text: string } | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | 'new' | null>(null);
+  const [fxDropTargetId, setFxDropTargetId] = useState<string | null>(null);
   const [midiHoverTarget, setMidiHoverTarget] = useState<{ trackId: string; blocked: boolean } | null>(null);
   const [marquee, setMarquee] = useState<{ startX: number; startY: number; currentX: number; currentY: number } | null>(null);
   const activeDropTargetId = externalAudioDropTarget ?? dropTargetId;
@@ -579,12 +592,17 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
     onCreateClipAt(track.id, barStartBeat);
   };
 
-  // Drag-and-drop audio files OR MIDI (.mid/.midi) files from File Explorer sidebar / Windows Explorer
+  // Drag-and-drop audio files OR MIDI (.mid/.midi) files OR FX chains/cards
   const hasInternalAudioDrag = (e: React.DragEvent) =>
     e.dataTransfer.types.includes(DOMPIC_AUDIO_MIME);
 
   const hasAudioDrag = (e: React.DragEvent) =>
     hasInternalAudioDrag(e) || e.dataTransfer.types.includes('Files');
+
+  const hasFxDrag = (e: React.DragEvent) =>
+    e.dataTransfer.types.includes(TRACK_FX_MIME_CHAIN) ||
+    e.dataTransfer.types.includes(TRACK_FX_MIME_SINGLE) ||
+    Boolean(draggingFxSource);
 
   const handleDropAudio = async (
     e: React.DragEvent<HTMLDivElement>,
@@ -855,6 +873,10 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
             tracks.map((track) => {
               const isSelected = track.id === selectedTrackId;
               const isHeaderDropTarget = activeDropTargetId === track.id;
+              const isFxDropTarget = fxDropTargetId === track.id;
+              const fxCount = track.fx?.chain?.length ?? 0;
+              const isEffectsOpenForTrack = activeEffectsTrackId === track.id;
+
               return (
                 <div
                   key={track.id}
@@ -864,6 +886,14 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                   data-drop-surface="header"
                   onClick={() => onSelectTrack(track.id)}
                   onDragOver={(e) => {
+                    if (hasFxDrag(e)) {
+                      if (draggingFxSource && draggingFxSource.sourceTrackId === track.id) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      e.dataTransfer.dropEffect = 'copy';
+                      setFxDropTargetId(track.id);
+                      return;
+                    }
                     if (hasAudioDrag(e)) {
                       e.preventDefault();
                       e.stopPropagation();
@@ -872,15 +902,50 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                     }
                   }}
                   onDragLeave={() => {
+                    if (fxDropTargetId === track.id) setFxDropTargetId(null);
                     if (dropTargetId === track.id) setDropTargetId(null);
                   }}
                   onDrop={(e) => {
+                    if (hasFxDrag(e)) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setFxDropTargetId(null);
+                      const chainRaw = e.dataTransfer.getData(TRACK_FX_MIME_CHAIN);
+                      const singleRaw = e.dataTransfer.getData(TRACK_FX_MIME_SINGLE);
+                      let sourceTrackId = draggingFxSource?.sourceTrackId ?? '';
+                      let singleFxId: TrackFxId | undefined = draggingFxSource?.fxId;
+
+                      if (singleRaw) {
+                        try {
+                          const parsed = JSON.parse(singleRaw) as { sourceTrackId: string; fxId: TrackFxId };
+                          sourceTrackId = parsed.sourceTrackId;
+                          singleFxId = parsed.fxId;
+                        } catch {
+                          // Fallback to draggingFxSource
+                        }
+                      } else if (chainRaw) {
+                        try {
+                          const parsed = JSON.parse(chainRaw) as { sourceTrackId: string };
+                          sourceTrackId = parsed.sourceTrackId;
+                          singleFxId = undefined;
+                        } catch {
+                          // Fallback
+                        }
+                      }
+
+                      if (sourceTrackId && sourceTrackId !== track.id) {
+                        onCloneTrackFx(sourceTrackId, track.id, singleFxId);
+                      }
+                      return;
+                    }
                     if (hasAudioDrag(e)) {
                       void handleDropAudio(e, track.id, { forceZeroBeat: true });
                     }
                   }}
-                  className={`px-3 py-2 flex flex-col justify-between transition-colors cursor-pointer group ${
-                    isHeaderDropTarget
+                  className={`px-3 py-2 flex items-stretch gap-2 transition-colors cursor-pointer group ${
+                    isFxDropTarget
+                      ? 'bg-[#E88D3F]/20 ring-1 ring-inset ring-[#E88D3F]'
+                      : isHeaderDropTarget
                       ? 'bg-[#4FA686]/20 ring-1 ring-inset ring-[#4FA686]/80'
                       : isSelected
                       ? 'bg-[#222731]'
@@ -888,158 +953,196 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                   }`}
                   style={{ height: TRACK_HEIGHT }}
                 >
-                  {/* Row 1: Track color + icon + editable name + delete */}
-                  <div className="flex items-center justify-between gap-2 min-w-0">
-                    <div className="flex items-center gap-2 min-w-0 flex-1">
-                      <span
-                        className="w-2.5 h-2.5 rounded-[3px] shrink-0"
-                        style={{ backgroundColor: track.color }}
-                        aria-hidden="true"
-                      />
-                      {track.kind === 'instrument' ? (
-                        <Piano className="w-3.5 h-3.5 text-[#8E96A4] shrink-0" />
-                      ) : track.kind === 'dompicwave' ? (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectTrack(track.id);
-                            onOpenDompicWave?.(track.id);
-                          }}
-                          className="relative flex items-center justify-center w-5 h-5 rounded hover:bg-[#111317] shrink-0 transition-colors"
-                          title="Open DompicWAVE Synth"
-                          aria-label="Open DompicWAVE Synth"
-                        >
-                          <Waves className="w-3.5 h-3.5 text-[#EF4444]" />
-                        </button>
-                      ) : track.kind === 'sampler' ? (
-                        <LayoutGrid className="w-3.5 h-3.5 text-[#A76FF0] shrink-0" />
-                      ) : track.kind === 'audio' ? (
-                        <AudioWaveform className="w-3.5 h-3.5 text-[#4FA686] shrink-0" />
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectTrack(track.id);
-                            onOpenVstWindow?.(track.id);
-                          }}
-                          className="relative flex items-center justify-center w-5 h-5 rounded hover:bg-[#111317] shrink-0 transition-colors"
-                          title={
+                  {/* Left micro-column: Track Open/Icon button on top + Sparkles FX button directly underneath */}
+                  <div className="flex flex-col items-center justify-between shrink-0 py-0.5">
+                    {track.kind === 'instrument' ? (
+                      <div className="w-5 h-5 flex items-center justify-center">
+                        <Piano className="w-3.5 h-3.5 text-[#8E96A4]" />
+                      </div>
+                    ) : track.kind === 'dompicwave' ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectTrack(track.id);
+                          onOpenDompicWave?.(track.id);
+                        }}
+                        className="relative flex items-center justify-center w-5 h-5 rounded hover:bg-[#111317] shrink-0 transition-colors"
+                        title="Open DompicWAVE Synth"
+                        aria-label="Open DompicWAVE Synth"
+                      >
+                        <Waves className="w-3.5 h-3.5 text-[#EF4444]" />
+                      </button>
+                    ) : track.kind === 'sampler' ? (
+                      <div className="w-5 h-5 flex items-center justify-center">
+                        <LayoutGrid className="w-3.5 h-3.5 text-[#A76FF0]" />
+                      </div>
+                    ) : track.kind === 'audio' ? (
+                      <div className="w-5 h-5 flex items-center justify-center">
+                        <AudioWaveform className="w-3.5 h-3.5 text-[#4FA686]" />
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectTrack(track.id);
+                          onOpenVstWindow?.(track.id);
+                        }}
+                        className="relative flex items-center justify-center w-5 h-5 rounded hover:bg-[#111317] shrink-0 transition-colors"
+                        title={
+                          vstLoadStates?.[track.id]?.status === 'error'
+                            ? `VST failed to load: ${vstLoadStates[track.id]?.error || 'click to retry'}`
+                            : vstLoadStates?.[track.id]?.status === 'loading'
+                            ? `Loading ${track.vstPluginName || track.name}...`
+                            : `Open ${track.vstPluginName || track.name} floating window`
+                        }
+                        aria-label={`Open ${track.vstPluginName || track.name} window`}
+                      >
+                        <Plug
+                          className={`w-3.5 h-3.5 ${
                             vstLoadStates?.[track.id]?.status === 'error'
-                              ? `VST failed to load: ${vstLoadStates[track.id]?.error || 'click to retry'}`
+                              ? 'text-[#FCA5A5]'
                               : vstLoadStates?.[track.id]?.status === 'loading'
-                              ? `Loading ${track.vstPluginName || track.name}...`
-                              : `Open ${track.vstPluginName || track.name} floating window`
-                          }
-                          aria-label={`Open ${track.vstPluginName || track.name} window`}
-                        >
-                          <Plug
-                            className={`w-3.5 h-3.5 ${
-                              vstLoadStates?.[track.id]?.status === 'error'
-                                ? 'text-[#FCA5A5]'
-                                : vstLoadStates?.[track.id]?.status === 'loading'
-                                ? 'text-[#E88D3F] animate-pulse'
-                                : 'text-[#4FA686]'
-                            }`}
-                          />
-                        </button>
-                      )}
-
-                      {editingTrackId === track.id ? (
-                        <input
-                          type="text"
-                          value={nameDraft}
-                          autoFocus
-                          onChange={(e) => setNameDraft(e.target.value)}
-                          onBlur={commitTrackName}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') commitTrackName();
-                            if (e.key === 'Escape') setEditingTrackId(null);
-                          }}
-                          className="w-full bg-[#111317] border border-[#E88D3F] rounded px-1.5 py-0.5 text-xs text-[#ECEEF2] focus:outline-none"
-                          onClick={(e) => e.stopPropagation()}
+                              ? 'text-[#E88D3F] animate-pulse'
+                              : 'text-[#4FA686]'
+                          }`}
                         />
-                      ) : (
-                        <button
-                          type="button"
-                          onDoubleClick={(e) => {
-                            e.stopPropagation();
-                            startEditingTrackName(track);
-                          }}
-                          className="text-left text-[13px] font-medium text-[#ECEEF2] truncate hover:text-[#E88D3F] transition-colors"
-                          title="Double-click to rename"
-                        >
-                          {track.name}
-                        </button>
-                      )}
-                    </div>
+                      </button>
+                    )}
 
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        onDeleteTrack(track.id);
+                        onOpenTrackEffects(track.id);
                       }}
-                      className="opacity-0 group-hover:opacity-100 focus:opacity-100 w-6 h-6 flex items-center justify-center rounded text-[#8E96A4] hover:text-[#E56B6F] hover:bg-[#111317] transition-all shrink-0"
-                      title="Delete track"
-                      aria-label={`Delete ${track.name}`}
+                      className={`relative flex items-center justify-center w-5 h-5 rounded transition-colors ${
+                        isEffectsOpenForTrack
+                          ? 'bg-[#E88D3F]/25 text-[#E88D3F] ring-1 ring-[#E88D3F]/60'
+                          : fxCount > 0
+                          ? 'bg-[#111317] text-[#E88D3F] hover:bg-[#232834]'
+                          : 'text-[#8E96A4] hover:text-[#E88D3F] hover:bg-[#111317]'
+                      }`}
+                      title={
+                        fxCount > 0
+                          ? `Open Track Effects (${fxCount} active)`
+                          : 'Open Track Effects'
+                      }
+                      aria-label={`Open Track Effects for ${track.name}`}
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Sparkles className="w-3.5 h-3.5" />
+                      {fxCount > 0 && (
+                        <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-[#E88D3F]" />
+                      )}
                     </button>
                   </div>
 
-                  {/* Row 2: Mute / Solo / Volume */}
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1 shrink-0">
+                  {/* Right column: Row 1 (color + name + delete) & Row 2 (M / S / Volume) */}
+                  <div className="flex-1 min-w-0 flex flex-col justify-between">
+                    <div className="flex items-center justify-between gap-1.5 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                        <span
+                          className="w-2.5 h-2.5 rounded-[3px] shrink-0"
+                          style={{ backgroundColor: track.color }}
+                          aria-hidden="true"
+                        />
+
+                        {editingTrackId === track.id ? (
+                          <input
+                            type="text"
+                            value={nameDraft}
+                            autoFocus
+                            onChange={(e) => setNameDraft(e.target.value)}
+                            onBlur={commitTrackName}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') commitTrackName();
+                              if (e.key === 'Escape') setEditingTrackId(null);
+                            }}
+                            className="w-full bg-[#111317] border border-[#E88D3F] rounded px-1.5 py-0.5 text-xs text-[#ECEEF2] focus:outline-none"
+                            onClick={(e) => e.stopPropagation()}
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              startEditingTrackName(track);
+                            }}
+                            className="text-left text-[13px] font-medium text-[#ECEEF2] truncate hover:text-[#E88D3F] transition-colors"
+                            title="Double-click to rename"
+                          >
+                            {track.name}
+                          </button>
+                        )}
+                      </div>
+
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          onUpdateTrack(track.id, { muted: !track.muted });
+                          onDeleteTrack(track.id);
                         }}
-                        className={`w-6 h-5 rounded text-[11px] font-semibold transition-colors ${
-                          track.muted
-                            ? 'bg-[#D97706] text-[#111317]'
-                            : 'bg-[#111317] text-[#8E96A4] hover:text-[#ECEEF2]'
-                        }`}
-                        title="Mute"
+                        className="opacity-0 group-hover:opacity-100 focus:opacity-100 w-6 h-6 flex items-center justify-center rounded text-[#8E96A4] hover:text-[#E56B6F] hover:bg-[#111317] transition-all shrink-0"
+                        title="Delete track"
+                        aria-label={`Delete ${track.name}`}
                       >
-                        M
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onUpdateTrack(track.id, { solo: !track.solo });
-                        }}
-                        className={`w-6 h-5 rounded text-[11px] font-semibold transition-colors ${
-                          track.solo
-                            ? 'bg-[#4E8CC7] text-[#111317]'
-                            : 'bg-[#111317] text-[#8E96A4] hover:text-[#ECEEF2]'
-                        }`}
-                        title="Solo"
-                      >
-                        S
+                        <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
 
-                    <div className="flex items-center gap-1.5 flex-1 min-w-0 justify-end" onClick={(e) => e.stopPropagation()}>
-                      {track.muted ? (
-                        <VolumeX className="w-3 h-3 text-[#8E96A4] shrink-0" />
-                      ) : (
-                        <Volume2 className="w-3 h-3 text-[#8E96A4] shrink-0" />
-                      )}
-                      <input
-                        type="range"
-                        min={0}
-                        max={1}
-                        step={0.01}
-                        value={track.volume}
-                        onChange={(e) => onUpdateTrack(track.id, { volume: Number(e.target.value) })}
-                        className="studio-slider w-20"
-                        aria-label={`${track.name} volume`}
-                      />
+                    {/* Row 2: Mute / Solo / Volume */}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onUpdateTrack(track.id, { muted: !track.muted });
+                          }}
+                          className={`w-6 h-5 rounded text-[11px] font-semibold transition-colors ${
+                            track.muted
+                              ? 'bg-[#D97706] text-[#111317]'
+                              : 'bg-[#111317] text-[#8E96A4] hover:text-[#ECEEF2]'
+                          }`}
+                          title="Mute"
+                        >
+                          M
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onUpdateTrack(track.id, { solo: !track.solo });
+                          }}
+                          className={`w-6 h-5 rounded text-[11px] font-semibold transition-colors ${
+                            track.solo
+                              ? 'bg-[#4E8CC7] text-[#111317]'
+                              : 'bg-[#111317] text-[#8E96A4] hover:text-[#ECEEF2]'
+                          }`}
+                          title="Solo"
+                        >
+                          S
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-1 flex-1 min-w-0 justify-end" onClick={(e) => e.stopPropagation()}>
+                        {track.muted ? (
+                          <VolumeX className="w-3 h-3 text-[#8E96A4] shrink-0" />
+                        ) : (
+                          <Volume2 className="w-3 h-3 text-[#8E96A4] shrink-0" />
+                        )}
+                        <input
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.01}
+                          value={track.volume}
+                          onChange={(e) => onUpdateTrack(track.id, { volume: Number(e.target.value) })}
+                          className="studio-slider w-16"
+                          aria-label={`${track.name} volume`}
+                        />
+                      </div>
                     </div>
                   </div>
                 </div>

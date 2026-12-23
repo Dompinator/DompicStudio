@@ -6,6 +6,11 @@ import {
   DompicWaveTheme,
   normalizeDompicWaveParams,
 } from '../types/dompicWave';
+import {
+  TrackFxParams,
+  TrackFxPresetDef,
+  normalizeTrackFxParams,
+} from '../types/trackFx';
 import { buildDompicWaveStandaloneHtml } from './dompicWaveStandaloneHtml';
 
 export interface DompicLibraryStatus {
@@ -15,6 +20,7 @@ export interface DompicLibraryStatus {
   presetsDir: string | null;
   wavetablesDir: string | null;
   standaloneDir: string | null;
+  effectsDir: string | null;
   suggestedParentDir: string;
 }
 
@@ -24,6 +30,7 @@ interface TauriInternals {
 
 const LS_PRESETS_KEY = 'dompicwave_user_presets_v1';
 const LS_WAVETABLES_KEY = 'dompicwave_user_wavetables_v1';
+const LS_TRACK_FX_KEY = 'dompicstudio_track_fx_presets_v1';
 
 const LS_THEME_KEY = 'dompicwave_theme_v1';
 
@@ -47,6 +54,7 @@ export async function getDompicLibraryStatus(): Promise<DompicLibraryStatus> {
       presetsDir: null,
       wavetablesDir: null,
       standaloneDir: null,
+      effectsDir: null,
       suggestedParentDir: '',
     };
   }
@@ -70,6 +78,7 @@ export async function setDompicLibraryRoot(folderPath: string): Promise<DompicLi
       presetsDir: null,
       wavetablesDir: null,
       standaloneDir: null,
+      effectsDir: null,
       suggestedParentDir: '',
     };
   }
@@ -223,6 +232,83 @@ export async function deleteUserWavetable(name: string): Promise<void> {
   const existing = await listUserWavetables();
   const filtered = existing.filter((w) => w.name.toLowerCase() !== name.trim().toLowerCase());
   localStorage.setItem(LS_WAVETABLES_KEY, JSON.stringify(filtered));
+}
+
+export async function listUserTrackFxPresets(): Promise<TrackFxPresetDef[]> {
+  const invoke = getTauriInvoke();
+  if (invoke) {
+    try {
+      const rawList = (await invoke('dompic_list_track_fx_presets')) as string[];
+      const parsed: TrackFxPresetDef[] = [];
+      for (const raw of rawList) {
+        try {
+          const obj = JSON.parse(raw) as Partial<TrackFxParams> & {
+            name?: string;
+            fx?: Partial<TrackFxParams>;
+          };
+          const fxObj = obj.fx ? normalizeTrackFxParams(obj.fx) : normalizeTrackFxParams(obj);
+          const name = (obj.name || 'Custom FX Chain').trim();
+          parsed.push({ name, fx: fxObj, source: 'user' });
+        } catch {
+          // Ignore malformed preset file
+        }
+      }
+      return parsed.sort((a, b) => a.name.localeCompare(b.name));
+    } catch {
+      return [];
+    }
+  }
+
+  try {
+    const raw = localStorage.getItem(LS_TRACK_FX_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw) as Array<{ name: string; fx: Partial<TrackFxParams> }>;
+    return arr
+      .map((item) => ({
+        name: item.name,
+        fx: normalizeTrackFxParams(item.fx),
+        source: 'user' as const,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch {
+    return [];
+  }
+}
+
+export async function saveUserTrackFxPreset(name: string, fx: TrackFxParams): Promise<void> {
+  const cleanName = name.trim() || 'Custom FX Chain';
+  const normalized = normalizeTrackFxParams(fx);
+  const payload = { name: cleanName, fx: normalized };
+  const invoke = getTauriInvoke();
+  if (invoke) {
+    await invoke('dompic_save_track_fx_preset', {
+      name: cleanName,
+      jsonContent: JSON.stringify(payload, null, 2),
+    });
+    return;
+  }
+
+  const existing = await listUserTrackFxPresets();
+  const filtered = existing.filter((p) => p.name.toLowerCase() !== cleanName.toLowerCase());
+  filtered.push({ name: cleanName, fx: normalized, source: 'user' });
+  localStorage.setItem(
+    LS_TRACK_FX_KEY,
+    JSON.stringify(filtered.map((p) => ({ name: p.name, fx: p.fx })))
+  );
+}
+
+export async function deleteUserTrackFxPreset(name: string): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (invoke) {
+    await invoke('dompic_delete_track_fx_preset', { name });
+    return;
+  }
+  const existing = await listUserTrackFxPresets();
+  const filtered = existing.filter((p) => p.name.toLowerCase() !== name.trim().toLowerCase());
+  localStorage.setItem(
+    LS_TRACK_FX_KEY,
+    JSON.stringify(filtered.map((p) => ({ name: p.name, fx: p.fx })))
+  );
 }
 
 export async function loadDompicWaveTheme(): Promise<DompicWaveTheme> {

@@ -1,6 +1,5 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Pencil } from 'lucide-react';
-import { dompicModRuntime } from '../../audio/dompicModRuntime';
 import {
   CustomWavetableDef,
   DompicModRoute,
@@ -13,6 +12,7 @@ import {
   getOscWavetableLabel,
 } from '../../types/dompicWave';
 import { useDompicWaveUi } from './DompicWaveContext';
+import { ModSlider } from './ModSlider';
 import { RotaryKnob } from './RotaryKnob';
 
 interface OscillatorCardProps {
@@ -54,38 +54,17 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
   onDropModSource,
   onRemoveMod,
 }) => {
-  const { trackId, params, bpm, theme } = useDompicWaveUi();
+  const { theme } = useDompicWaveUi();
+  const [isPitchModOver, setIsPitchModOver] = useState(false);
   const oscNum = index + 1;
   const prefix = `osc${oscNum}` as 'osc1' | 'osc2' | 'osc3';
   const waveBoxRef = useRef<HTMLDivElement>(null);
-  const wtModIndicatorRef = useRef<HTMLDivElement>(null);
   const accent = theme.buttonAccent;
 
   const wtTargetId = `${prefix}.wtPos` as DompicModTargetId;
   const pitchTargetId = `${prefix}.pitchSemis` as DompicModTargetId;
-  const hasWtMod = mods.some((m) => m.target === wtTargetId);
-  const hasPitchMod = mods.some((m) => m.target === pitchTargetId);
-
-  // Live animated marker on the vertical wavetable slider when modulated
-  useEffect(() => {
-    if (!hasWtMod || !trackId || !params) {
-      if (wtModIndicatorRef.current) wtModIndicatorRef.current.style.opacity = '0';
-      return;
-    }
-    let rafId = 0;
-    const tick = () => {
-      const el = wtModIndicatorRef.current;
-      if (el) {
-        const delta = dompicModRuntime.computeTargetModDelta(wtTargetId, params, trackId, bpm);
-        const effPos = Math.max(0, Math.min(1, osc.wtPos + delta));
-        el.style.opacity = '1';
-        el.style.bottom = `${Math.max(2, Math.min(94, effPos * 100))}%`;
-      }
-      rafId = window.requestAnimationFrame(tick);
-    };
-    rafId = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(rafId);
-  }, [hasWtMod, trackId, params, bpm, osc.wtPos, wtTargetId]);
+  const pitchMods = mods.filter((m) => m.target === pitchTargetId);
+  const hasPitchMod = pitchMods.length > 0;
 
   const wavePath = useMemo(() => {
     const w = 220;
@@ -237,22 +216,39 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
         style={{ borderColor: theme.borderColor }}
       >
         <div
-          className="border rounded px-1.5 py-0.5 flex items-center justify-between text-[11px] font-mono tabular-nums relative"
+          className="border rounded px-1.5 py-0.5 flex items-center justify-between text-[11px] font-mono tabular-nums relative transition-shadow"
           style={{
             backgroundColor: theme.bgDeep,
-            borderColor: hasPitchMod ? theme.modColor : theme.borderColor,
+            borderColor: isPitchModOver || hasPitchMod ? theme.modColor : theme.borderColor,
+            boxShadow: isPitchModOver
+              ? `0 0 0 2px ${theme.modColor}, 0 0 8px ${theme.modColor}`
+              : draggingModSource
+              ? `0 0 0 1px ${theme.modColor}`
+              : undefined,
           }}
           data-mod-target={pitchTargetId}
           onDragOver={(e) => {
-            if (!draggingModSource) return;
+            if (!draggingModSource && !e.dataTransfer.types.includes('text/dompic-mod')) return;
             e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+            setIsPitchModOver(true);
           }}
+          onDragLeave={() => setIsPitchModOver(false)}
           onDrop={(e) => {
-            if (!draggingModSource) return;
             e.preventDefault();
-            onDropModSource(draggingModSource, pitchTargetId);
+            setIsPitchModOver(false);
+            const src = (e.dataTransfer.getData('text/dompic-mod') || draggingModSource) as
+              | DompicModSourceId
+              | '';
+            if (src) onDropModSource(src, pitchTargetId);
           }}
-          title="Pitch semitones (-24..+24) · Drag LFO/ENV onto pitch for vibrato or pitch drops"
+          onContextMenu={(e) => {
+            if (hasPitchMod) {
+              e.preventDefault();
+              onRemoveMod(pitchMods[pitchMods.length - 1].id);
+            }
+          }}
+          title="Pitch semitones (-24..+24) · Drag LFO/ENV onto pitch for vibrato (Right-click to clear)"
         >
           <span
             onPointerDown={(e) =>
@@ -413,56 +409,31 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
           </div>
         </div>
 
-        {/* Vertical Wavetable Frame Slider + Live Mod Marker */}
-        <div
-          className="w-3.5 border rounded relative flex flex-col justify-end overflow-hidden cursor-ns-resize"
-          style={{
-            backgroundColor: theme.bgDeep,
-            borderColor: hasWtMod ? theme.modColor : theme.borderColor,
-          }}
-          data-mod-target={wtTargetId}
-          onDragOver={(e) => {
-            if (!draggingModSource) return;
-            e.preventDefault();
-          }}
-          onDrop={(e) => {
-            if (!draggingModSource) return;
-            e.preventDefault();
-            onDropModSource(draggingModSource, wtTargetId);
-          }}
-          onPointerDown={(e) => {
-            if (e.button !== 0) return;
-            const rect = e.currentTarget.getBoundingClientRect();
-            const update = (clientY: number) => {
-              const frac = 1 - (clientY - rect.top) / rect.height;
-              onChange({
-                wavetableId: 'basic',
-                wavetableName: 'Basic Shapes',
-                customWave: undefined,
-                wtPos: Math.max(0, Math.min(1, frac)),
-              });
-            };
-            update(e.clientY);
-            const onMove = (ev: PointerEvent) => update(ev.clientY);
-            const onUp = () => {
-              window.removeEventListener('pointermove', onMove);
-              window.removeEventListener('pointerup', onUp);
-            };
-            window.addEventListener('pointermove', onMove);
-            window.addEventListener('pointerup', onUp);
-          }}
-          title={`Wavetable Position: ${Math.round(osc.wtPos * 100)}%`}
-        >
-          <div
-            className="w-full transition-all duration-75"
-            style={{ height: `${Math.max(4, osc.wtPos * 100)}%`, backgroundColor: accent }}
-          />
-          <div
-            ref={wtModIndicatorRef}
-            className="absolute left-0 right-0 h-1 pointer-events-none"
-            style={{ backgroundColor: theme.modColor, opacity: 0, boxShadow: `0 0 6px ${theme.modColor}` }}
-          />
-        </div>
+        {/* Vertical Wavetable Frame Slider (Accepts Macro/LFO/ENV/Rand/Vel drops) */}
+        <ModSlider
+          orientation="vertical"
+          label="WAVETABLE"
+          value={osc.wtPos}
+          min={0}
+          max={1}
+          defaultValue={0.5}
+          accentColor={accent}
+          className="w-3.5 rounded shrink-0"
+          formatValue={(v) => `${Math.round(v * 100)}%`}
+          onChange={(wtPos) =>
+            onChange({
+              wavetableId: 'basic',
+              wavetableName: 'Basic Shapes',
+              customWave: undefined,
+              wtPos,
+            })
+          }
+          modTargetId={wtTargetId}
+          activeMods={mods}
+          draggingModSource={draggingModSource}
+          onDropModSource={onDropModSource}
+          onRemoveMod={onRemoveMod}
+        />
       </div>
 
       {/* Right Unison, Phase & Warp Controls */}

@@ -1,6 +1,5 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { dompicModRuntime } from '../../audio/dompicModRuntime';
 import {
   DompicFilterParams,
   DompicFilterType,
@@ -9,6 +8,7 @@ import {
   DompicModTargetId,
 } from '../../types/dompicWave';
 import { useDompicWaveUi } from './DompicWaveContext';
+import { ModSlider } from './ModSlider';
 import { RotaryKnob } from './RotaryKnob';
 
 interface FilterCardProps {
@@ -38,36 +38,16 @@ export const FilterCard: React.FC<FilterCardProps> = ({
   onDropModSource,
   onRemoveMod,
 }) => {
-  const { trackId, params, bpm, theme } = useDompicWaveUi();
+  const { theme } = useDompicWaveUi();
+  const [isGraphModOver, setIsGraphModOver] = useState(false);
   const num = index + 1;
   const prefix = index === 0 ? 'filter1' : 'filter2';
   const accent = theme.filterColor;
-  const modCutoffMarkerRef = useRef<HTMLDivElement>(null);
 
   const cutoffTargetId = `${prefix}.cutoff` as DompicModTargetId;
-  const hasCutoffMod = mods.some((m) => m.target === cutoffTargetId);
+  const resTargetId = `${prefix}.resonance` as DompicModTargetId;
+  const cutoffMods = mods.filter((m) => m.target === cutoffTargetId);
   const cutoffNorm = Math.log(Math.max(20, filter.cutoffHz) / 20) / Math.log(20000 / 20);
-
-  // Live animated cutoff marker on Filter horizontal slider when modulated
-  useEffect(() => {
-    if (!hasCutoffMod || !trackId || !params) {
-      if (modCutoffMarkerRef.current) modCutoffMarkerRef.current.style.opacity = '0';
-      return;
-    }
-    let rafId = 0;
-    const tick = () => {
-      const el = modCutoffMarkerRef.current;
-      if (el) {
-        const delta = dompicModRuntime.computeTargetModDelta(cutoffTargetId, params, trackId, bpm);
-        const effNorm = Math.max(0, Math.min(1, cutoffNorm + delta * 0.65));
-        el.style.opacity = '1';
-        el.style.left = `calc(${(effNorm * 100).toFixed(1)}% - 2px)`;
-      }
-      rafId = window.requestAnimationFrame(tick);
-    };
-    rafId = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(rafId);
-  }, [hasCutoffMod, trackId, params, bpm, cutoffNorm, cutoffTargetId]);
 
   const responseCurve = useMemo(() => {
     const w = 240;
@@ -117,6 +97,11 @@ export const FilterCard: React.FC<FilterCardProps> = ({
   };
 
   const handleGraphDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button === 2 && cutoffMods.length > 0) {
+      e.preventDefault();
+      onRemoveMod(cutoffMods[cutoffMods.length - 1].id);
+      return;
+    }
     if (e.button !== 0) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const apply = (clientX: number, clientY: number) => {
@@ -191,93 +176,102 @@ export const FilterCard: React.FC<FilterCardProps> = ({
         </div>
       </div>
 
-      {/* Horizontal Cutoff Slider Bar + Live Animated Mod Marker */}
-      <div
-        className="h-2.5 border rounded-full relative cursor-ew-resize overflow-hidden"
-        style={{
-          backgroundColor: theme.bgDeep,
-          borderColor: hasCutoffMod ? theme.modColor : theme.borderColor,
-        }}
-        data-mod-target={cutoffTargetId}
-        onDragOver={(e) => {
-          if (!draggingModSource) return;
-          e.preventDefault();
-        }}
-        onDrop={(e) => {
-          if (!draggingModSource) return;
-          e.preventDefault();
-          onDropModSource(draggingModSource, cutoffTargetId);
-        }}
-        onPointerDown={(e) => {
-          if (e.button !== 0) return;
-          const rect = e.currentTarget.getBoundingClientRect();
-          const update = (clientX: number) => {
-            const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-            onChange({ cutoffHz: Math.round(20 * Math.pow(20000 / 20, nx)) });
-          };
-          update(e.clientX);
-          const onMove = (ev: PointerEvent) => update(ev.clientX);
-          const onUp = () => {
-            window.removeEventListener('pointermove', onMove);
-            window.removeEventListener('pointerup', onUp);
-          };
-          window.addEventListener('pointermove', onMove);
-          window.addEventListener('pointerup', onUp);
-        }}
-        title={`Cutoff: ${freqLabel} · Drag any modulator here`}
-      >
-        <div
-          className="h-full rounded-full"
-          style={{
-            width: `${Math.max(4, cutoffNorm * 100)}%`,
-            backgroundColor: filter.enabled ? accent : '#475569',
-          }}
-        />
-        <div
-          ref={modCutoffMarkerRef}
-          className="absolute top-0 bottom-0 w-1 rounded-full pointer-events-none"
-          style={{
-            backgroundColor: theme.modColor,
-            opacity: 0,
-            boxShadow: `0 0 6px ${theme.modColor}`,
-          }}
-        />
-      </div>
+      {/* Horizontal Cutoff Slider Bar (Accepts Macro/LFO/ENV/Rand/Vel drops) */}
+      <ModSlider
+        orientation="horizontal"
+        label="CUTOFF"
+        value={filter.cutoffHz}
+        min={20}
+        max={20000}
+        defaultValue={index === 0 ? 12000 : 1800}
+        logarithmic
+        modScale={0.65}
+        accentColor={filter.enabled ? accent : '#475569'}
+        className="h-2.5 rounded-full"
+        formatValue={() => freqLabel}
+        onChange={(hz) => onChange({ cutoffHz: Math.round(hz) })}
+        modTargetId={cutoffTargetId}
+        activeMods={mods}
+        draggingModSource={draggingModSource}
+        onDropModSource={onDropModSource}
+        onRemoveMod={onRemoveMod}
+      />
 
-      {/* Interactive Filter Graph */}
-      <div
-        onPointerDown={handleGraphDrag}
-        data-mod-target={cutoffTargetId}
-        onDragOver={(e) => {
-          if (!draggingModSource) return;
-          e.preventDefault();
-        }}
-        onDrop={(e) => {
-          if (!draggingModSource) return;
-          e.preventDefault();
-          onDropModSource(draggingModSource, cutoffTargetId);
-        }}
-        className="h-[68px] border rounded relative cursor-crosshair overflow-hidden"
-        style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
-        title="Drag horizontally for Cutoff, vertically for Resonance"
-      >
-        <svg viewBox="0 0 240 84" preserveAspectRatio="none" className="w-full h-full">
-          <line x1={0} y1={38} x2={240} y2={38} stroke={theme.borderColor} strokeWidth={0.9} opacity={0.7} />
-          <path
-            d={responseCurve.fillPath}
-            fill={filter.enabled ? accent : '#475569'}
-            fillOpacity={filter.enabled ? 0.25 : 0.08}
-          />
-          <path
-            d={responseCurve.linePath}
-            fill="none"
-            stroke={filter.enabled ? accent : '#475569'}
-            strokeWidth={2}
-          />
-        </svg>
-        <span className="absolute top-1 right-1.5 text-[9px] font-mono tabular-nums text-[#94A3B8]">
-          {freqLabel}
-        </span>
+      {/* Interactive Filter Graph + Right-Side Vertical Resonance Slider */}
+      <div className="flex items-stretch gap-1.5">
+        <div
+          onPointerDown={handleGraphDrag}
+          data-mod-target={cutoffTargetId}
+          onDragOver={(e) => {
+            if (!draggingModSource && !e.dataTransfer.types.includes('text/dompic-mod')) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+            setIsGraphModOver(true);
+          }}
+          onDragLeave={() => setIsGraphModOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsGraphModOver(false);
+            const src = (e.dataTransfer.getData('text/dompic-mod') || draggingModSource) as
+              | DompicModSourceId
+              | '';
+            if (src) onDropModSource(src, cutoffTargetId);
+          }}
+          onContextMenu={(e) => {
+            if (cutoffMods.length > 0) {
+              e.preventDefault();
+              onRemoveMod(cutoffMods[cutoffMods.length - 1].id);
+            }
+          }}
+          className="flex-1 h-[68px] border rounded relative cursor-crosshair overflow-hidden"
+          style={{
+            backgroundColor: theme.bgDeep,
+            borderColor: isGraphModOver ? theme.modColor : theme.borderColor,
+            boxShadow: isGraphModOver ? `0 0 0 1px ${theme.modColor}` : undefined,
+          }}
+          title="Drag horizontally for Cutoff, vertically for Resonance · Drop modulators here"
+        >
+          <svg
+            viewBox="0 0 240 84"
+            preserveAspectRatio="none"
+            className="w-full h-full pointer-events-none"
+          >
+            <line x1={0} y1={38} x2={240} y2={38} stroke={theme.borderColor} strokeWidth={0.9} opacity={0.7} />
+            <path
+              d={responseCurve.fillPath}
+              fill={filter.enabled ? accent : '#475569'}
+              fillOpacity={filter.enabled ? 0.25 : 0.08}
+            />
+            <path
+              d={responseCurve.linePath}
+              fill="none"
+              stroke={filter.enabled ? accent : '#475569'}
+              strokeWidth={2}
+            />
+          </svg>
+          <span className="pointer-events-none absolute top-1 right-1.5 text-[9px] font-mono tabular-nums text-[#94A3B8]">
+            {freqLabel}
+          </span>
+        </div>
+
+        {/* Vertical Resonance Slider (Vital-style right side of filter display) */}
+        <ModSlider
+          orientation="vertical"
+          label="RESONANCE"
+          value={filter.resonance}
+          min={0}
+          max={1}
+          defaultValue={index === 0 ? 0.12 : 0.25}
+          accentColor={filter.enabled ? accent : '#475569'}
+          className="w-3.5 h-[68px] rounded shrink-0"
+          formatValue={(v) => `${Math.round(v * 100)}%`}
+          onChange={(res) => onChange({ resonance: res })}
+          modTargetId={resTargetId}
+          activeMods={mods}
+          draggingModSource={draggingModSource}
+          onDropModSource={onDropModSource}
+          onRemoveMod={onRemoveMod}
+        />
       </div>
 
       {/* Bottom Source Toggles + Drive / Mix / KeyTrk Knobs */}

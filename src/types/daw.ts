@@ -3,8 +3,14 @@ import {
   createDefaultDompicWaveParams,
   normalizeDompicWaveParams,
 } from './dompicWave';
+import {
+  TrackFxParams,
+  createDefaultTrackFxParams,
+  normalizeTrackFxParams,
+} from './trackFx';
 
 export * from './dompicWave';
+export * from './trackFx';
 
 export type TrackKind = 'instrument' | 'vst' | 'audio' | 'sampler' | 'dompicwave';
 
@@ -130,7 +136,7 @@ export function getInstrumentMeta(id: string): InstrumentPresetMeta {
   return INSTRUMENT_CATEGORIES[0].items[0];
 }
 
-export type BottomDockTab = 'instrument' | 'midi';
+export type BottomDockTab = 'instrument' | 'midi' | 'effects';
 
 export interface MidiNote {
   id: string;
@@ -253,6 +259,7 @@ export interface Track {
   pianoParams: PianoParams;
   vstParams: VstPreviewParams;
   dompicWaveParams?: DompicWaveParams;
+  fx?: TrackFxParams;
   clips: MidiClip[];
   audioClips?: AudioClip[];
   samplerPads?: SamplerPad[];
@@ -262,6 +269,10 @@ export function getTrackDompicWaveParams(track: Track): DompicWaveParams {
   return track.dompicWaveParams
     ? normalizeDompicWaveParams(track.dompicWaveParams)
     : createDefaultDompicWaveParams();
+}
+
+export function getTrackFxParams(track: Track): TrackFxParams {
+  return track.fx ? normalizeTrackFxParams(track.fx) : createDefaultTrackFxParams();
 }
 
 export interface DawState {
