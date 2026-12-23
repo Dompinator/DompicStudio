@@ -1,4 +1,12 @@
-export type TrackKind = 'instrument' | 'vst' | 'audio' | 'sampler';
+import {
+  DompicWaveParams,
+  createDefaultDompicWaveParams,
+  normalizeDompicWaveParams,
+} from './dompicWave';
+
+export * from './dompicWave';
+
+export type TrackKind = 'instrument' | 'vst' | 'audio' | 'sampler' | 'dompicwave';
 
 export type InstrumentCategoryId =
   | 'piano'
@@ -244,9 +252,16 @@ export interface Track {
   vstPluginPath?: string;
   pianoParams: PianoParams;
   vstParams: VstPreviewParams;
+  dompicWaveParams?: DompicWaveParams;
   clips: MidiClip[];
   audioClips?: AudioClip[];
   samplerPads?: SamplerPad[];
+}
+
+export function getTrackDompicWaveParams(track: Track): DompicWaveParams {
+  return track.dompicWaveParams
+    ? normalizeDompicWaveParams(track.dompicWaveParams)
+    : createDefaultDompicWaveParams();
 }
 
 export interface DawState {

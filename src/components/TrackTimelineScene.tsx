@@ -10,6 +10,7 @@ import {
   Repeat,
   AudioWaveform,
   LayoutGrid,
+  Waves,
 } from 'lucide-react';
 import {
   AudioClip,
@@ -57,6 +58,7 @@ interface TrackTimelineSceneProps {
   onSelectClip: (trackId: string, clipId: string, openMidi?: boolean) => void;
   onSelectClips: (clipIds: string[], primaryTrackId?: string, primaryClipId?: string) => void;
   onAddInstrumentTrack: () => void;
+  onAddDompicWaveTrack: () => void;
   onAddSamplerTrack: () => void;
   onAddSoundTrack: () => void;
   onOpenAddVstModal: () => void;
@@ -81,6 +83,7 @@ interface TrackTimelineSceneProps {
   onSeekBeat: (beat: number) => void;
   vstLoadStates?: Record<string, { status: 'loading' | 'loaded' | 'error'; error?: string }>;
   onOpenVstWindow?: (trackId: string) => void;
+  onOpenDompicWave?: (trackId: string) => void;
   externalAudioDropTarget?: string | 'new' | null;
 }
 
@@ -172,6 +175,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   onSelectClip,
   onSelectClips,
   onAddInstrumentTrack,
+  onAddDompicWaveTrack,
   onAddSamplerTrack,
   onAddSoundTrack,
   onOpenAddVstModal,
@@ -194,6 +198,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   onSeekBeat,
   vstLoadStates,
   onOpenVstWindow,
+  onOpenDompicWave,
   externalAudioDropTarget = null,
 }) => {
   const [beatWidth, setBeatWidth] = useState(DEFAULT_BEAT_WIDTH);
@@ -798,6 +803,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
             onClose={() => setAddMenuOpen(false)}
             vstLibrary={vstLibrary}
             onAddInstrument={onAddInstrumentTrack}
+            onAddDompicWave={onAddDompicWaveTrack}
             onAddSamplerTrack={onAddSamplerTrack}
             onAddSoundTrack={onAddSoundTrack}
             onOpenAddVstModal={onOpenAddVstModal}
@@ -892,6 +898,20 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                       />
                       {track.kind === 'instrument' ? (
                         <Piano className="w-3.5 h-3.5 text-[#8E96A4] shrink-0" />
+                      ) : track.kind === 'dompicwave' ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectTrack(track.id);
+                            onOpenDompicWave?.(track.id);
+                          }}
+                          className="relative flex items-center justify-center w-5 h-5 rounded hover:bg-[#111317] shrink-0 transition-colors"
+                          title="Open DompicWAVE Synth"
+                          aria-label="Open DompicWAVE Synth"
+                        >
+                          <Waves className="w-3.5 h-3.5 text-[#EF4444]" />
+                        </button>
                       ) : track.kind === 'sampler' ? (
                         <LayoutGrid className="w-3.5 h-3.5 text-[#A76FF0] shrink-0" />
                       ) : track.kind === 'audio' ? (

@@ -5,6 +5,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -90,6 +91,12 @@ struct OfflineNoteEvent
     bool isNoteOn = false;
 };
 
+struct TrackSequenceData
+{
+    juce::String trackId;
+    std::vector<OfflineNoteEvent> events;
+};
+
 struct TrackSlot
 {
     juce::String trackId;
@@ -99,8 +106,11 @@ struct TrackSlot
     std::unique_ptr<PluginEditorWindow> editorWindow;
     juce::Point<int> lastWindowPos { -1, -1 };
     juce::MidiBuffer pendingMidi;
-    std::vector<TimedMidiEvent> scheduledMidi; // guarded by midiLock
-    std::set<int> activeNotes; // (channel << 8) | pitch, guarded by midiLock
+    std::vector<TimedMidiEvent> scheduledMidi; // guarded by midiLock (used for live audition / legacy clients)
+    std::vector<OfflineNoteEvent> sequenceEvents; // sorted chronologically, guarded by midiLock
+    std::set<int> activeNotes; // live/manual notes: (channel << 8) | pitch, guarded by midiLock
+    std::set<int> activeSeqNotes; // sequencer notes currently sounding, guarded by midiLock
+    bool sequenceNeedsNoteFlush = false; // guarded by midiLock
     juce::CriticalSection midiLock;
     std::atomic<float> volume { 0.8f };
     std::atomic<bool> muted { false };
@@ -115,6 +125,7 @@ public:
 
     juce::String getAudioDeviceName() const;
     double getSampleRate() const { return currentSampleRate.load(); }
+    int getBufferSize() const { return currentBlockSize.load(); }
 
     std::vector<ScannedPluginInfo> scanStandardVst3Folders();
     std::vector<LoadedTrackInfo> getLoadedTracks() const;
@@ -140,6 +151,13 @@ public:
     void setTrackVolume (const juce::String& trackId, float volume, bool muted);
     void pushMidiNote (const juce::String& trackId, int note, int velocity, bool isNoteOn, int channel, double delayMs = 0.0);
     void setTransport (bool playing, double bpm, double positionBeats);
+    void setTransportExtended (bool playing,
+                               double bpm,
+                               double positionBeats,
+                               bool loopEnabled,
+                               double loopStartBeat,
+                               double loopEndBeat);
+    void syncTrackSequences (const std::vector<TrackSequenceData>& sequences);
     bool renderTrackOffline (const juce::String& trackId,
                              double bpm,
                              double durationSec,
@@ -168,17 +186,22 @@ private:
         {
             PositionInfo info;
             const bool playing = owner.transportPlaying.load();
+            const bool looping = owner.transportLoopEnabled.load();
             const double bpm = juce::jlimit (40.0, 240.0, owner.transportBpm.load());
             const double beats = juce::jmax (0.0, owner.transportBeats.load());
+            const double loopStart = juce::jmax (0.0, owner.transportLoopStartBeat.load());
+            const double loopEnd = juce::jmax (loopStart + 0.25, owner.transportLoopEndBeat.load());
             const double sr = owner.currentSampleRate.load() > 1000.0 ? owner.currentSampleRate.load() : 48000.0;
             const int64_t samples = owner.transportSamples.load();
 
             info.setIsPlaying (playing);
+            info.setIsLooping (looping);
             info.setBpm (bpm);
             info.setPpqPosition (beats);
             info.setPpqPositionOfLastBarStart (std::floor (beats / 4.0) * 4.0);
+            info.setLoopPoints (LoopPoints { loopStart, loopEnd });
             info.setTimeInSamples (samples);
-            info.setTimeInSeconds (samples / sr);
+            info.setTimeInSeconds ((double) samples / sr);
             info.setTimeSignature (TimeSignature { 4, 4 });
             return info;
         }
@@ -199,11 +222,15 @@ private:
     juce::MidiBuffer audioBlockMidi;
     std::vector<TimedMidiEvent> dueMidiScratch;
     std::atomic<double> currentSampleRate { 48000.0 };
-    std::atomic<int> currentBlockSize { 512 };
+    std::atomic<int> currentBlockSize { 960 };
     std::atomic<bool> transportPlaying { false };
+    std::atomic<bool> transportLoopEnabled { false };
+    std::atomic<double> transportLoopStartBeat { 0.0 };
+    std::atomic<double> transportLoopEndBeat { 16.0 };
     std::atomic<double> transportBpm { 120.0 };
     std::atomic<double> transportBeats { 0.0 };
     std::atomic<int64_t> transportSamples { 0 };
+    bool wasPlayingInAudioCallback = false;
     std::atomic<bool> offlineRendering { false };
     std::atomic<int> activeAudioCallbacks { 0 };
 };

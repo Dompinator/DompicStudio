@@ -9,6 +9,8 @@ interface PlayablePianoProps {
   onNoteOn: (pitch: number, velocity: number) => void;
   onNoteOff: (pitch: number) => void;
   compact?: boolean;
+  size?: 'normal' | 'compact' | 'mini';
+  accent?: 'orange' | 'red';
 }
 
 export const PlayablePiano: React.FC<PlayablePianoProps> = ({
@@ -18,25 +20,29 @@ export const PlayablePiano: React.FC<PlayablePianoProps> = ({
   onNoteOn,
   onNoteOff,
   compact = false,
+  size,
+  accent = 'orange',
 }) => {
   const [activeNotes, setActiveNotes] = useState<Set<number>>(new Set());
   const [sustain, setSustain] = useState(false);
 
-  // Track every active pointer (multi-touch + mouse) independently for true polyphony
+  const effectiveSize = size ?? (compact ? 'compact' : 'normal');
+  const isMini = effectiveSize === 'mini';
+  const isRed = accent === 'red';
+
   const pointerNotesRef = useRef<Map<number, number>>(new Map());
   const keyboardHeldRef = useRef<Map<string, number>>(new Map());
   const sustainedNotesRef = useRef<Set<number>>(new Set());
   const sustainRef = useRef(sustain);
   sustainRef.current = sustain;
 
-  // Keep callbacks in refs so window listeners never detach/re-attach during playback re-renders
   const onNoteOnRef = useRef(onNoteOn);
   const onNoteOffRef = useRef(onNoteOff);
   onNoteOnRef.current = onNoteOn;
   onNoteOffRef.current = onNoteOff;
 
-  const startMidi = (baseOctave + 1) * 12; // baseOctave 3 => C3 = 48
-  const endMidi = startMidi + octaveCount * 12; // inclusive C above
+  const startMidi = (baseOctave + 1) * 12;
+  const endMidi = startMidi + octaveCount * 12;
 
   const keys = useMemo(() => {
     const whites: number[] = [];
@@ -83,7 +89,6 @@ export const PlayablePiano: React.FC<PlayablePianoProps> = ({
     const toRelease = Array.from(sustainedNotesRef.current);
     sustainedNotesRef.current.clear();
     toRelease.forEach((pitch) => {
-      // Do not cut off notes currently held down by keyboard or pointer
       const heldByKeyboard = Array.from(keyboardHeldRef.current.values()).includes(pitch);
       const heldByPointer = Array.from(pointerNotesRef.current.values()).includes(pitch);
       if (!heldByKeyboard && !heldByPointer) {
@@ -103,7 +108,6 @@ export const PlayablePiano: React.FC<PlayablePianoProps> = ({
     });
   };
 
-  // Polyphonic computer keyboard playback (A W S E D F T G Y H U J K ...)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -143,13 +147,11 @@ export const PlayablePiano: React.FC<PlayablePianoProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [startMidi]);
 
-  // Global per-pointer release so lifting one finger never cuts off another held note
   useEffect(() => {
     const handlePointerRelease = (e: PointerEvent) => {
       const pitch = pointerNotesRef.current.get(e.pointerId);
       if (pitch !== undefined) {
         pointerNotesRef.current.delete(e.pointerId);
-        // Only send noteOff if no other pointer is holding the exact same pitch
         const stillHeld = Array.from(pointerNotesRef.current.values()).includes(pitch);
         if (!stillHeld) {
           triggerOff(pitch);
@@ -176,7 +178,6 @@ export const PlayablePiano: React.FC<PlayablePianoProps> = ({
     e.preventDefault();
     e.stopPropagation();
 
-    // In Sustain mode, clicking a currently sustained note toggles it off
     if (sustainRef.current && sustainedNotesRef.current.has(midi)) {
       triggerOff(midi, true);
       return;
@@ -212,7 +213,113 @@ export const PlayablePiano: React.FC<PlayablePianoProps> = ({
   };
 
   const whiteWidthPct = 100 / keys.whites.length;
-  const heightClass = compact ? 'h-28' : 'h-40';
+  const heightClass = isMini ? 'h-10' : effectiveSize === 'compact' ? 'h-24' : 'h-40';
+
+  const activeWhiteClass = isRed
+    ? 'bg-[#EF4444] text-white'
+    : 'bg-[#E88D3F] text-[#111317]';
+  const activeBlackClass = isRed
+    ? 'bg-[#DC2626] text-white'
+    : 'bg-[#D9772B] text-[#111317]';
+
+  if (isMini) {
+    // Ultra-compact inline footer bar: controls on left + slim keybed on right
+    return (
+      <div className="flex items-center gap-2 select-none w-full">
+        <div className="flex items-center gap-1 shrink-0 text-[10px] text-[#94A3B8]">
+          {onChangeOctave && (
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                onClick={() => onChangeOctave(Math.max(1, baseOctave - 1))}
+                className="w-5 h-5 rounded border border-[#243552] bg-[#0C1424] hover:text-white flex items-center justify-center"
+                aria-label="Octave down"
+              >
+                <ChevronLeft className="w-3 h-3" />
+              </button>
+              <span className="font-mono text-[#E2E8F0] w-12 text-center tabular-nums text-[9px]">
+                {midiToNoteName(startMidi)}–{midiToNoteName(endMidi)}
+              </span>
+              <button
+                type="button"
+                onClick={() => onChangeOctave(Math.min(5, baseOctave + 1))}
+                className="w-5 h-5 rounded border border-[#243552] bg-[#0C1424] hover:text-white flex items-center justify-center"
+                aria-label="Octave up"
+              >
+                <ChevronRight className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={toggleSustain}
+            className={`h-5 px-1.5 rounded border text-[9px] font-semibold transition-colors whitespace-nowrap ${
+              sustain
+                ? isRed
+                  ? 'bg-[#EF4444]/20 border-[#EF4444] text-[#FCA5A5]'
+                  : 'bg-[#E88D3F]/20 border-[#E88D3F]/70 text-[#E88D3F]'
+                : 'bg-[#0C1424] border-[#243552] text-[#94A3B8] hover:text-white'
+            }`}
+            title="Hold multiple notes with mouse clicks"
+          >
+            SUS
+          </button>
+        </div>
+
+        <div className="relative flex-1 h-9 bg-[#090F1D] rounded p-0.5 border border-[#1E2D45] overflow-hidden touch-none">
+          <div className="flex h-full w-full gap-[1px]">
+            {keys.whites.map((midi) => {
+              const isActive = activeNotes.has(midi);
+              const isC = midi % 12 === 0;
+              return (
+                <button
+                  key={midi}
+                  type="button"
+                  onPointerDown={(e) => handleKeyPointerDown(e, midi)}
+                  onPointerEnter={(e) => handleKeyPointerEnter(e, midi)}
+                  onPointerUp={(e) => handleKeyPointerUp(e, midi)}
+                  className={`relative flex-1 h-full rounded-b-[3px] flex flex-col justify-end items-center pb-0.5 transition-colors focus-visible:outline-none ${
+                    isActive
+                      ? activeWhiteClass
+                      : 'bg-[#E2E8F0] hover:bg-[#CBD5E1] text-[#475569]'
+                  }`}
+                  aria-label={midiToNoteName(midi)}
+                >
+                  {isC && (
+                    <span className={`font-mono text-[8px] font-bold leading-none ${isActive ? 'text-white' : 'text-[#334155]'}`}>
+                      {midiToNoteName(midi)}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {keys.blacks.map(({ midi, whiteIndexBefore }) => {
+            const isActive = activeNotes.has(midi);
+            const blackWidthPct = whiteWidthPct * 0.6;
+            const leftPct = whiteIndexBefore * whiteWidthPct - blackWidthPct / 2;
+            return (
+              <button
+                key={midi}
+                type="button"
+                onPointerDown={(e) => handleKeyPointerDown(e, midi)}
+                onPointerEnter={(e) => handleKeyPointerEnter(e, midi)}
+                onPointerUp={(e) => handleKeyPointerUp(e, midi)}
+                style={{ left: `${leftPct}%`, width: `${blackWidthPct}%` }}
+                className={`absolute top-0.5 h-[56%] z-10 rounded-b-[3px] border border-[#070B14] transition-colors focus-visible:outline-none ${
+                  isActive
+                    ? activeBlackClass
+                    : 'bg-[#121D33] hover:bg-[#1D2C4A]'
+                }`}
+                aria-label={midiToNoteName(midi)}
+              />
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col gap-2 select-none w-full">
@@ -247,7 +354,9 @@ export const PlayablePiano: React.FC<PlayablePianoProps> = ({
             onClick={toggleSustain}
             className={`h-6 px-2.5 rounded border text-[11px] font-medium transition-colors whitespace-nowrap ${
               sustain
-                ? 'bg-[#E88D3F]/20 border-[#E88D3F]/70 text-[#E88D3F]'
+                ? isRed
+                  ? 'bg-[#EF4444]/20 border-[#EF4444] text-[#FCA5A5]'
+                  : 'bg-[#E88D3F]/20 border-[#E88D3F]/70 text-[#E88D3F]'
                 : 'bg-[#111317] border-[#2B303A] text-[#8E96A4] hover:text-[#ECEEF2]'
             }`}
             title="Hold multiple notes with mouse clicks to play chords"
@@ -263,9 +372,10 @@ export const PlayablePiano: React.FC<PlayablePianoProps> = ({
 
       {/* Piano Keybed */}
       <div
-        className={`relative w-full ${heightClass} bg-[#0D0F12] rounded-md p-1 border border-[#2B303A] overflow-hidden touch-none`}
+        className={`relative w-full ${heightClass} ${
+          isRed ? 'bg-[#090F1D] border-[#1E2D45]' : 'bg-[#0D0F12] border-[#2B303A]'
+        } rounded-md p-1 border overflow-hidden touch-none`}
       >
-        {/* White Keys */}
         <div className="flex h-full w-full gap-[2px]">
           {keys.whites.map((midi) => {
             const isActive = activeNotes.has(midi);
@@ -281,18 +391,18 @@ export const PlayablePiano: React.FC<PlayablePianoProps> = ({
                 onPointerUp={(e) => handleKeyPointerUp(e, midi)}
                 className={`relative flex-1 h-full rounded-b-[4px] flex flex-col justify-end items-center pb-1.5 transition-colors focus-visible:outline-none ${
                   isActive
-                    ? 'bg-[#E88D3F] text-[#111317]'
+                    ? activeWhiteClass
                     : 'bg-[#ECEEF2] hover:bg-[#DFE3EB] text-[#4C5464]'
                 }`}
                 aria-label={midiToNoteName(midi)}
               >
                 {keyHint && (
-                  <span className={`font-mono text-[10px] leading-none mb-0.5 ${isActive ? 'text-[#111317]' : 'text-[#8E96A4]'}`}>
+                  <span className={`font-mono text-[10px] leading-none mb-0.5 ${isActive ? 'text-white' : 'text-[#8E96A4]'}`}>
                     {keyHint}
                   </span>
                 )}
                 {isC && (
-                  <span className={`font-mono text-[10px] font-semibold leading-none ${isActive ? 'text-[#111317]' : 'text-[#39414E]'}`}>
+                  <span className={`font-mono text-[10px] font-semibold leading-none ${isActive ? 'text-white' : 'text-[#39414E]'}`}>
                     {midiToNoteName(midi)}
                   </span>
                 )}
@@ -301,7 +411,6 @@ export const PlayablePiano: React.FC<PlayablePianoProps> = ({
           })}
         </div>
 
-        {/* Black Keys */}
         {keys.blacks.map(({ midi, whiteIndexBefore }) => {
           const isActive = activeNotes.has(midi);
           const relOffset = midi - startMidi;
@@ -319,7 +428,9 @@ export const PlayablePiano: React.FC<PlayablePianoProps> = ({
               style={{ left: `${leftPct}%`, width: `${blackWidthPct}%` }}
               className={`absolute top-1 h-[58%] z-10 rounded-b-[4px] border border-[#0B0D10] flex flex-col justify-end items-center pb-1.5 transition-colors focus-visible:outline-none ${
                 isActive
-                  ? 'bg-[#D9772B] text-[#111317]'
+                  ? activeBlackClass
+                  : isRed
+                  ? 'bg-[#121D33] hover:bg-[#1E2E4E] text-[#94A3B8]'
                   : 'bg-[#1A1D24] hover:bg-[#252A34] text-[#8E96A4]'
               }`}
               aria-label={midiToNoteName(midi)}

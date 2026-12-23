@@ -34,6 +34,7 @@ juce::String buildHttpResponse (int statusCode,
          << "Access-Control-Allow-Origin: " << allowedOrigin << "\r\n"
          << "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
          << "Access-Control-Allow-Headers: Content-Type\r\n"
+         << "Access-Control-Allow-Private-Network: true\r\n"
          << "Content-Length: " << byteLen << "\r\n"
          << "Connection: close\r\n\r\n"
          << jsonBody;
@@ -44,12 +45,30 @@ void writeAllBytes (juce::StreamingSocket& client, const void* data, size_t tota
 {
     const auto* ptr = static_cast<const uint8_t*> (data);
     size_t sent = 0;
+    int zeroRetries = 0;
     while (sent < totalBytes && client.isConnected())
     {
+        const int ready = client.waitUntilReady (false, 3000);
+        if (ready < 0)
+            break;
+        if (ready == 0)
+        {
+            if (++zeroRetries > 5)
+                break;
+            continue;
+        }
         const int chunkSize = (int) juce::jmin<size_t> (65536, totalBytes - sent);
         const int written = client.write (ptr + sent, chunkSize);
-        if (written <= 0)
+        if (written < 0)
             break;
+        if (written == 0)
+        {
+            if (++zeroRetries > 12)
+                break;
+            juce::Thread::sleep (5);
+            continue;
+        }
+        zeroRetries = 0;
         sent += (size_t) written;
     }
 }
@@ -67,6 +86,7 @@ void sendBinaryResponse (juce::StreamingSocket& client,
            << "Access-Control-Allow-Origin: " << allowedOrigin << "\r\n"
            << "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
            << "Access-Control-Allow-Headers: Content-Type\r\n"
+           << "Access-Control-Allow-Private-Network: true\r\n"
            << "Content-Length: " << (juce::int64) body.getSize() << "\r\n"
            << "Connection: close\r\n\r\n";
     auto headerUtf8 = header.toRawUTF8();
@@ -138,7 +158,18 @@ private:
         int headerEnd = -1;
         juce::String requestOrigin;
 
-        while (client.isConnected() && client.waitUntilReady (true, 800) > 0)
+        auto findHeaderEnd = [] (const juce::MemoryBlock& buf) -> int {
+            const auto* bytes = static_cast<const char*> (buf.getData());
+            const int len = (int) buf.getSize();
+            for (int i = 0; i + 3 < len; ++i)
+            {
+                if (bytes[i] == '\r' && bytes[i + 1] == '\n' && bytes[i + 2] == '\r' && bytes[i + 3] == '\n')
+                    return i;
+            }
+            return -1;
+        };
+
+        while (client.isConnected() && client.waitUntilReady (true, 2000) > 0)
         {
             int n = client.read (chunk, sizeof (chunk), false);
             if (n <= 0)
@@ -147,15 +178,14 @@ private:
 
             if (headerEnd < 0)
             {
-                auto str = raw.toString();
-                headerEnd = str.indexOf ("\r\n\r\n");
+                headerEnd = findHeaderEnd (raw);
                 if (headerEnd >= 0)
                 {
-                    auto headers = str.substring (0, headerEnd);
+                    auto headers = juce::String::fromUTF8 (static_cast<const char*> (raw.getData()), headerEnd);
                     for (auto line : juce::StringArray::fromLines (headers))
                     {
                         if (line.startsWithIgnoreCase ("Content-Length:"))
-                            contentLength = line.fromFirstOccurrenceOf (":", false, false).trim().getIntValue();
+                            contentLength = juce::jmax (0, line.fromFirstOccurrenceOf (":", false, false).trim().getIntValue());
                         else if (line.startsWithIgnoreCase ("Origin:"))
                             requestOrigin = line.fromFirstOccurrenceOf (":", false, false).trim();
                     }
@@ -169,11 +199,16 @@ private:
             return;
 
         auto allowedOrigin = resolveAllowedOrigin (requestOrigin);
-        auto requestText = raw.toString();
-        auto requestLine = requestText.upToFirstOccurrenceOf ("\r\n", false, false);
+        auto headerText = juce::String::fromUTF8 (static_cast<const char*> (raw.getData()), headerEnd);
+        auto requestLine = headerText.upToFirstOccurrenceOf ("\r\n", false, false);
         auto method = requestLine.upToFirstOccurrenceOf (" ", false, false).trim();
         auto path = requestLine.fromFirstOccurrenceOf (" ", false, false).upToFirstOccurrenceOf (" ", false, false).trim().upToFirstOccurrenceOf ("?", false, false);
-        auto bodyStr = requestText.substring (headerEnd + 4);
+        const int bodyOffset = headerEnd + 4;
+        const int availBodyBytes = juce::jmax (0, (int) raw.getSize() - bodyOffset);
+        const int bodyBytes = contentLength > 0 ? juce::jmin (contentLength, availBodyBytes) : availBodyBytes;
+        auto bodyStr = bodyBytes > 0
+            ? juce::String::fromUTF8 (static_cast<const char*> (raw.getData()) + bodyOffset, bodyBytes)
+            : juce::String();
 
         if (method == "OPTIONS")
         {
@@ -251,9 +286,11 @@ private:
         if (method == "GET" && path == "/api/health")
         {
             d->setProperty ("ok", true);
-            d->setProperty ("version", "0.1.0");
+            d->setProperty ("version", "0.2.0");
+            d->setProperty ("apiLevel", 2);
             d->setProperty ("platform", juce::SystemStats::getOperatingSystemName());
             d->setProperty ("sampleRate", engine.getSampleRate());
+            d->setProperty ("bufferSize", engine.getBufferSize());
             d->setProperty ("audioDevice", engine.getAudioDeviceName());
             return obj;
         }
@@ -519,12 +556,69 @@ private:
             return obj;
         }
 
+        if (method == "POST" && path == "/api/sequence/sync")
+        {
+            std::vector<TrackSequenceData> sequences;
+            if (auto* tracksArr = body.getProperty ("tracks", juce::var()).getArray())
+            {
+                sequences.reserve ((size_t) tracksArr->size());
+                for (const auto& trVar : *tracksArr)
+                {
+                    TrackSequenceData td;
+                    td.trackId = trVar.getProperty ("trackId", "").toString();
+                    if (td.trackId.isEmpty())
+                        continue;
+                    if (auto* evArr = trVar.getProperty ("events", juce::var()).getArray())
+                    {
+                        td.events.reserve ((size_t) evArr->size());
+                        for (const auto& ev : *evArr)
+                        {
+                            td.events.push_back ({
+                                double (ev.getProperty ("beat", 0.0)),
+                                int (ev.getProperty ("channel", 1)),
+                                int (ev.getProperty ("pitch", 60)),
+                                int (ev.getProperty ("velocity", 100)),
+                                bool (ev.getProperty ("isNoteOn", true))
+                            });
+                        }
+                    }
+                    sequences.push_back (std::move (td));
+                }
+            }
+            engine.syncTrackSequences (sequences);
+
+            auto transportVar = body.getProperty ("transport", juce::var());
+            if (transportVar.isObject())
+            {
+                bool playing = bool (transportVar.getProperty ("playing", false));
+                double bpm = double (transportVar.getProperty ("bpm", 120.0));
+                double pos = double (transportVar.getProperty ("positionBeats", 0.0));
+                bool loopEnabled = bool (transportVar.getProperty ("loopEnabled", false));
+                double loopStartBeat = double (transportVar.getProperty ("loopStartBeat", 0.0));
+                double loopEndBeat = double (transportVar.getProperty ("loopEndBeat", 16.0));
+                engine.setTransportExtended (playing, bpm, pos, loopEnabled, loopStartBeat, loopEndBeat);
+            }
+
+            d->setProperty ("ok", true);
+            return obj;
+        }
+
         if (method == "POST" && path == "/api/transport")
         {
             bool playing = bool (body.getProperty ("playing", false));
             double bpm = double (body.getProperty ("bpm", 120.0));
             double pos = double (body.getProperty ("positionBeats", 0.0));
-            engine.setTransport (playing, bpm, pos);
+            if (body.hasProperty ("loopEnabled"))
+            {
+                bool loopEnabled = bool (body.getProperty ("loopEnabled", false));
+                double loopStartBeat = double (body.getProperty ("loopStartBeat", 0.0));
+                double loopEndBeat = double (body.getProperty ("loopEndBeat", 16.0));
+                engine.setTransportExtended (playing, bpm, pos, loopEnabled, loopStartBeat, loopEndBeat);
+            }
+            else
+            {
+                engine.setTransport (playing, bpm, pos);
+            }
             d->setProperty ("ok", true);
             return obj;
         }

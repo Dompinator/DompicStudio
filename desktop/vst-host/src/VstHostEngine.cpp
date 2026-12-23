@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 
 namespace
 {
@@ -163,6 +164,13 @@ void emitAllNotesOffLocked (TrackSlot& slot)
         slot.pendingMidi.addEvent (juce::MidiMessage::noteOff (ch, pitch), 0);
     }
     slot.activeNotes.clear();
+    for (int key : slot.activeSeqNotes)
+    {
+        const int ch = juce::jlimit (1, 16, (key >> 8) & 0xff);
+        const int pitch = juce::jlimit (0, 127, key & 0xff);
+        slot.pendingMidi.addEvent (juce::MidiMessage::noteOff (ch, pitch), 0);
+    }
+    slot.activeSeqNotes.clear();
     for (int ch = 1; ch <= 16; ++ch)
     {
         slot.pendingMidi.addEvent (juce::MidiMessage::controllerEvent (ch, 64, 0), 0);  // Sustain off
@@ -185,20 +193,83 @@ void writeU32LE (uint8_t* dst, uint32_t v) noexcept
     dst[3] = (uint8_t) ((v >> 24) & 0xffu);
 }
 
-void writeF32LE (uint8_t* dst, float v) noexcept
+void emitAllSeqNotesOffLocked (TrackSlot& slot, juce::MidiBuffer& outMidi, int sampleOffset)
 {
-    const float safe = std::isfinite (v) ? juce::jlimit (-4.0f, 4.0f, v) : 0.0f;
-    uint32_t bits = 0;
-    std::memcpy (&bits, &safe, sizeof (bits));
-    writeU32LE (dst, bits);
+    for (int key : slot.activeSeqNotes)
+    {
+        const int ch = juce::jlimit (1, 16, (key >> 8) & 0xff);
+        const int pitch = juce::jlimit (0, 127, key & 0xff);
+        outMidi.addEvent (juce::MidiMessage::noteOff (ch, pitch), sampleOffset);
+    }
+    slot.activeSeqNotes.clear();
 }
 
-void writeWavFloat32 (const juce::AudioBuffer<float>& buffer, double sampleRate, juce::MemoryBlock& out)
+void emitSequenceWindow (TrackSlot& slot,
+                         juce::MidiBuffer& outMidi,
+                         double windowStartBeat,
+                         double windowEndBeat,
+                         int sampleBaseOffset,
+                         int windowSamples,
+                         double samplesPerBeat)
+{
+    if (slot.sequenceEvents.empty() || windowSamples <= 0 || windowEndBeat <= windowStartBeat)
+        return;
+
+    auto it = std::lower_bound (
+        slot.sequenceEvents.begin(),
+        slot.sequenceEvents.end(),
+        windowStartBeat,
+        [] (const OfflineNoteEvent& ev, double targetBeat) {
+            return ev.beat < targetBeat;
+        });
+
+    for (; it != slot.sequenceEvents.end() && it->beat < windowEndBeat; ++it)
+    {
+        const double relBeats = it->beat - windowStartBeat;
+        const int relSample = (int) std::llround (relBeats * samplesPerBeat);
+        const int offset = juce::jlimit (
+            sampleBaseOffset,
+            sampleBaseOffset + windowSamples - 1,
+            sampleBaseOffset + juce::jmax (0, relSample));
+        const int ch = juce::jlimit (1, 16, it->channel);
+        const int pitch = juce::jlimit (0, 127, it->pitch);
+        const int vel = juce::jlimit (1, 127, it->velocity);
+        const int noteKey = (ch << 8) | pitch;
+
+        if (it->isNoteOn)
+        {
+            int onPos = offset;
+            if (slot.activeSeqNotes.count (noteKey) > 0)
+            {
+                const int offPos = juce::jmax (sampleBaseOffset, offset - 1);
+                outMidi.addEvent (juce::MidiMessage::noteOff (ch, pitch), offPos);
+                if (offPos == onPos && onPos + 1 < sampleBaseOffset + windowSamples)
+                    onPos = onPos + 1;
+            }
+            slot.activeSeqNotes.insert (noteKey);
+            outMidi.addEvent (juce::MidiMessage::noteOn (ch, pitch, (juce::uint8) vel), onPos);
+        }
+        else
+        {
+            slot.activeSeqNotes.erase (noteKey);
+            outMidi.addEvent (juce::MidiMessage::noteOff (ch, pitch), offset);
+        }
+    }
+}
+
+void writeI24LE (uint8_t* dst, int32_t v) noexcept
+{
+    dst[0] = (uint8_t) (v & 0xff);
+    dst[1] = (uint8_t) ((v >> 8) & 0xff);
+    dst[2] = (uint8_t) ((v >> 16) & 0xff);
+}
+
+void writeWavPcm24 (const juce::AudioBuffer<float>& buffer, double sampleRate, juce::MemoryBlock& out)
 {
     const uint32_t numChannels = 2;
     const uint32_t numFrames = (uint32_t) juce::jmax (0, buffer.getNumSamples());
     const uint32_t sr = (uint32_t) juce::jlimit (8000.0, 192000.0, sampleRate);
-    const uint16_t bitsPerSample = 32;
+    const uint16_t bitsPerSample = 24;
     const uint16_t blockAlign = (uint16_t) (numChannels * (bitsPerSample / 8));
     const uint32_t dataSize = numFrames * blockAlign;
     const uint32_t totalSize = 44u + dataSize;
@@ -211,7 +282,7 @@ void writeWavFloat32 (const juce::AudioBuffer<float>& buffer, double sampleRate,
     bytes[8] = 'W'; bytes[9] = 'A'; bytes[10] = 'V'; bytes[11] = 'E';
     bytes[12] = 'f'; bytes[13] = 'm'; bytes[14] = 't'; bytes[15] = ' ';
     writeU32LE (bytes + 16, 16u);
-    writeU16LE (bytes + 20, 3u); // IEEE 32-bit float
+    writeU16LE (bytes + 20, 1u); // Standard PCM
     writeU16LE (bytes + 22, (uint16_t) numChannels);
     writeU32LE (bytes + 24, sr);
     writeU32LE (bytes + 28, sr * blockAlign);
@@ -226,9 +297,13 @@ void writeWavFloat32 (const juce::AudioBuffer<float>& buffer, double sampleRate,
     uint8_t* dst = bytes + 44;
     for (uint32_t i = 0; i < numFrames; ++i)
     {
-        writeF32LE (dst, ch0 != nullptr ? ch0[i] : 0.0f);
-        writeF32LE (dst + 4, ch1 != nullptr ? ch1[i] : 0.0f);
-        dst += 8;
+        const float l = juce::jlimit (-1.0f, 1.0f, softLimitSample (ch0 != nullptr ? ch0[i] : 0.0f));
+        const float r = juce::jlimit (-1.0f, 1.0f, softLimitSample (ch1 != nullptr ? ch1[i] : 0.0f));
+        const int32_t il = juce::jlimit (-8388608, 8388607, (int32_t) std::lrint ((double) l * 8388607.0));
+        const int32_t ir = juce::jlimit (-8388608, 8388607, (int32_t) std::lrint ((double) r * 8388607.0));
+        writeI24LE (dst, il);
+        writeI24LE (dst + 3, ir);
+        dst += 6;
     }
 }
 } // namespace
@@ -529,8 +604,14 @@ void PluginEditorWindow::timerCallback()
 //==============================================================================
 VstHostEngine::VstHostEngine()
 {
-    dueMidiScratch.reserve (256);
+    dueMidiScratch.reserve (512);
+    audioBlockMidi.ensureSize (4096);
     formatManager.addDefaultFormats();
+
+   #if JUCE_WINDOWS
+    // Shared-mode WASAPI coexists cleanly with Web Audio (Sampler / Sound Tracks)
+    deviceManager.setCurrentAudioDeviceType ("Windows Audio", true);
+   #endif
 
     auto err = deviceManager.initialiseWithDefaultDevices (0, 2);
     if (err.isNotEmpty())
@@ -538,7 +619,7 @@ VstHostEngine::VstHostEngine()
         juce::Logger::writeToLog ("Audio device init warning: " + err);
     }
 
-    // Prefer clean 48kHz / 512-sample buffer on Windows to avoid WASAPI crackles & dropouts
+    // Select clean 48kHz / 960–1440 sample buffer (~20-30ms) so heavy synths like Vital never underrun on Windows
     if (auto* dev = deviceManager.getCurrentAudioDevice())
     {
         juce::AudioDeviceManager::AudioDeviceSetup setup;
@@ -550,12 +631,18 @@ VstHostEngine::VstHostEngine()
             setup.sampleRate = 44100.0;
 
         auto sizes = dev->getAvailableBufferSizes();
-        if (sizes.contains (1024))
-            setup.bufferSize = 1024;
-        else if (sizes.contains (512))
-            setup.bufferSize = 512;
-        else if (sizes.contains (480))
-            setup.bufferSize = 480;
+        int bestGe960 = std::numeric_limits<int>::max();
+        int maxAvail = 0;
+        for (int s : sizes)
+        {
+            maxAvail = juce::jmax (maxAvail, s);
+            if (s >= 960 && s <= 2048 && s < bestGe960)
+                bestGe960 = s;
+        }
+        if (bestGe960 <= 2048)
+            setup.bufferSize = bestGe960;
+        else if (maxAvail > 0)
+            setup.bufferSize = juce::jmin (maxAvail, 2048);
 
         deviceManager.setAudioDeviceSetup (setup, true);
         if (auto* updatedDev = deviceManager.getCurrentAudioDevice())
@@ -758,9 +845,10 @@ bool VstHostEngine::loadPluginOnTrack (const juce::String& trackId,
         slot->pluginPath = pluginPath;
         pluginNameOut = instance->getName();
         slot->instance = std::move (instance);
-        slot->tempBuffer.setSize (procChannels, juce::jmax (512, bs));
+        slot->tempBuffer.setSize (procChannels, juce::jmax (4096, bs * 2));
         slot->tempBuffer.clear();
         slot->scheduledMidi.reserve (256);
+        slot->sequenceEvents.reserve (512);
 
         const juce::ScopedWriteLock sl (tracksLock);
         tracks[trackId] = std::move (slot);
@@ -1034,14 +1122,95 @@ void VstHostEngine::pushMidiNote (const juce::String& trackId,
 
 void VstHostEngine::setTransport (bool playing, double bpm, double positionBeats)
 {
+    setTransportExtended (
+        playing,
+        bpm,
+        positionBeats,
+        transportLoopEnabled.load(),
+        transportLoopStartBeat.load(),
+        transportLoopEndBeat.load());
+}
+
+void VstHostEngine::setTransportExtended (bool playing,
+                                          double bpm,
+                                          double positionBeats,
+                                          bool loopEnabled,
+                                          double loopStartBeat,
+                                          double loopEndBeat)
+{
     const double safeBpm = juce::jlimit (40.0, 240.0, bpm);
     const double safeBeats = juce::jmax (0.0, positionBeats);
+    const double safeLoopStart = juce::jmax (0.0, loopStartBeat);
+    const double safeLoopEnd = juce::jmax (safeLoopStart + 0.25, loopEndBeat);
     const double sr = currentSampleRate.load() > 1000.0 ? currentSampleRate.load() : 48000.0;
     const int64_t samples = (int64_t) std::llround ((safeBeats * 60.0 / safeBpm) * sr);
+
+    const bool prevPlaying = transportPlaying.load();
+    const double prevBeats = transportBeats.load();
+    const bool jumped = std::abs (prevBeats - safeBeats) > 0.08;
+
+    transportLoopEnabled.store (loopEnabled);
+    transportLoopStartBeat.store (safeLoopStart);
+    transportLoopEndBeat.store (safeLoopEnd);
     transportBpm.store (safeBpm);
-    transportBeats.store (safeBeats);
-    transportSamples.store (juce::jmax<int64_t> (0, samples));
+
+    if (! playing || ! prevPlaying || jumped)
+    {
+        transportBeats.store (safeBeats);
+        transportSamples.store (juce::jmax<int64_t> (0, samples));
+
+        const juce::ScopedReadLock sl (tracksLock);
+        for (auto& [_, slot] : tracks)
+        {
+            const juce::ScopedLock ml (slot->midiLock);
+            slot->sequenceNeedsNoteFlush = true;
+            if (! playing)
+                emitAllNotesOffLocked (*slot);
+        }
+    }
+
     transportPlaying.store (playing);
+}
+
+void VstHostEngine::syncTrackSequences (const std::vector<TrackSequenceData>& sequences)
+{
+    const juce::ScopedReadLock sl (tracksLock);
+    std::set<juce::String> providedTrackIds;
+
+    for (const auto& seq : sequences)
+    {
+        providedTrackIds.insert (seq.trackId);
+        auto it = tracks.find (seq.trackId);
+        if (it == tracks.end())
+            continue;
+
+        std::vector<OfflineNoteEvent> sorted = seq.events;
+        std::sort (sorted.begin(), sorted.end(), [] (const OfflineNoteEvent& a, const OfflineNoteEvent& b) {
+            if (std::abs (a.beat - b.beat) > 1e-7)
+                return a.beat < b.beat;
+            if (a.isNoteOn != b.isNoteOn)
+                return ! a.isNoteOn && b.isNoteOn;
+            return a.pitch < b.pitch;
+        });
+
+        const juce::ScopedLock ml (it->second->midiLock);
+        it->second->sequenceEvents = std::move (sorted);
+        it->second->sequenceNeedsNoteFlush = true;
+    }
+
+    // Clear sequences on VST tracks not present in the sync list
+    for (auto& [trackId, slot] : tracks)
+    {
+        if (providedTrackIds.count (trackId) == 0)
+        {
+            const juce::ScopedLock ml (slot->midiLock);
+            if (! slot->sequenceEvents.empty() || ! slot->activeSeqNotes.empty())
+            {
+                slot->sequenceEvents.clear();
+                slot->sequenceNeedsNoteFlush = true;
+            }
+        }
+    }
 }
 
 bool VstHostEngine::renderTrackOffline (const juce::String& trackId,
@@ -1067,9 +1236,8 @@ bool VstHostEngine::renderTrackOffline (const juce::String& trackId,
     auto* instance = slot.instance.get();
 
     const double sr = currentSampleRate.load() > 1000.0 ? currentSampleRate.load() : 48000.0;
-    const int prevBs = currentBlockSize.load() > 0 ? currentBlockSize.load() : 512;
+    const int prevBs = currentBlockSize.load() > 0 ? currentBlockSize.load() : 960;
     const int blockSize = juce::jlimit (64, 1024, prevBs);
-    const bool needsReprepare = (blockSize != prevBs);
     const double safeBpm = juce::jlimit (40.0, 240.0, bpm);
     const double safeDuration = juce::jlimit (0.5, 300.0, durationSec);
     const int totalSamples = (int) juce::jlimit<int64_t> (
@@ -1125,7 +1293,6 @@ bool VstHostEngine::renderTrackOffline (const juce::String& trackId,
         juce::AudioPluginInstance* inst;
         double sr;
         int prevBs;
-        bool needsReprepare;
         ~RenderRestoreGuard()
         {
             try
@@ -1134,6 +1301,7 @@ bool VstHostEngine::renderTrackOffline (const juce::String& trackId,
                 slot.pendingMidi.clear();
                 slot.scheduledMidi.clear();
                 slot.activeNotes.clear();
+                slot.activeSeqNotes.clear();
             }
             catch (...) {}
 
@@ -1143,30 +1311,24 @@ bool VstHostEngine::renderTrackOffline (const juce::String& trackId,
                 {
                     inst->setNonRealtime (false);
                     inst->setPlayHead (&engine.playHead);
-                    if (needsReprepare)
-                    {
-                        inst->setRateAndBufferSizeDetails (sr, prevBs);
-                        inst->prepareToPlay (sr, prevBs);
-                    }
+                    inst->setRateAndBufferSizeDetails (sr, prevBs);
+                    inst->prepareToPlay (sr, prevBs);
                 }
                 catch (...) {}
             }
             engine.offlineRendering.store (false, std::memory_order_release);
         }
-    } guard { *this, slot, instance, sr, prevBs, needsReprepare };
+    } guard { *this, slot, instance, sr, prevBs };
 
     try
     {
         juce::ScopedNoDenormals noDenormals;
 
-        if (needsReprepare)
-        {
-            instance->setRateAndBufferSizeDetails (sr, blockSize);
-            instance->prepareToPlay (sr, blockSize);
-        }
-
+        // Notify plugin of non-realtime bounce BEFORE prepareToPlay so Vital enables highest-quality rendering
         instance->setPlayHead (&offlinePlayHead);
         instance->setNonRealtime (true);
+        instance->setRateAndBufferSizeDetails (sr, blockSize);
+        instance->prepareToPlay (sr, blockSize);
 
         const int procChannels = juce::jmax (
             2,
@@ -1299,7 +1461,7 @@ bool VstHostEngine::renderTrackOffline (const juce::String& trackId,
         instance->processBlock (procBuffer, midi);
         instance->reset();
 
-        writeWavFloat32 (outBuffer, sr, wavBytesOut);
+        writeWavPcm24 (outBuffer, sr, wavBytesOut);
         sampleRateOut = sr;
         return true;
     }
@@ -1326,7 +1488,7 @@ void VstHostEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
         if (slot->instance != nullptr)
         {
             const int ch = juce::jmax (2, juce::jmax (slot->instance->getTotalNumInputChannels(), slot->instance->getTotalNumOutputChannels()));
-            slot->tempBuffer.setSize (ch, juce::jmax (512, bs));
+            slot->tempBuffer.setSize (ch, juce::jmax (4096, bs * 2));
             slot->tempBuffer.clear();
             slot->instance->setRateAndBufferSizeDetails (sr, bs);
             slot->instance->prepareToPlay (sr, bs);
@@ -1373,6 +1535,27 @@ void VstHostEngine::audioDeviceIOCallbackWithContext (const float* const* /*inpu
     if (! sl.isLocked())
         return;
 
+    const double sr = currentSampleRate.load() > 1000.0 ? currentSampleRate.load() : 48000.0;
+    const double bpm = juce::jlimit (40.0, 240.0, transportBpm.load());
+    const double samplesPerBeat = (60.0 / bpm) * sr;
+    const double beatsPerSample = 1.0 / samplesPerBeat;
+    const bool isNowPlaying = transportPlaying.load();
+    const bool stoppedJustNow = wasPlayingInAudioCallback && ! isNowPlaying;
+    wasPlayingInAudioCallback = isNowPlaying;
+
+    const bool loopOn = transportLoopEnabled.load();
+    const double loopStart = juce::jmax (0.0, transportLoopStartBeat.load());
+    const double loopEnd = juce::jmax (loopStart + 0.25, transportLoopEndBeat.load());
+    const double blockStartBeat = transportBeats.load();
+    const double blockBeats = (double) numSamples * beatsPerSample;
+    const double blockEndBeat = blockStartBeat + blockBeats;
+    const bool wrapsLoop = isNowPlaying && loopOn && blockStartBeat < loopEnd && blockEndBeat >= loopEnd;
+    const int preLoopSamples = wrapsLoop
+        ? juce::jlimit (0, numSamples, (int) std::llround ((loopEnd - blockStartBeat) * samplesPerBeat))
+        : numSamples;
+    const int postLoopSamples = juce::jmax (0, numSamples - preLoopSamples);
+    const double postLoopBeats = (double) postLoopSamples * beatsPerSample;
+
     // Master headroom scalar keeps Vital/VST3 chords punchy while avoiding harsh digital clipping
     constexpr float kMasterHeadroom = 0.85f;
 
@@ -1386,6 +1569,12 @@ void VstHostEngine::audioDeviceIOCallbackWithContext (const float* const* /*inpu
             const juce::ScopedTryLock ml (slot->midiLock);
             if (ml.isLocked())
             {
+                if (stoppedJustNow || slot->sequenceNeedsNoteFlush)
+                {
+                    emitAllSeqNotesOffLocked (*slot, audioBlockMidi, 0);
+                    slot->sequenceNeedsNoteFlush = false;
+                }
+
                 if (! slot->pendingMidi.isEmpty())
                 {
                     audioBlockMidi.swapWith (slot->pendingMidi);
@@ -1412,8 +1601,6 @@ void VstHostEngine::audioDeviceIOCallbackWithContext (const float* const* /*inpu
 
                     if (! dueMidiScratch.empty())
                     {
-                        // Process chronologically; at the exact same sample, noteOff ALWAYS precedes noteOn
-                        // so touching notes cleanly release the previous voice before retriggering.
                         std::sort (dueMidiScratch.begin(), dueMidiScratch.end(),
                                    [] (const TimedMidiEvent& a, const TimedMidiEvent& b) {
                                        if (a.sampleCountdown != b.sampleCountdown)
@@ -1450,12 +1637,51 @@ void VstHostEngine::audioDeviceIOCallbackWithContext (const float* const* /*inpu
                         }
                     }
                 }
+
+                // Sample-accurate native C++ timeline MIDI sequencer (0ms HTTP jitter)
+                if (isNowPlaying && ! slot->sequenceEvents.empty())
+                {
+                    if (wrapsLoop)
+                    {
+                        emitSequenceWindow (
+                            *slot,
+                            audioBlockMidi,
+                            blockStartBeat,
+                            loopEnd,
+                            0,
+                            preLoopSamples,
+                            samplesPerBeat);
+                        emitAllSeqNotesOffLocked (
+                            *slot,
+                            audioBlockMidi,
+                            juce::jlimit (0, juce::jmax (0, numSamples - 1), preLoopSamples));
+                        emitSequenceWindow (
+                            *slot,
+                            audioBlockMidi,
+                            loopStart,
+                            loopStart + postLoopBeats,
+                            preLoopSamples,
+                            postLoopSamples,
+                            samplesPerBeat);
+                    }
+                    else
+                    {
+                        emitSequenceWindow (
+                            *slot,
+                            audioBlockMidi,
+                            blockStartBeat,
+                            blockEndBeat,
+                            0,
+                            numSamples,
+                            samplesPerBeat);
+                    }
+                }
             }
         }
 
         const int procChannels = juce::jmax (2, juce::jmax (slot->instance->getTotalNumInputChannels(), slot->instance->getTotalNumOutputChannels()));
         if (slot->tempBuffer.getNumChannels() < procChannels || slot->tempBuffer.getNumSamples() < numSamples)
-            slot->tempBuffer.setSize (procChannels, numSamples, false, false, true);
+            slot->tempBuffer.setSize (procChannels, juce::jmax (4096, numSamples * 2), false, false, true);
 
         // CRITICAL: wrap EXACTLY numSamples so processBlock never discards extra samples per block
         juce::AudioBuffer<float> blockView (slot->tempBuffer.getArrayOfWritePointers(), procChannels, numSamples);
@@ -1488,12 +1714,18 @@ void VstHostEngine::audioDeviceIOCallbackWithContext (const float* const* /*inpu
     }
 
     // Advance host playhead smoothly per block so Vital/Serum tempo-synced LFOs & delays lock to BPM
-    if (transportPlaying.load())
+    if (isNowPlaying)
     {
-        const double sr = currentSampleRate.load() > 1000.0 ? currentSampleRate.load() : 48000.0;
-        const double bpm = juce::jlimit (40.0, 240.0, transportBpm.load());
-        const double deltaBeats = ((double) numSamples / sr) * (bpm / 60.0);
-        transportBeats.store (transportBeats.load() + deltaBeats);
-        transportSamples.store (transportSamples.load() + numSamples);
+        if (wrapsLoop)
+        {
+            const double nextBeats = loopStart + postLoopBeats;
+            transportBeats.store (nextBeats);
+            transportSamples.store ((int64_t) std::llround (nextBeats * samplesPerBeat));
+        }
+        else
+        {
+            transportBeats.store (blockEndBeat);
+            transportSamples.store (transportSamples.load() + numSamples);
+        }
     }
 }

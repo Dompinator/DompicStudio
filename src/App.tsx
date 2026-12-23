@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { User, onAuthStateChanged, signOut } from 'firebase/auth';
-import { Piano, Sliders, ChevronDown, ChevronUp, AudioWaveform, Plug, LayoutGrid } from 'lucide-react';
+import { Piano, Sliders, ChevronDown, ChevronUp, AudioWaveform, Plug, LayoutGrid, Waves } from 'lucide-react';
 import {
   AudioClip,
   BEATS_PER_BAR,
@@ -9,6 +9,7 @@ import {
   DEFAULT_PIANO_PARAMS,
   DEFAULT_VST_PARAMS,
   DawState,
+  DompicWaveParams,
   MIN_CLIP_BEATS,
   MidiClip,
   MidiNote,
@@ -18,13 +19,14 @@ import {
   Track,
   VstPluginRef,
   VstPreviewParams,
+  createDefaultDompicWaveParams,
   createDefaultSamplerPads,
   getClipTotalBeats,
 } from './types/daw';
 import { createId, formatBarLength, snapBeat } from './utils/music';
 import { exportProjectToMidiFile } from './utils/midiExport';
 import { ImportedMidiClipData } from './utils/midiImport';
-import { AudioExportFormat, exportProjectToAudioFile } from './utils/audioExport';
+import { AudioExportFormat, collectTrackOfflineEvents, exportProjectToAudioFile } from './utils/audioExport';
 import { audioEngine } from './audio/audioEngine';
 import {
   ExplorerAudioItem,
@@ -34,6 +36,7 @@ import {
 import {
   DesktopUpdateInfo,
   HostHealthStatus,
+  TrackSequenceSyncItem,
   checkForDesktopUpdate,
   isDesktopApp,
   triggerDesktopUpdate,
@@ -60,6 +63,7 @@ import { ProjectsDashboard } from './components/ProjectsDashboard';
 import { FileExplorerSidebar } from './components/FileExplorerSidebar';
 import { SoundTrackDock } from './components/SoundTrackDock';
 import { SamplerDock } from './components/SamplerDock';
+import { DompicWaveModal } from './components/dompicwave/DompicWaveModal';
 
 const STORAGE_KEY = 'klang-studio-daw-v1';
 const GLOBAL_VST_LIBRARY_KEY = 'dompic-studio-vst-library-v1';
@@ -149,6 +153,7 @@ export default function App() {
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [addVstOpen, setAddVstOpen] = useState(false);
   const [vstHostModalOpen, setVstHostModalOpen] = useState(false);
+  const [dompicWaveTrackId, setDompicWaveTrackId] = useState<string | null>(null);
   const [hostStatus, setHostStatus] = useState<HostHealthStatus>({ connected: false });
   const [vstLoadStates, setVstLoadStates] = useState<Record<string, VstTrackLoadState>>({});
   const [updateInfo, setUpdateInfo] = useState<DesktopUpdateInfo | null>(null);
@@ -340,6 +345,7 @@ export default function App() {
       }
       lastCommittedTracksRef.current = JSON.stringify(nextState.tracks);
       setState(nextState);
+      audioEngine.setBpm(nextState.bpm);
       setActiveProjectId(proj.id);
       setSelectedClipIds(new Set());
       setSaveStatus('saved');
@@ -407,7 +413,7 @@ export default function App() {
   const probeHost = useCallback(async (): Promise<HostHealthStatus> => {
     const status = await vstBridge.checkHealth();
     setHostStatus(status);
-    audioEngine.setDesktopHostConnected(status.connected);
+    audioEngine.setDesktopHostConnected(status.connected, status.apiLevel ?? 1);
     return status;
   }, []);
 
@@ -475,6 +481,13 @@ export default function App() {
       const res = await vstBridge.loadPlugin(track.id, track.vstPluginPath, pid);
       if (res.ok) {
         await vstBridge.setTrackVolume(track.id, track.volume, track.muted);
+        if ((hostStatus.apiLevel ?? 1) >= 2) {
+          void vstBridge.syncSequences(
+            stateRef.current.tracks
+              .filter((t) => t.kind === 'vst')
+              .map((t) => ({ trackId: t.id, events: collectTrackOfflineEvents(t) }))
+          );
+        }
         setVstLoadStates((prev) => ({ ...prev, [track.id]: { status: 'loaded' } }));
         if (openEditorAfterLoad) {
           void vstBridge.openPluginEditor(track.id);
@@ -696,7 +709,7 @@ export default function App() {
     exportNoticeTimerRef.current = window.setTimeout(() => {
       exportNoticeTimerRef.current = null;
       setExportNotice(null);
-    }, 5500);
+    }, 8000);
   }, []);
 
   const hasAnyNotes = useMemo(
@@ -732,6 +745,67 @@ export default function App() {
     }
   }, [effectiveLoopEnd, state.totalBars]);
 
+  const buildVstSequencePayload = useCallback((tracks: Track[]): TrackSequenceSyncItem[] => {
+    return tracks
+      .filter((t) => t.kind === 'vst')
+      .map((t) => ({
+        trackId: t.id,
+        events: collectTrackOfflineEvents(t),
+      }));
+  }, []);
+
+  const computeEffectivePlayLoopEnd = useCallback((s: DawState): number => {
+    let maxEnd = 0;
+    for (const t of s.tracks) {
+      for (const c of t.clips) {
+        maxEnd = Math.max(maxEnd, c.startBeat + getClipTotalBeats(c));
+      }
+      for (const c of t.audioClips ?? []) {
+        maxEnd = Math.max(maxEnd, c.startBeat + c.lengthBeats);
+      }
+    }
+    return s.loopEnabled
+      ? Math.max(BEATS_PER_BAR, maxEnd > 0 ? Math.ceil(maxEnd / BEATS_PER_BAR) * BEATS_PER_BAR : s.loopEndBeat)
+      : Math.max(s.totalBars * BEATS_PER_BAR, maxEnd + BEATS_PER_BAR);
+  }, []);
+
+  // Keep native C++ VST3 sequencer & solo/mute state in sync whenever clips, BPM, or loop settings change
+  useEffect(() => {
+    if (!hostStatus.connected || !activeProjectId) return;
+    const anySolo = state.tracks.some((t) => t.solo);
+    for (const t of state.tracks) {
+      if (t.kind === 'vst') {
+        const effMuted = t.muted || (anySolo && !t.solo);
+        void vstBridge.setTrackVolume(t.id, t.volume, effMuted);
+      }
+    }
+
+    if ((hostStatus.apiLevel ?? 1) < 2) return;
+    const timer = window.setTimeout(() => {
+      const current = stateRef.current;
+      void vstBridge.syncSequences(buildVstSequencePayload(current.tracks), {
+        playing: isPlayingRef.current,
+        bpm: current.bpm,
+        positionBeats: playheadRef.current,
+        loopEnabled: current.loopEnabled,
+        loopStartBeat: 0,
+        loopEndBeat: computeEffectivePlayLoopEnd(current),
+      });
+    }, 35);
+    return () => window.clearTimeout(timer);
+  }, [
+    activeProjectId,
+    hostStatus.connected,
+    hostStatus.apiLevel,
+    state.tracks,
+    state.bpm,
+    state.loopEnabled,
+    state.totalBars,
+    state.loopEndBeat,
+    buildVstSequencePayload,
+    computeEffectivePlayLoopEnd,
+  ]);
+
   // Transport stop helper
   const stopScheduler = useCallback((resetToZero: boolean) => {
     const s = schedulerRef.current;
@@ -743,7 +817,7 @@ export default function App() {
       window.cancelAnimationFrame(s.rafId);
       s.rafId = null;
     }
-    audioEngine.stopAllVoices();
+    audioEngine.stopAllVoices(true);
     setIsPlaying(false);
     if (resetToZero) {
       playheadRef.current = 0;
@@ -751,14 +825,24 @@ export default function App() {
       setScrollResetToken((n) => n + 1);
     }
     if (hostStatus.connected) {
-      void vstBridge.setTransport(false, stateRef.current.bpm, resetToZero ? 0 : playheadRef.current);
+      const current = stateRef.current;
+      void vstBridge.setTransport(
+        false,
+        current.bpm,
+        resetToZero ? 0 : playheadRef.current,
+        {
+          loopEnabled: current.loopEnabled,
+          loopStartBeat: 0,
+          loopEndBeat: computeEffectivePlayLoopEnd(current),
+        }
+      );
       // Silently save all VST presets whenever playback pauses/stops so tweaks are never lost
       const pid = activeProjectIdRef.current ?? '';
-      if (pid && stateRef.current.tracks.some((t) => t.kind === 'vst')) {
+      if (pid && current.tracks.some((t) => t.kind === 'vst')) {
         void vstBridge.saveAllStates(pid);
       }
     }
-  }, [hostStatus.connected]);
+  }, [hostStatus.connected, computeEffectivePlayLoopEnd]);
 
   const handleExportAudio = useCallback(
     async (format: AudioExportFormat) => {
@@ -768,12 +852,16 @@ export default function App() {
       }
       setIsExportingAudio(true);
       try {
-        const res = await exportProjectToAudioFile(stateRef.current, format);
+        const res = await exportProjectToAudioFile(
+          stateRef.current,
+          format,
+          activeProjectIdRef.current ?? ''
+        );
         if (!res.ok) {
           showExportNotice('error', res.reason || 'Audio export failed.');
         } else if (res.hasVstWarning) {
           showExportNotice(
-            'info',
+            'error',
             `Exported .${format}. ${res.vstFallbackReason || 'External VST3 tracks used preview synth audio.'}`
           );
         } else if ((res.vstRenderedCount ?? 0) > 0) {
@@ -801,8 +889,10 @@ export default function App() {
       window.cancelAnimationFrame(s.rafId);
       s.rafId = null;
     }
-    audioEngine.stopAllVoices();
+    audioEngine.stopAllVoices(true);
 
+    const currentAtStart = stateRef.current;
+    audioEngine.setBpm(currentAtStart.bpm);
     const now = audioEngine.getCurrentTime();
     const startBeat = playheadRef.current;
     s.anchorTime = now;
@@ -813,7 +903,23 @@ export default function App() {
     setIsPlaying(true);
 
     if (hostStatus.connected) {
-      void vstBridge.setTransport(true, stateRef.current.bpm, startBeat);
+      const transportLoopEnd = computeEffectivePlayLoopEnd(currentAtStart);
+      if ((hostStatus.apiLevel ?? 1) >= 2) {
+        void vstBridge.syncSequences(buildVstSequencePayload(currentAtStart.tracks), {
+          playing: true,
+          bpm: currentAtStart.bpm,
+          positionBeats: startBeat,
+          loopEnabled: currentAtStart.loopEnabled,
+          loopStartBeat: 0,
+          loopEndBeat: transportLoopEnd,
+        });
+      } else {
+        void vstBridge.setTransport(true, currentAtStart.bpm, startBeat, {
+          loopEnabled: currentAtStart.loopEnabled,
+          loopStartBeat: 0,
+          loopEndBeat: transportLoopEnd,
+        });
+      }
     }
 
     const LOOKAHEAD_SEC = 0.18;
@@ -842,7 +948,8 @@ export default function App() {
 
       if (currentBeat >= loopEnd) {
         if (currentState.loopEnabled) {
-          audioEngine.stopAllVoices();
+          // When native C++ sequencer is active, let C++ handle the loop boundary sample-accurately without HTTP panic!
+          audioEngine.stopAllVoices((hostStatus.apiLevel ?? 1) < 2);
           s.anchorTime = audioNow;
           s.anchorBeat = 0;
           s.lastScheduledBeat = -0.0001;
@@ -882,7 +989,7 @@ export default function App() {
               if (relStart >= totalClipBeats - 0.001) continue;
               const noteStart = clip.startBeat + relStart;
               if (noteStart > s.lastScheduledBeat && noteStart <= windowEndBeat && noteStart < loopEnd) {
-                const dedupKey = `${track.id}:${note.pitch}:${Math.round(noteStart * 16)}`;
+                const dedupKey = `${track.id}:${note.pitch}:${Math.round(noteStart * 64)}`;
                 if (firedKeys.has(dedupKey)) continue;
                 firedKeys.add(dedupKey);
                 const scheduleTime = s.anchorTime + (noteStart - s.anchorBeat) * secPerBeat;
@@ -951,10 +1058,14 @@ export default function App() {
     tick();
     s.timerId = window.setInterval(tick, 20);
     s.rafId = window.requestAnimationFrame(animate);
-  }, [hostStatus.connected, stopScheduler]);
+  }, [hostStatus.connected, hostStatus.apiLevel, stopScheduler, buildVstSequencePayload, computeEffectivePlayLoopEnd]);
 
   // Adjust anchor smoothly if BPM changes while playing
   const handleChangeBpm = useCallback((nextBpm: number) => {
+    audioEngine.setBpm(nextBpm);
+    stateRef.current.tracks.forEach((t) => {
+      if (t.kind === 'dompicwave') audioEngine.syncDompicWaveTrack(t, nextBpm);
+    });
     setState((prev) => ({ ...prev, bpm: nextBpm }));
     if (isPlaying) {
       const s = schedulerRef.current;
@@ -963,10 +1074,15 @@ export default function App() {
       s.anchorBeat = s.anchorBeat + (now - s.anchorTime) / oldSecPerBeat;
       s.anchorTime = now;
       if (hostStatus.connected) {
-        void vstBridge.setTransport(true, nextBpm, s.anchorBeat);
+        const current = stateRef.current;
+        void vstBridge.setTransport(true, nextBpm, s.anchorBeat, {
+          loopEnabled: current.loopEnabled,
+          loopStartBeat: 0,
+          loopEndBeat: computeEffectivePlayLoopEnd(current),
+        });
       }
     }
-  }, [isPlaying, hostStatus.connected]);
+  }, [isPlaying, hostStatus.connected, computeEffectivePlayLoopEnd]);
 
   const handleTogglePlay = useCallback(() => {
     if (isPlaying) {
@@ -984,15 +1100,23 @@ export default function App() {
       setScrollResetToken((n) => n + 1);
     }
     if (isPlaying) {
-      audioEngine.stopAllVoices();
+      audioEngine.stopAllVoices(true);
       const s = schedulerRef.current;
       s.anchorTime = audioEngine.getCurrentTime();
       s.anchorBeat = safeBeat;
       s.lastScheduledBeat = safeBeat - 0.0001;
       s.lastMetronomeBeat = Math.floor(safeBeat) - 1;
       s.firedAudioKeys.clear();
+      if (hostStatus.connected) {
+        const current = stateRef.current;
+        void vstBridge.setTransport(true, current.bpm, safeBeat, {
+          loopEnabled: current.loopEnabled,
+          loopStartBeat: 0,
+          loopEndBeat: computeEffectivePlayLoopEnd(current),
+        });
+      }
     }
-  }, [isPlaying]);
+  }, [isPlaying, hostStatus.connected, computeEffectivePlayLoopEnd]);
 
   // Spacebar play/pause shortcut
   useEffect(() => {
@@ -1042,6 +1166,36 @@ export default function App() {
         bottomTab: 'instrument',
       };
     });
+    setDockCollapsed(false);
+  }, []);
+
+  const handleAddDompicWaveTrack = useCallback(() => {
+    const newId = createId('trk');
+    setState((prev) => {
+      const count = prev.tracks.filter((t) => t.kind === 'dompicwave').length + 1;
+      const color = '#A78BFA';
+      const newTrack: Track = {
+        id: newId,
+        name: count === 1 ? 'DompicWAVE' : `DompicWAVE ${count}`,
+        kind: 'dompicwave',
+        color,
+        volume: 0.85,
+        muted: false,
+        solo: false,
+        pianoParams: { ...DEFAULT_PIANO_PARAMS },
+        vstParams: { ...DEFAULT_VST_PARAMS },
+        dompicWaveParams: createDefaultDompicWaveParams(),
+        clips: [],
+      };
+      return {
+        ...prev,
+        tracks: [...prev.tracks, newTrack],
+        selectedTrackId: newTrack.id,
+        selectedClipId: null,
+        bottomTab: 'instrument',
+      };
+    });
+    setDompicWaveTrackId(newId);
     setDockCollapsed(false);
   }, []);
 
@@ -1483,7 +1637,9 @@ export default function App() {
         const tracks = prev.tracks.map((t) => (t.id === trackId ? { ...t, ...patch } : t));
         const updated = tracks.find((t) => t.id === trackId);
         if (updated && hostStatus.connected) {
-          void vstBridge.setTrackVolume(trackId, updated.volume, updated.muted);
+          const anySolo = tracks.some((t) => t.solo);
+          const effMuted = updated.muted || (anySolo && !updated.solo);
+          void vstBridge.setTrackVolume(trackId, updated.volume, effMuted);
         }
         return { ...prev, tracks };
       });
@@ -1493,6 +1649,8 @@ export default function App() {
 
   const handleDeleteTrack = useCallback(
     (trackId: string) => {
+      audioEngine.disposeDompicWaveTrack(trackId);
+      setDompicWaveTrackId((cur) => (cur === trackId ? null : cur));
       if (hostStatus.connected) {
         void vstBridge.removePlugin(trackId);
         const pid = activeProjectIdRef.current ?? '';
@@ -2185,6 +2343,18 @@ export default function App() {
     }));
   }, []);
 
+  const handleUpdateDompicWaveParams = useCallback((trackId: string, next: DompicWaveParams) => {
+    setState((prev) => {
+      const tracks = prev.tracks.map((t) => {
+        if (t.id !== trackId) return t;
+        const updated = { ...t, dompicWaveParams: next };
+        audioEngine.syncDompicWaveTrack(updated, prev.bpm);
+        return updated;
+      });
+      return { ...prev, tracks };
+    });
+  }, []);
+
   // Bottom dock drag-resize splitter
   const handleDockSplitterDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -2447,6 +2617,7 @@ export default function App() {
           onSelectClip={handleSelectClip}
           onSelectClips={handleSelectClips}
           onAddInstrumentTrack={handleAddInstrumentTrack}
+          onAddDompicWaveTrack={handleAddDompicWaveTrack}
           onAddSamplerTrack={handleAddSamplerTrack}
           onAddSoundTrack={handleAddSoundTrack}
           onOpenAddVstModal={() => setAddVstOpen(true)}
@@ -2469,6 +2640,7 @@ export default function App() {
           onSeekBeat={handleSeekBeat}
           vstLoadStates={vstLoadStates}
           onOpenVstWindow={(trackId) => void handleOpenVstWindow(trackId)}
+          onOpenDompicWave={(trackId) => setDompicWaveTrackId(trackId)}
           externalAudioDropTarget={externalAudioDropTarget}
         />
       </div>
@@ -2506,6 +2678,8 @@ export default function App() {
             >
               {selectedTrack?.kind === 'vst' ? (
                 <Plug className="w-3.5 h-3.5 text-[#4FA686]" />
+              ) : selectedTrack?.kind === 'dompicwave' ? (
+                <Waves className="w-3.5 h-3.5 text-[#A78BFA]" />
               ) : selectedTrack?.kind === 'sampler' ? (
                 <LayoutGrid className="w-3.5 h-3.5 text-[#A76FF0]" />
               ) : selectedTrack?.kind === 'audio' ? (
@@ -2610,6 +2784,8 @@ export default function App() {
                   onReloadVst={handleReloadVst}
                   onPanicVst={handlePanicVst}
                   onQuickAddInstrument={handleAddInstrumentTrack}
+                  onOpenDompicWave={(trackId) => setDompicWaveTrackId(trackId)}
+                  onUpdateDompicWaveParams={handleUpdateDompicWaveParams}
                 />
               )
             ) : (
@@ -2661,6 +2837,15 @@ export default function App() {
         onRetryConnection={async () => {
           await probeHost();
         }}
+      />
+
+      <DompicWaveModal
+        isOpen={Boolean(dompicWaveTrackId)}
+        track={state.tracks.find((t) => t.id === dompicWaveTrackId) ?? null}
+        onClose={() => setDompicWaveTrackId(null)}
+        onUpdateParams={handleUpdateDompicWaveParams}
+        onNoteOn={handleNoteOn}
+        onNoteOff={handleNoteOff}
       />
 
       {exportNotice && (

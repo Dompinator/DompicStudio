@@ -5,9 +5,11 @@ import {
   SamplerPad,
   Track,
   VstPreviewParams,
+  getTrackDompicWaveParams,
 } from '../types/daw';
 import { midiToFrequency } from '../utils/music';
 import { getDecodedAudioBuffer } from './audioStore';
+import { DompicWaveFxBus, spawnDompicWaveVoice } from './dompicWaveEngine';
 import { spawnInstrumentVoice } from './instruments';
 import { vstBridge, webMidiManager } from './vstBridge';
 
@@ -29,10 +31,54 @@ class StudioAudioEngine {
   private activeAudioSources = new Set<AudioBufferSourceNode>();
   private previewSource: AudioBufferSourceNode | null = null;
   private desktopHostConnected = false;
+  private nativeSequencerSupported = false;
   private playbackGeneration = 0;
+  private currentBpm = 120;
+  private dompicBuses = new Map<string, DompicWaveFxBus>();
 
-  setDesktopHostConnected(connected: boolean): void {
+  setDesktopHostConnected(connected: boolean, apiLevel = 1): void {
     this.desktopHostConnected = connected;
+    this.nativeSequencerSupported = connected && apiLevel >= 2;
+  }
+
+  setBpm(bpm: number): void {
+    this.currentBpm = Math.max(40, Math.min(240, bpm || 120));
+  }
+
+  private getOrUpdateDompicBus(track: Track): DompicWaveFxBus {
+    const ctx = this.ensureContext();
+    const target = this.compressor ?? ctx.destination;
+    const params = getTrackDompicWaveParams(track);
+    let bus = this.dompicBuses.get(track.id);
+    if (!bus) {
+      bus = new DompicWaveFxBus(ctx, target, params.fx, this.currentBpm, params.masterGain);
+      this.dompicBuses.set(track.id, bus);
+    } else {
+      bus.update(params.fx, this.currentBpm, params.masterGain);
+    }
+    return bus;
+  }
+
+  syncDompicWaveTrack(track: Track, bpm: number): void {
+    this.currentBpm = Math.max(40, Math.min(240, bpm || 120));
+    if (track.kind !== 'dompicwave' || !this.ctx) return;
+    const bus = this.dompicBuses.get(track.id);
+    if (bus) {
+      const params = getTrackDompicWaveParams(track);
+      bus.update(params.fx, this.currentBpm, params.masterGain);
+    }
+  }
+
+  disposeDompicWaveTrack(trackId: string): void {
+    const bus = this.dompicBuses.get(trackId);
+    if (bus) {
+      bus.disconnect();
+      this.dompicBuses.delete(trackId);
+    }
+  }
+
+  getDompicWaveAnalyser(trackId: string): AnalyserNode | null {
+    return this.dompicBuses.get(trackId)?.analyser ?? null;
   }
 
   private ensureContext(): AudioContext {
@@ -142,6 +188,24 @@ class StudioAudioEngine {
       return;
     }
 
+    if (track.kind === 'dompicwave') {
+      if (track.muted) return;
+      const ctx = this.ensureContext();
+      const bus = this.getOrUpdateDompicBus(track);
+      const dwParams = getTrackDompicWaveParams(track);
+      const voice = spawnDompicWaveVoice(
+        ctx,
+        bus.input,
+        dwParams,
+        this.currentBpm,
+        pitch,
+        velocity,
+        track.volume
+      );
+      this.activeVoices.set(voiceKey, voice);
+      return;
+    }
+
     if (track.muted) return;
     const voice = this.spawnPianoVoice(track.pianoParams, pitch, velocity, track.volume);
     this.activeVoices.set(voiceKey, voice);
@@ -174,11 +238,10 @@ class StudioAudioEngine {
 
     if (track.kind === 'vst') {
       const gen = this.playbackGeneration;
-      if (this.desktopHostConnected) {
+      if (this.desktopHostConnected && !this.nativeSequencerSupported) {
         const onDelay = Math.max(0, (safeStart - ctx.currentTime) * 1000);
         const offDelay = Math.max(onDelay + 20, onDelay + safeDur * 1000);
-        // Dispatch immediately to the native VST3 host with sample-accurate delayMs
-        // so browser timer jitter never overlaps, stalls, or drops plugin notes.
+        // Legacy sidecar fallback when apiLevel < 2
         void vstBridge.sendMidiNote(track.id, pitch, velocity, true, track.vstParams.midiChannel, onDelay);
         void vstBridge.sendMidiNote(track.id, pitch, 0, false, track.vstParams.midiChannel, offDelay);
       }
@@ -210,6 +273,24 @@ class StudioAudioEngine {
       const pad = track.samplerPads?.[padIdx];
       if (!pad?.audioAssetId) return;
       this.triggerSamplerPad(pad, velocity, track.volume, safeStart, this.playbackGeneration);
+      return;
+    }
+
+    if (track.kind === 'dompicwave') {
+      const bus = this.getOrUpdateDompicBus(track);
+      const dwParams = getTrackDompicWaveParams(track);
+      const voice = spawnDompicWaveVoice(
+        ctx,
+        bus.input,
+        dwParams,
+        this.currentBpm,
+        pitch,
+        velocity,
+        track.volume,
+        safeStart,
+        safeDur
+      );
+      this.trackScheduledVoice(voice);
       return;
     }
 
@@ -288,7 +369,7 @@ class StudioAudioEngine {
     osc.stop(safeTime + 0.045);
   }
 
-  stopAllVoices(): void {
+  stopAllVoices(includeNativeVst = true): void {
     this.playbackGeneration += 1;
     this.scheduledTimers.forEach((id) => window.clearTimeout(id));
     this.scheduledTimers.clear();
@@ -309,7 +390,7 @@ class StudioAudioEngine {
     });
     this.activeAudioSources.clear();
 
-    if (this.desktopHostConnected) {
+    if (includeNativeVst && this.desktopHostConnected) {
       void vstBridge.panicAll();
     }
   }

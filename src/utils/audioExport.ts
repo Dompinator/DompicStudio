@@ -1,5 +1,6 @@
 import { Mp3Encoder } from '@breezystack/lamejs';
 import { getDecodedAudioBuffer } from '../audio/audioStore';
+import { DompicWaveFxBus, spawnDompicWaveVoice } from '../audio/dompicWaveEngine';
 import { spawnInstrumentVoice } from '../audio/instruments';
 import { OfflineRenderNoteEvent, vstBridge } from '../audio/vstBridge';
 import {
@@ -10,6 +11,7 @@ import {
   Track,
   VstPreviewParams,
   getClipTotalBeats,
+  getTrackDompicWaveParams,
 } from '../types/daw';
 import { midiToFrequency } from './music';
 
@@ -23,7 +25,8 @@ export interface AudioExportResult {
   vstFallbackReason?: string;
 }
 
-function collectTrackOfflineEvents(track: Track): OfflineRenderNoteEvent[] {
+export function collectTrackOfflineEvents(track: Track): OfflineRenderNoteEvent[] {
+  const channel = Math.max(1, Math.min(16, track.vstParams?.midiChannel ?? 1));
   const events: OfflineRenderNoteEvent[] = [];
   for (const clip of track.clips) {
     const totalClipBeats = getClipTotalBeats(clip);
@@ -37,8 +40,8 @@ function collectTrackOfflineEvents(track: Track): OfflineRenderNoteEvent[] {
         const maxDurBeats = Math.min(patternLen - note.startBeat, totalClipBeats - relStart);
         const durBeats = Math.max(0.02, Math.min(note.durationBeats, maxDurBeats));
         const vel = Math.max(1, Math.min(127, Math.round(note.velocity)));
-        events.push({ beat: startBeat, channel: 1, pitch: note.pitch, velocity: vel, isNoteOn: true });
-        events.push({ beat: startBeat + durBeats, channel: 1, pitch: note.pitch, velocity: 0, isNoteOn: false });
+        events.push({ beat: startBeat, channel, pitch: note.pitch, velocity: vel, isNoteOn: true });
+        events.push({ beat: startBeat + durBeats, channel, pitch: note.pitch, velocity: 0, isNoteOn: false });
       }
     }
   }
@@ -262,7 +265,8 @@ function computeProjectBeats(tracks: Track[]): number {
 
 export async function exportProjectToAudioFile(
   state: DawState,
-  format: AudioExportFormat
+  format: AudioExportFormat,
+  projectId = ''
 ): Promise<AudioExportResult> {
   const anySolo = state.tracks.some((t) => t.solo);
   const activeTracks = state.tracks.filter((t) => !t.muted && (!anySolo || t.solo));
@@ -319,14 +323,25 @@ export async function exportProjectToAudioFile(
       if (events.length === 0) continue;
 
       if (hostHealth.connected) {
-        const renderRes = await vstBridge.renderTrackWav(track.id, state.bpm, durationSec, events);
+        let renderRes = await vstBridge.renderTrackWav(track.id, state.bpm, durationSec, events);
+        if (
+          !renderRes.ok &&
+          track.vstPluginPath &&
+          renderRes.error.toLowerCase().includes('no vst3 plugin is loaded')
+        ) {
+          const loaded = await vstBridge.loadPlugin(track.id, track.vstPluginPath, projectId);
+          if (loaded.ok) {
+            await vstBridge.setTrackVolume(track.id, track.volume, track.muted);
+            renderRes = await vstBridge.renderTrackWav(track.id, state.bpm, durationSec, events);
+          }
+        }
         if (renderRes.ok) {
           try {
             const decoded = await offline.decodeAudioData(renderRes.wav);
             const src = offline.createBufferSource();
             src.buffer = decoded;
             const gain = offline.createGain();
-            // Route lossless 32-bit float VST3 render straight to masterGain (0.85) to match live headroom
+            // Route lossless VST3 render straight to masterGain (0.85) to match live headroom
             gain.gain.value = Math.max(0, Math.min(1, track.volume));
             src.connect(gain);
             gain.connect(masterGain);
@@ -345,7 +360,7 @@ export async function exportProjectToAudioFile(
         }
       } else {
         hasVstWarning = true;
-        vstFallbackReason = 'VST3 host is not connected. Used preview sound for VST3 tracks.';
+        vstFallbackReason = 'VST3 host is not connected (open the Windows desktop app to export real VST3 audio).';
       }
 
       // Fallback to preview synth only when desktop VST3 host is unavailable or failed
@@ -409,6 +424,37 @@ export async function exportProjectToAudioFile(
             src.connect(gain);
             gain.connect(compressor);
             src.start(startTime);
+          }
+        }
+      }
+      continue;
+    }
+
+    if (track.kind === 'dompicwave') {
+      const dwParams = getTrackDompicWaveParams(track);
+      const fxBus = new DompicWaveFxBus(offline, compressor, dwParams.fx, state.bpm, dwParams.masterGain);
+      for (const clip of track.clips) {
+        const totalClipBeats = getClipTotalBeats(clip);
+        const patternLen = Math.max(0.25, clip.lengthBeats);
+        for (let repOffset = 0; repOffset < totalClipBeats - 0.001; repOffset += patternLen) {
+          for (const note of clip.notes) {
+            if (note.startBeat >= patternLen - 0.001) continue;
+            const relStart = repOffset + note.startBeat;
+            if (relStart >= totalClipBeats - 0.001) continue;
+            const startTime = Math.max(0, (clip.startBeat + relStart) * secPerBeat);
+            const maxDurBeats = Math.min(patternLen - note.startBeat, totalClipBeats - relStart);
+            const durSec = Math.max(0.05, Math.min(note.durationBeats, maxDurBeats) * secPerBeat);
+            spawnDompicWaveVoice(
+              offline,
+              fxBus.input,
+              dwParams,
+              state.bpm,
+              note.pitch,
+              note.velocity,
+              track.volume,
+              startTime,
+              durSec
+            );
           }
         }
       }

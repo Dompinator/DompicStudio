@@ -3,7 +3,9 @@ export const VST_HOST_URL = 'http://127.0.0.1:47321';
 export interface HostHealthStatus {
   connected: boolean;
   hostVersion?: string;
+  apiLevel?: number;
   sampleRate?: number;
+  bufferSize?: number;
   audioDevice?: string;
   platform?: string;
 }
@@ -145,7 +147,14 @@ function enqueueMidiEvent(ev: MidiQueueEvent): void {
 
 export const vstBridge = {
   async checkHealth(): Promise<HostHealthStatus> {
-    const data = await fetchJson<{ version: string; sampleRate: number; audioDevice: string; platform: string }>(
+    const data = await fetchJson<{
+      version: string;
+      apiLevel?: number;
+      sampleRate: number;
+      bufferSize?: number;
+      audioDevice: string;
+      platform: string;
+    }>(
       '/api/health',
       { method: 'GET' },
       1500
@@ -154,7 +163,9 @@ export const vstBridge = {
     return {
       connected: true,
       hostVersion: data.version,
+      apiLevel: typeof data.apiLevel === 'number' ? data.apiLevel : 1,
       sampleRate: data.sampleRate,
+      bufferSize: data.bufferSize,
       audioDevice: data.audioDevice,
       platform: data.platform,
     };
@@ -328,11 +339,43 @@ export const vstBridge = {
     });
   },
 
-  async setTransport(playing: boolean, bpm: number, positionBeats: number): Promise<void> {
+  async setTransport(
+    playing: boolean,
+    bpm: number,
+    positionBeats: number,
+    loop?: { loopEnabled: boolean; loopStartBeat: number; loopEndBeat: number }
+  ): Promise<void> {
     await fetchJson('/api/transport', {
       method: 'POST',
-      body: JSON.stringify({ playing, bpm, positionBeats }),
-    }, 400);
+      body: JSON.stringify({
+        playing,
+        bpm,
+        positionBeats,
+        ...(loop ?? {}),
+      }),
+    }, 500);
+  },
+
+  async syncSequences(
+    tracks: TrackSequenceSyncItem[],
+    transport?: {
+      playing: boolean;
+      bpm: number;
+      positionBeats: number;
+      loopEnabled: boolean;
+      loopStartBeat: number;
+      loopEndBeat: number;
+    }
+  ): Promise<boolean> {
+    const res = await fetchJson<{ ok: boolean }>(
+      '/api/sequence/sync',
+      {
+        method: 'POST',
+        body: JSON.stringify({ tracks, ...(transport ? { transport } : {}) }),
+      },
+      2000
+    );
+    return Boolean(res?.ok);
   },
 
   async renderTrackWav(
@@ -376,6 +419,11 @@ export interface OfflineRenderNoteEvent {
   pitch: number;
   velocity: number;
   isNoteOn: boolean;
+}
+
+export interface TrackSequenceSyncItem {
+  trackId: string;
+  events: OfflineRenderNoteEvent[];
 }
 
 export interface MidiOutputInfo {

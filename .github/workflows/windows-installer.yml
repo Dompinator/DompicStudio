@@ -66,6 +66,33 @@ jobs:
           Copy-Item $builtExe.FullName -Destination src-tauri/binaries/vst-host-x86_64-pc-windows-msvc.exe -Force
           Write-Host "Staged sidecar from $($builtExe.FullName)"
 
+      - name: Cache compiled DompicWAVE VST3 + Standalone plugin
+        id: cache-dompicwave
+        uses: actions/cache@v5
+        with:
+          path: dist-dompicwave
+          key: dompicwave-win-${{ hashFiles('plugins/dompicwave/**') }}
+
+      - name: Configure and build DompicWAVE (VST3 + Standalone)
+        if: steps.cache-dompicwave.outputs.cache-hit != 'true'
+        run: |
+          cmake -S plugins/dompicwave -B build-dompicwave -A x64
+          cmake --build build-dompicwave --config Release --target DompicWAVE_VST3 DompicWAVE_Standalone --parallel
+
+      - name: Package DompicWAVE VST3 & Standalone outputs
+        if: steps.cache-dompicwave.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-dompicwave | Out-Null
+          $vst3Dir = Get-ChildItem -Path build-dompicwave -Filter "DompicWAVE.vst3" -Directory -Recurse | Where-Object { $_.FullName -match "Release" } | Select-Object -First 1
+          $standaloneExe = Get-ChildItem -Path build-dompicwave -Filter "DompicWAVE.exe" -File -Recurse | Where-Object { $_.FullName -match "Release" } | Select-Object -First 1
+          if (-not $vst3Dir -or -not $standaloneExe) {
+            throw "Could not find compiled DompicWAVE VST3 or Standalone outputs."
+          }
+          Compress-Archive -Path $vst3Dir.FullName -DestinationPath "dist-dompicwave/DompicWAVE-VST3.zip" -Force
+          Copy-Item $standaloneExe.FullName -Destination "dist-dompicwave/DompicWAVE-Standalone.exe" -Force
+          Write-Host "Packaged DompicWAVE-VST3.zip and DompicWAVE-Standalone.exe"
+
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -111,12 +138,13 @@ jobs:
       - name: Build Windows NSIS Installer
         run: cargo tauri build --target x86_64-pc-windows-msvc
 
-      - name: Upload Windows Installer Artifact
+      - name: Upload Windows Installer & DompicWAVE Artifacts
         uses: actions/upload-artifact@v5
         with:
           name: DompicSTUDIO-Windows-Installer
           path: |
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+            dist-dompicwave/*
 
       - name: Publish Latest Windows Release (.exe)
         shell: pwsh
@@ -138,11 +166,14 @@ jobs:
           } | ConvertTo-Json
           $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
           [System.IO.File]::WriteAllText((Join-Path (Get-Location) "version.json"), $versionJson, $utf8NoBom)
+          $releaseAssets = @($stableExe, "version.json")
+          if (Test-Path "dist-dompicwave/DompicWAVE-VST3.zip") { $releaseAssets += "dist-dompicwave/DompicWAVE-VST3.zip" }
+          if (Test-Path "dist-dompicwave/DompicWAVE-Standalone.exe") { $releaseAssets += "dist-dompicwave/DompicWAVE-Standalone.exe" }
           $releaseTag = "latest"
           gh release view $releaseTag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $releaseTag $stableExe "version.json" --clobber
-            gh release edit $releaseTag --title "DompicSTUDIO Latest (Windows)" --notes "Latest Windows installer with native VST3 host support (Build #$($env:GITHUB_RUN_NUMBER) / $shortSha)." --latest
+            gh release upload $releaseTag @releaseAssets --clobber
+            gh release edit $releaseTag --title "DompicSTUDIO Latest (Windows)" --notes "Latest Windows installer with native VST3 host & DompicWAVE plugin (Build #$($env:GITHUB_RUN_NUMBER) / $shortSha)." --latest
           } else {
-            gh release create $releaseTag $stableExe "version.json" --title "DompicSTUDIO Latest (Windows)" --notes "Latest Windows installer with native VST3 host support (Build #$($env:GITHUB_RUN_NUMBER) / $shortSha)." --latest
+            gh release create $releaseTag @releaseAssets --title "DompicSTUDIO Latest (Windows)" --notes "Latest Windows installer with native VST3 host & DompicWAVE plugin (Build #$($env:GITHUB_RUN_NUMBER) / $shortSha)." --latest
           }
