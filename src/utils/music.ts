@@ -1,6 +1,98 @@
 import { BEATS_PER_BAR } from '../types/daw';
 
-const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+export const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+
+export type ScaleId =
+  | 'major'
+  | 'minor'
+  | 'major-pentatonic'
+  | 'minor-pentatonic'
+  | 'harmonic-minor'
+  | 'melodic-minor'
+  | 'dorian'
+  | 'phrygian'
+  | 'lydian'
+  | 'mixolydian'
+  | 'blues'
+  | 'phrygian-dominant';
+
+export interface ScaleDef {
+  id: ScaleId;
+  name: string;
+  shortName: string;
+  intervals: number[];
+}
+
+export const POPULAR_SCALES: ScaleDef[] = [
+  { id: 'major', name: 'Major', shortName: 'Maj', intervals: [0, 2, 4, 5, 7, 9, 11] },
+  { id: 'minor', name: 'Minor', shortName: 'Min', intervals: [0, 2, 3, 5, 7, 8, 10] },
+  { id: 'major-pentatonic', name: 'Major Pentatonic', shortName: 'Maj Pent', intervals: [0, 2, 4, 7, 9] },
+  { id: 'minor-pentatonic', name: 'Minor Pentatonic', shortName: 'Min Pent', intervals: [0, 3, 5, 7, 10] },
+  { id: 'harmonic-minor', name: 'Harmonic Minor', shortName: 'Harm Min', intervals: [0, 2, 3, 5, 7, 8, 11] },
+  { id: 'melodic-minor', name: 'Melodic Minor', shortName: 'Mel Min', intervals: [0, 2, 3, 5, 7, 9, 11] },
+  { id: 'dorian', name: 'Dorian', shortName: 'Dor', intervals: [0, 2, 3, 5, 7, 9, 10] },
+  { id: 'phrygian', name: 'Phrygian', shortName: 'Phr', intervals: [0, 1, 3, 5, 7, 8, 10] },
+  { id: 'lydian', name: 'Lydian', shortName: 'Lyd', intervals: [0, 2, 4, 6, 7, 9, 11] },
+  { id: 'mixolydian', name: 'Mixolydian', shortName: 'Mix', intervals: [0, 2, 4, 5, 7, 9, 10] },
+  { id: 'blues', name: 'Blues', shortName: 'Blues', intervals: [0, 3, 5, 6, 7, 10] },
+  { id: 'phrygian-dominant', name: 'Phrygian Dom.', shortName: 'Phr Dom', intervals: [0, 1, 4, 5, 7, 8, 10] },
+];
+
+export function getScaleDef(scaleId: ScaleId): ScaleDef {
+  return POPULAR_SCALES.find((s) => s.id === scaleId) ?? POPULAR_SCALES[0];
+}
+
+export function isPitchScaleRoot(pitch: number, rootSemitone: number): boolean {
+  const semitone = ((pitch % 12) + 12) % 12;
+  const root = ((rootSemitone % 12) + 12) % 12;
+  return semitone === root;
+}
+
+export function isPitchInScale(pitch: number, rootSemitone: number, scaleId: ScaleId): boolean {
+  const scale = getScaleDef(scaleId);
+  const rel = (((pitch - rootSemitone) % 12) + 12) % 12;
+  return scale.intervals.includes(rel);
+}
+
+export function snapPitchToScale(
+  pitch: number,
+  rootSemitone: number,
+  scaleId: ScaleId,
+  minPitch = 0,
+  maxPitch = 127,
+  preferDir: -1 | 1 = 1
+): number {
+  const clamped = Math.max(minPitch, Math.min(maxPitch, Math.round(pitch)));
+  if (isPitchInScale(clamped, rootSemitone, scaleId)) return clamped;
+
+  for (let offset = 1; offset <= 12; offset++) {
+    const first = clamped + offset * preferDir;
+    if (first >= minPitch && first <= maxPitch && isPitchInScale(first, rootSemitone, scaleId)) {
+      return first;
+    }
+    const second = clamped - offset * preferDir;
+    if (second >= minPitch && second <= maxPitch && isPitchInScale(second, rootSemitone, scaleId)) {
+      return second;
+    }
+  }
+  return clamped;
+}
+
+export function stepPitchInScale(
+  pitch: number,
+  dir: -1 | 1,
+  rootSemitone: number,
+  scaleId: ScaleId,
+  minPitch = 0,
+  maxPitch = 127
+): number {
+  let cursor = Math.max(minPitch, Math.min(maxPitch, Math.round(pitch))) + dir;
+  while (cursor >= minPitch && cursor <= maxPitch) {
+    if (isPitchInScale(cursor, rootSemitone, scaleId)) return cursor;
+    cursor += dir;
+  }
+  return snapPitchToScale(pitch, rootSemitone, scaleId, minPitch, maxPitch);
+}
 
 export function midiToNoteName(midi: number): string {
   const safe = Math.max(0, Math.min(127, Math.round(midi)));

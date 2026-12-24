@@ -44,6 +44,15 @@ export interface PublicInstrumentItem {
 
 const PUBLIC_COLLECTION = 'publicInstruments';
 const MAX_WAVE_JSON_BYTES = 65536;
+export const STUDIO_OWNER_EMAIL = 'codompic@gmail.com';
+
+export function isStudioOwner(user: User | null | undefined): boolean {
+  return Boolean(
+    user &&
+      user.emailVerified &&
+      user.email?.trim().toLowerCase() === STUDIO_OWNER_EMAIL
+  );
+}
 
 let cachedInstruments: PublicInstrumentItem[] = [];
 let hasFetchedOnce = false;
@@ -240,10 +249,13 @@ export async function publishDompicWaveInstrument(input: {
 }): Promise<PublicInstrumentItem> {
   const user = auth.currentUser;
   if (!user) {
-    throw new Error('Sign in with Google first to publish to the public Instruments library.');
+    throw new Error('Sign in with the creator Google account first.');
   }
   if (!user.emailVerified) {
-    throw new Error('Your Google account email must be verified to publish public instruments.');
+    throw new Error('Your Google account email must be verified.');
+  }
+  if (!isStudioOwner(user)) {
+    throw new Error('Restricted: Only the studio owner can publish to the Instruments library.');
   }
 
   const cleanName = input.name.trim().slice(0, 50);
@@ -304,8 +316,8 @@ export async function publishDompicWaveInstrument(input: {
 }
 
 export async function deletePublicInstrument(id: string): Promise<void> {
-  if (!auth.currentUser) {
-    throw new Error('Sign in with Google to remove your published instrument.');
+  if (!isStudioOwner(auth.currentUser)) {
+    throw new Error('Only the studio owner can remove published instruments.');
   }
   try {
     await deleteDoc(doc(db, PUBLIC_COLLECTION, id));

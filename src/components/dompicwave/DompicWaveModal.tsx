@@ -67,8 +67,10 @@ import {
 } from '../../services/dompicWaveLibrary';
 import {
   PublicInstrumentItem,
+  STUDIO_OWNER_EMAIL,
   fetchPublicInstruments,
   getCachedPublicInstruments,
+  isStudioOwner,
   publishDompicWaveInstrument,
   signInWithGoogleForPublish,
   signOutCreator,
@@ -196,6 +198,17 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
     if (!isOpen) return;
     void refreshLibrary();
     const onKey = (e: KeyboardEvent) => {
+      if (e.altKey && e.shiftKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        const presetName = track?.dompicWaveParams?.presetName ?? '';
+        setPublishName(presetName && presetName !== 'Init' ? presetName : '');
+        setPublishDetail('');
+        setPublishError(null);
+        setPublishNewSection('');
+        setShowPublishDialog(true);
+        void fetchPublicInstruments().catch(() => {});
+        return;
+      }
       if (e.key === 'Escape') {
         if (editingWaveOscIdx !== null) setEditingWaveOscIdx(null);
         else if (showPublishDialog) setShowPublishDialog(false);
@@ -208,7 +221,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, onClose, editingWaveOscIdx, showPublishDialog, showSettings, showFolderPrompt, showSavePreset, exportNotice]);
+  }, [isOpen, onClose, editingWaveOscIdx, showPublishDialog, showSettings, showFolderPrompt, showSavePreset, exportNotice, track?.dompicWaveParams?.presetName]);
 
   // Real-time top-right oscilloscope & stereo meter polling (live keys + song MIDI playback)
   useEffect(() => {
@@ -336,6 +349,23 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
     () => [...DOMPIC_WAVE_PRESETS, ...userPresets],
     [userPresets]
   );
+
+  const availableSectionLabels = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const c of INSTRUMENT_CATEGORIES) {
+      seen.add(c.label.toLowerCase());
+      list.push(c.label);
+    }
+    for (const pub of publicItems) {
+      const cat = pub.category.trim();
+      if (cat && !seen.has(cat.toLowerCase())) {
+        seen.add(cat.toLowerCase());
+        list.push(cat);
+      }
+    }
+    return list;
+  }, [publicItems]);
 
   if (!isOpen || !track || !params) return null;
 
@@ -652,23 +682,6 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
     }
   };
 
-  const availableSectionLabels = useMemo(() => {
-    const seen = new Set<string>();
-    const list: string[] = [];
-    for (const c of INSTRUMENT_CATEGORIES) {
-      seen.add(c.label.toLowerCase());
-      list.push(c.label);
-    }
-    for (const pub of publicItems) {
-      const cat = pub.category.trim();
-      if (cat && !seen.has(cat.toLowerCase())) {
-        seen.add(cat.toLowerCase());
-        list.push(cat);
-      }
-    }
-    return list;
-  }, [publicItems]);
-
   const handleConfirmPublish = async (e: React.FormEvent) => {
     e.preventDefault();
     setPublishError(null);
@@ -725,7 +738,16 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
             style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
           >
             <div className="flex items-center gap-4">
-              <div className="flex items-center gap-2 shrink-0">
+              <div
+                className="flex items-center gap-2 shrink-0"
+                onClick={(e) => {
+                  if (e.shiftKey) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    handleOpenPublishDialog();
+                  }
+                }}
+              >
                 <svg width="24" height="24" viewBox="0 0 28 28" aria-hidden="true">
                   <path
                     d="M4 7 L14 23 L24 7 L19 7 L14 15.5 L9 7 Z"
@@ -826,16 +848,18 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                 <span>Save</span>
               </button>
 
-              <button
-                type="button"
-                onClick={handleOpenPublishDialog}
-                className="h-7 px-2.5 rounded border text-[#F1F5F9] hover:text-white text-[11px] font-bold flex items-center gap-1 transition-colors"
-                style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
-                title="Publish this DompicWAVE instrument to the public Instruments browser"
-              >
-                <Globe className="w-3 h-3" style={{ color: theme.buttonAccent }} />
-                <span>Publish</span>
-              </button>
+              {isStudioOwner(authUser) && (
+                <button
+                  type="button"
+                  onClick={handleOpenPublishDialog}
+                  className="h-7 px-2.5 rounded border text-[#F1F5F9] hover:text-white text-[11px] font-bold flex items-center gap-1 transition-colors"
+                  style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
+                  title="Creator Studio Publish (Owner only)"
+                >
+                  <Globe className="w-3 h-3" style={{ color: theme.buttonAccent }} />
+                  <span>Publish</span>
+                </button>
+              )}
 
               {/* Settings Button directly to the right of Publish */}
               <button
@@ -1920,7 +1944,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
           />
         )}
 
-        {/* Publish to Public Instruments Overlay */}
+        {/* Hidden Creator-Only Publish Overlay */}
         {showPublishDialog && (
           <div
             className="absolute inset-0 z-40 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
@@ -1942,9 +1966,9 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                     <Globe className="w-4 h-4" style={{ color: theme.buttonAccent }} />
                   </div>
                   <div>
-                    <h3 className="text-sm font-bold text-[#F1F5F9]">Publish to Public Instruments</h3>
+                    <h3 className="text-sm font-bold text-[#F1F5F9]">Creator Studio Publish</h3>
                     <p className="text-[11px] text-[#94A3B8]">
-                      Anyone in DompicSTUDIO will be able to load &amp; play it.
+                      Owner-only release to the Normal Instrument library.
                     </p>
                   </div>
                 </div>
@@ -1964,7 +1988,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                   style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
                 >
                   <p className="text-xs text-[#CBD5E1]">
-                    Sign in with Google once so your published sound shows your creator name and can be managed by you.
+                    Sign in with the studio owner Google account to publish instruments to the Normal Instrument plugin.
                   </p>
                   <button
                     type="button"
@@ -1973,7 +1997,25 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                     className="h-9 px-4 rounded-md text-white text-xs font-bold hover:brightness-110 disabled:opacity-50"
                     style={{ backgroundColor: theme.buttonAccent }}
                   >
-                    {isSigningIn ? 'Signing in...' : 'Sign in with Google to Publish'}
+                    {isSigningIn ? 'Signing in...' : 'Sign in with Google'}
+                  </button>
+                </div>
+              ) : !isStudioOwner(authUser) ? (
+                <div
+                  className="rounded-lg border p-3.5 flex flex-col gap-2.5 text-center"
+                  style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
+                >
+                  <p className="text-xs text-[#FCA5A5]">
+                    Access Restricted: Signed in as <span className="font-semibold">{authUser.email}</span>. Only{' '}
+                    <span className="font-mono">{STUDIO_OWNER_EMAIL}</span> can publish to the Normal Instrument library.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void signOutCreator()}
+                    className="h-8 px-3 rounded-md border text-xs font-semibold text-[#CBD5E1] hover:text-white mx-auto"
+                    style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+                  >
+                    Switch Google Account
                   </button>
                 </div>
               ) : (
@@ -1983,14 +2025,14 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                     style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
                   >
                     <span className="text-[#94A3B8]">
-                      Creator: <span className="font-semibold text-[#F1F5F9]">{authUser.displayName || authUser.email}</span>
+                      Owner: <span className="font-semibold text-[#F1F5F9]">{authUser.email}</span>
                     </span>
                     <button
                       type="button"
                       onClick={() => void signOutCreator()}
                       className="text-[#94A3B8] hover:text-white underline"
                     >
-                      Switch account
+                      Sign out
                     </button>
                   </div>
 
@@ -2073,7 +2115,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                 >
                   Cancel
                 </button>
-                {authUser && (
+                {isStudioOwner(authUser) && (
                   <button
                     type="submit"
                     disabled={isPublishing}
@@ -2081,7 +2123,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                     style={{ backgroundColor: theme.buttonAccent }}
                   >
                     <Globe className="w-3.5 h-3.5" />
-                    <span>{isPublishing ? 'Publishing...' : 'Publish to Public'}</span>
+                    <span>{isPublishing ? 'Publishing...' : 'Publish to Instruments'}</span>
                   </button>
                 )}
               </div>

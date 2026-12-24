@@ -42,6 +42,7 @@ import {
   deletePublicInstrument,
   fetchPublicInstruments,
   getCachedPublicInstruments,
+  isStudioOwner,
   subscribeAuthUser,
   subscribePublicInstruments,
 } from '../services/publicInstrumentService';
@@ -363,9 +364,6 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                 <div className="w-60 h-full py-1.5 bg-[#1E222A] overflow-y-auto daw-scroll flex flex-col">
                   <div className="px-3 pb-1 pt-0.5 text-[11px] font-medium text-[#8E96A4] shrink-0 flex items-center justify-between">
                     <span className="truncate">{activeCategoryObj.label}</span>
-                    {activeCategoryObj.isCustomSection && (
-                      <span className="text-[10px] text-[#D96BC9]">Public</span>
-                    )}
                   </div>
                   {activeCategoryObj.builtins.map((item) => {
                     const isSelected = !p.dompicWaveParams && p.preset === item.id;
@@ -394,13 +392,13 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                       {activeCategoryObj.builtins.length > 0 && (
                         <div className="mx-3 my-1 pt-1 border-t border-[#2B303A] text-[10px] font-semibold uppercase tracking-wider text-[#8E96A4] flex items-center gap-1">
                           <Globe className="w-3 h-3 text-[#D96BC9]" />
-                          <span>Public Uploads</span>
+                          <span>DompicWAVE Presets</span>
                         </div>
                       )}
                       {activeCategoryObj.community.map((pub) => {
                         const isSelected =
                           Boolean(p.dompicWaveParams) && p.publishedInstrumentId === pub.id;
-                        const isAuthor = Boolean(authUser && authUser.uid === pub.authorId);
+                        const canManage = isStudioOwner(authUser);
                         return (
                           <div
                             key={pub.id}
@@ -419,12 +417,12 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                                 <span className="truncate">{pub.name}</span>
                               </div>
                               <div className="text-[11px] text-[#8E96A4] truncate">
-                                by {pub.authorName} · {pub.detail}
+                                {pub.detail}
                               </div>
                             </button>
                             <div className="flex items-center gap-1 shrink-0">
                               {isSelected && <Check className="w-3.5 h-3.5 text-[#D96BC9]" />}
-                              {isAuthor && (
+                              {canManage && (
                                 <button
                                   type="button"
                                   onClick={(e) => {
@@ -432,7 +430,7 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                                     void deletePublicInstrument(pub.id);
                                   }}
                                   className="opacity-0 group-hover:opacity-100 p-1 text-[#8E96A4] hover:text-[#FCA5A5] transition-opacity"
-                                  title={`Delete your published instrument "${pub.name}"`}
+                                  title={`Delete published instrument "${pub.name}"`}
                                 >
                                   <Trash2 className="w-3 h-3" />
                                 </button>

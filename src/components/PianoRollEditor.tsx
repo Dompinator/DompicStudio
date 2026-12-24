@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Minus, Plus, Trash2, ArrowDown, ArrowUp, Repeat } from 'lucide-react';
+import { Minus, Plus, Trash2, ArrowDown, ArrowUp, Repeat, Music, Check } from 'lucide-react';
 import {
   BEATS_PER_BAR,
   MIN_CLIP_BEATS,
@@ -12,7 +12,20 @@ import {
   getClipTotalBeats,
   isClipLooped,
 } from '../types/daw';
-import { formatBarLength, isBlackKey, midiToNoteName, snapBeat } from '../utils/music';
+import {
+  NOTE_NAMES,
+  POPULAR_SCALES,
+  ScaleId,
+  formatBarLength,
+  getScaleDef,
+  isBlackKey,
+  isPitchInScale,
+  isPitchScaleRoot,
+  midiToNoteName,
+  snapBeat,
+  snapPitchToScale,
+  stepPitchInScale,
+} from '../utils/music';
 
 interface PianoRollEditorProps {
   track: Track | null;
@@ -96,11 +109,21 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
   const [isScrubbingRuler, setIsScrubbingRuler] = useState(false);
   const [lastDurationBeats, setLastDurationBeats] = useState(0.5);
   const [slideMode, setSlideMode] = useState(false);
+  const [scaleSnapEnabled, setScaleSnapEnabled] = useState(false);
+  const [scaleRoot, setScaleRoot] = useState(0); // C
+  const [scaleId, setScaleId] = useState<ScaleId>('minor');
+  const [scaleMenuAnchor, setScaleMenuAnchor] = useState<{
+    left: number;
+    top: number;
+    bottom: number;
+  } | null>(null);
   const justDraggedRef = useRef(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const rulerRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const scaleBtnRef = useRef<HTMLButtonElement>(null);
+  const scaleMenuRef = useRef<HTMLDivElement>(null);
   const hasCenteredRef = useRef(false);
   const activeKeyPitchRef = useRef<number | null>(null);
   const clipboardNotesRef = useRef<Array<Omit<MidiNote, 'id'>>>([]);
@@ -130,6 +153,30 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
   useEffect(() => {
     setSelectedNoteIds(new Set());
   }, [clip?.id]);
+
+  // Dismiss Key & Scale selector popover on outside click or Escape
+  useEffect(() => {
+    if (!scaleMenuAnchor) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (
+        (scaleMenuRef.current && target && scaleMenuRef.current.contains(target)) ||
+        (scaleBtnRef.current && target && scaleBtnRef.current.contains(target))
+      ) {
+        return;
+      }
+      setScaleMenuAnchor(null);
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setScaleMenuAnchor(null);
+    };
+    window.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [scaleMenuAnchor]);
 
   const pitches = useMemo(() => {
     const arr: number[] = [];
@@ -190,20 +237,36 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
           }
           const appliedBeatDelta = Math.max(minAllowedBeatDelta, Math.min(maxAllowedBeatDelta, snappedDeltaBeats));
           const appliedPitchDelta = Math.max(minAllowedPitchDelta, Math.min(maxAllowedPitchDelta, deltaSemis));
+          const preferDir: -1 | 1 = appliedPitchDelta < 0 ? -1 : 1;
 
           onUpdateNotesBatch(
             track.id,
             clip.id,
-            items.map((it) => ({
-              id: it.id,
-              patch: {
-                startBeat: Math.max(0, it.origStartBeat + appliedBeatDelta),
-                pitch: Math.max(minPitchBound, Math.min(maxPitchBound, it.origPitch + appliedPitchDelta)),
-              },
-            }))
+            items.map((it) => {
+              const rawTargetPitch = Math.max(
+                minPitchBound,
+                Math.min(maxPitchBound, it.origPitch + appliedPitchDelta)
+              );
+              const nextPitch =
+                !isSampler && scaleSnapEnabled
+                  ? snapPitchToScale(rawTargetPitch, scaleRoot, scaleId, minPitchBound, maxPitchBound, preferDir)
+                  : rawTargetPitch;
+              return {
+                id: it.id,
+                patch: {
+                  startBeat: Math.max(0, it.origStartBeat + appliedBeatDelta),
+                  pitch: nextPitch,
+                },
+              };
+            })
           );
         } else {
-          const nextPitch = Math.max(minPitchBound, Math.min(maxPitchBound, dragState.origPitch + deltaSemis));
+          const rawPitch = Math.max(minPitchBound, Math.min(maxPitchBound, dragState.origPitch + deltaSemis));
+          const preferDir: -1 | 1 = deltaSemis < 0 ? -1 : 1;
+          const nextPitch =
+            !isSampler && scaleSnapEnabled
+              ? snapPitchToScale(rawPitch, scaleRoot, scaleId, minPitchBound, maxPitchBound, preferDir)
+              : rawPitch;
           const nextStart = Math.max(
             0,
             Math.min(clip.lengthBeats - minStep, snapBeat(dragState.origStartBeat + deltaBeats, snapBeats))
@@ -250,7 +313,21 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
       window.removeEventListener('pointerup', handleUp);
       window.removeEventListener('pointercancel', handleUp);
     };
-  }, [dragState, track, clip, snapBeats, isSampler, rowHeight, minPitchBound, maxPitchBound, onUpdateNote, onUpdateNotesBatch]);
+  }, [
+    dragState,
+    track,
+    clip,
+    snapBeats,
+    isSampler,
+    scaleSnapEnabled,
+    scaleRoot,
+    scaleId,
+    rowHeight,
+    minPitchBound,
+    maxPitchBound,
+    onUpdateNote,
+    onUpdateNotesBatch,
+  ]);
 
   // Scrubbable timeline beat ruler inside the MIDI editor
   useEffect(() => {
@@ -380,6 +457,26 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
           deltaBeat = isMod ? -1 : -Math.max(0.125, snapBeats);
         } else if (e.key === 'ArrowRight') {
           deltaBeat = isMod ? 1 : Math.max(0.125, snapBeats);
+        }
+
+        // Step through key notes cleanly when Key Snap is active on Shift+ArrowUp/Down
+        if (!isSampler && scaleSnapEnabled && !isMod && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+          const dir: -1 | 1 = e.key === 'ArrowUp' ? 1 : -1;
+          const updates = chosen.map((n) => ({
+            id: n.id,
+            patch: {
+              pitch: stepPitchInScale(n.pitch, dir, scaleRoot, scaleId, minPitchBound, maxPitchBound),
+            },
+          }));
+          if (onUpdateNotesBatch) {
+            onUpdateNotesBatch(track.id, clip.id, updates);
+          } else {
+            updates.forEach((u) => onUpdateNote(track.id, clip.id, u.id, u.patch));
+          }
+          const previewPitch = updates[0].patch.pitch;
+          onAuditionNoteOn(track, previewPitch);
+          window.setTimeout(() => onAuditionNoteOff(track, previewPitch), 140);
+          return;
         }
 
         // Preserve relative chord / phrase shape when hitting pitch or timeline boundaries
@@ -519,6 +616,9 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
     playheadBeat,
     snapBeats,
     isSampler,
+    scaleSnapEnabled,
+    scaleRoot,
+    scaleId,
     minPitchBound,
     maxPitchBound,
     onDeleteNote,
@@ -571,6 +671,9 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
 
   const subdivisions = Math.max(1, Math.round(clip.lengthBeats / snapBeats));
 
+  const activeScaleDef = getScaleDef(scaleId);
+  const activeKeyLabel = `${NOTE_NAMES[scaleRoot]} ${activeScaleDef.shortName}`;
+
   const handleGridClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (justDraggedRef.current) return;
     if ((e.target as HTMLElement).closest('[data-note="true"]')) return;
@@ -581,7 +684,11 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
     const rawBeat = Math.max(0, x / BEAT_WIDTH_PX);
     const startBeat = Math.max(0, Math.min(clip.lengthBeats - snapBeats, Math.floor(rawBeat / snapBeats) * snapBeats));
     const rowIdx = Math.max(0, Math.min(pitches.length - 1, Math.floor(y / rowHeight)));
-    const pitch = pitches[rowIdx];
+    const rawPitch = pitches[rowIdx];
+    const pitch =
+      !isSampler && scaleSnapEnabled
+        ? snapPitchToScale(rawPitch, scaleRoot, scaleId, minPitchBound, maxPitchBound)
+        : rawPitch;
 
     onAddNote(track.id, clip.id, {
       pitch,
@@ -650,26 +757,63 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
             </button>
 
             {!isSampler && (
-              <button
-                type="button"
-                onClick={() => setSlideMode((prev) => !prev)}
-                className={`h-6 w-7 ml-1 rounded border flex items-center justify-center transition-colors shrink-0 ${
-                  slideMode
-                    ? 'bg-[#E88D3F] border-[#E88D3F] text-[#111317] shadow-[0_0_8px_rgba(232,141,63,0.4)]'
-                    : 'bg-[#1E222A] border-[#2B303A] text-[#C5CBD6] hover:text-[#ECEEF2]'
-                }`}
-                title={
-                  slideMode
-                    ? 'Slide Note ON — new notes smoothly glide overlapping notes to their pitch'
-                    : 'Slide Note — click to place FL-style glide notes'
-                }
-                aria-label="Toggle Slide Note mode"
-                aria-pressed={slideMode}
-              >
-                <svg viewBox="0 0 12 12" className="w-3.5 h-3.5" aria-hidden="true">
-                  <polygon points="1,11 11,11 11,1" fill="currentColor" />
-                </svg>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setSlideMode((prev) => !prev)}
+                  className={`h-6 w-7 ml-1 rounded border flex items-center justify-center transition-colors shrink-0 ${
+                    slideMode
+                      ? 'bg-[#E88D3F] border-[#E88D3F] text-[#111317] shadow-[0_0_8px_rgba(232,141,63,0.4)]'
+                      : 'bg-[#1E222A] border-[#2B303A] text-[#C5CBD6] hover:text-[#ECEEF2]'
+                  }`}
+                  title={
+                    slideMode
+                      ? 'Slide Note ON — new notes smoothly glide overlapping notes to their pitch'
+                      : 'Slide Note — click to place FL-style glide notes'
+                  }
+                  aria-label="Toggle Slide Note mode"
+                  aria-pressed={slideMode}
+                >
+                  <svg viewBox="0 0 12 12" className="w-3.5 h-3.5" aria-hidden="true">
+                    <polygon points="1,11 11,11 11,1" fill="currentColor" />
+                  </svg>
+                </button>
+
+                <button
+                  ref={scaleBtnRef}
+                  type="button"
+                  onClick={() => setScaleSnapEnabled((prev) => !prev)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (scaleMenuAnchor) {
+                      setScaleMenuAnchor(null);
+                      return;
+                    }
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setScaleMenuAnchor({
+                      left: Math.min(window.innerWidth - 324, Math.max(8, rect.left)),
+                      top: rect.top,
+                      bottom: rect.bottom,
+                    });
+                  }}
+                  className={`h-6 px-2 rounded border flex items-center gap-1.5 text-[11px] transition-colors shrink-0 whitespace-nowrap ${
+                    scaleSnapEnabled
+                      ? 'bg-[#4E8CC7] border-[#6BA6DF] text-[#0D1117] font-semibold shadow-[0_0_8px_rgba(78,140,199,0.4)]'
+                      : 'bg-[#1E222A] border-[#2B303A] text-[#C5CBD6] hover:text-[#ECEEF2]'
+                  }`}
+                  title={
+                    scaleSnapEnabled
+                      ? `Key Snap ON (${NOTE_NAMES[scaleRoot]} ${activeScaleDef.name}) — Left-click to turn off · Right-click to choose Key & Scale`
+                      : `Key Snap OFF (${NOTE_NAMES[scaleRoot]} ${activeScaleDef.name}) — Left-click to activate · Right-click to choose Key & Scale`
+                  }
+                  aria-label="Toggle Scale Key Snap"
+                  aria-pressed={scaleSnapEnabled}
+                >
+                  <Music className="w-3.5 h-3.5 shrink-0" />
+                  <span className="font-mono">{activeKeyLabel}</span>
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -798,6 +942,8 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
 
               const black = isBlackKey(pitch);
               const isC = pitch % 12 === 0;
+              const inScale = scaleSnapEnabled ? isPitchInScale(pitch, scaleRoot, scaleId) : true;
+              const isRoot = scaleSnapEnabled && isPitchScaleRoot(pitch, scaleRoot);
               return (
                 <button
                   key={pitch}
@@ -818,16 +964,31 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
                       onAuditionNoteOff(track, pitch);
                     }
                   }}
-                  className={`w-full px-1.5 flex items-center justify-end text-[10px] font-mono border-b border-[#232730] transition-colors ${
+                  className={`w-full px-1.5 flex items-center justify-between text-[10px] font-mono border-b border-[#232730] transition-colors ${
                     black
-                      ? 'bg-[#1D2129] text-[#7D8594] hover:bg-[#292F3B]'
+                      ? scaleSnapEnabled && !inScale
+                        ? 'bg-[#111318] text-[#4C5361] hover:bg-[#1D2129]'
+                        : 'bg-[#1D2129] text-[#7D8594] hover:bg-[#292F3B]'
                       : isC
                       ? 'bg-[#E3E6EC] text-[#111317] font-semibold hover:bg-[#E88D3F]'
+                      : scaleSnapEnabled && !inScale
+                      ? 'bg-[#949AA6] text-[#2B303A] hover:bg-[#E88D3F]'
                       : 'bg-[#CBD0DA] text-[#2B303A] hover:bg-[#E88D3F]'
                   }`}
                   style={{ height: rowHeight }}
                 >
-                  {isC ? midiToNoteName(pitch) : ''}
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      isRoot
+                        ? 'bg-[#4E8CC7]'
+                        : scaleSnapEnabled && inScale
+                        ? black
+                          ? 'bg-[#6BA6DF]/70'
+                          : 'bg-[#3B6FA3]/55'
+                        : 'opacity-0'
+                    }`}
+                  />
+                  <span>{isC ? midiToNoteName(pitch) : isRoot ? NOTE_NAMES[scaleRoot] : ''}</span>
                 </button>
               );
             })}
@@ -899,6 +1060,23 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
             >
               {pitches.map((pitch, idx) => {
                 const black = isSampler ? idx % 2 === 1 : isBlackKey(pitch);
+                if (!isSampler && scaleSnapEnabled) {
+                  const inScale = isPitchInScale(pitch, scaleRoot, scaleId);
+                  const isRoot = isPitchScaleRoot(pitch, scaleRoot);
+                  return (
+                    <div
+                      key={pitch}
+                      className={`border-b ${
+                        !inScale
+                          ? 'bg-[#08090C] border-[#111318]'
+                          : isRoot
+                          ? 'bg-[#252E3F] border-[#2E384D]'
+                          : 'bg-[#1D2330] border-[#262D3B]'
+                      }`}
+                      style={{ height: rowHeight }}
+                    />
+                  );
+                }
                 return (
                   <div
                     key={pitch}
@@ -1098,6 +1276,105 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Right-click Key & Scale Selector Popover */}
+      {scaleMenuAnchor && !isSampler && (
+        <div
+          ref={scaleMenuRef}
+          onContextMenu={(e) => e.preventDefault()}
+          className="fixed z-50 w-[312px] rounded-lg bg-[#161920] border border-[#2F3643] shadow-2xl p-3 text-xs text-[#ECEEF2]"
+          style={
+            scaleMenuAnchor.top > 360
+              ? {
+                  left: scaleMenuAnchor.left,
+                  bottom: window.innerHeight - scaleMenuAnchor.top + 6,
+                }
+              : {
+                  left: scaleMenuAnchor.left,
+                  top: scaleMenuAnchor.bottom + 6,
+                }
+          }
+        >
+          <div className="flex items-center justify-between mb-2.5 pb-2 border-b border-[#252A34]">
+            <div className="flex items-center gap-1.5 font-semibold text-[#ECEEF2]">
+              <Music className="w-3.5 h-3.5 text-[#5D9EE0]" />
+              <span>Scale Highlight &amp; Snap</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setScaleSnapEnabled((prev) => !prev)}
+              className={`h-5 px-2 rounded text-[10px] font-semibold transition-colors ${
+                scaleSnapEnabled
+                  ? 'bg-[#4E8CC7] text-[#0D1117]'
+                  : 'bg-[#232833] text-[#9BA3B1] hover:text-[#ECEEF2]'
+              }`}
+            >
+              {scaleSnapEnabled ? 'Active' : 'Off'}
+            </button>
+          </div>
+
+          <div className="mb-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-[#8E96A4] font-semibold mb-1.5">
+              Root Key
+            </div>
+            <div className="grid grid-cols-6 gap-1">
+              {NOTE_NAMES.map((noteName, semitone) => {
+                const selected = scaleRoot === semitone;
+                return (
+                  <button
+                    key={noteName}
+                    type="button"
+                    onClick={() => {
+                      setScaleRoot(semitone);
+                      setScaleSnapEnabled(true);
+                    }}
+                    className={`h-6 rounded font-mono text-[11px] border transition-colors ${
+                      selected
+                        ? 'bg-[#4E8CC7] border-[#6BA6DF] text-[#0D1117] font-bold'
+                        : 'bg-[#1D2129] border-[#2A303B] text-[#C5CBD6] hover:bg-[#262B35] hover:text-[#ECEEF2]'
+                    }`}
+                  >
+                    {noteName}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <div className="text-[10px] uppercase tracking-wider text-[#8E96A4] font-semibold mb-1.5">
+              Scale
+            </div>
+            <div className="grid grid-cols-2 gap-1 max-h-[210px] overflow-y-auto daw-scroll pr-0.5">
+              {POPULAR_SCALES.map((scale) => {
+                const selected = scaleId === scale.id;
+                return (
+                  <button
+                    key={scale.id}
+                    type="button"
+                    onClick={() => {
+                      setScaleId(scale.id);
+                      setScaleSnapEnabled(true);
+                    }}
+                    className={`h-7 px-2 rounded border text-left flex items-center justify-between text-[11px] transition-colors ${
+                      selected
+                        ? 'bg-[#4E8CC7]/20 border-[#5D9EE0] text-[#ECEEF2] font-medium'
+                        : 'bg-[#1A1E26] border-[#262B35] text-[#B8C0CE] hover:bg-[#232833] hover:text-[#ECEEF2]'
+                    }`}
+                  >
+                    <span className="truncate">{scale.name}</span>
+                    {selected && <Check className="w-3 h-3 text-[#5D9EE0] shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="mt-2.5 pt-2 border-t border-[#252A34] text-[10px] text-[#7D8594]">
+            Left-click the note button to toggle snap · Right-click to pick key
+          </div>
+        </div>
+      )}
     </div>
   );
 };

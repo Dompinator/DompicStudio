@@ -27,6 +27,10 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isCreatorAdmin() {
+      return isVerified() && request.auth.token.email == 'codompic@gmail.com';
+    }
+
     function isOwner(userId) {
       return isVerified() && request.auth.uid == userId;
     }
@@ -220,20 +224,19 @@ service cloud.firestore {
         && existing().ownerId == request.auth.uid;
     }
 
-    // Public community DompicWAVE instruments (public read when isPublic == true; author-only writes)
+    // Official DompicWAVE instruments published exclusively by the verified studio owner for all DAW users
     match /publicInstruments/{instrumentId} {
       allow get: if isValidId(instrumentId)
-        && (existing().isPublic == true || (isVerified() && existing().authorId == request.auth.uid));
-      allow list: if existing().isPublic == true
-        || (isVerified() && existing().authorId == request.auth.uid);
+        && (existing().isPublic == true || isCreatorAdmin());
+      allow list: if existing().isPublic == true || isCreatorAdmin();
       allow create: if isValidId(instrumentId)
-        && isVerified()
+        && isCreatorAdmin()
         && isValidPublicInstrument(incoming(), instrumentId)
         && incoming().isPublic == true
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(instrumentId)
-        && isVerified()
+        && isCreatorAdmin()
         && isValidPublicInstrument(incoming(), instrumentId)
         && existing().authorId == request.auth.uid
         && incoming().authorId == existing().authorId
@@ -244,8 +247,7 @@ service cloud.firestore {
           'authorName', 'name', 'category', 'detail', 'isPublic', 'waveParamsJson', 'updatedAt'
         ]);
       allow delete: if isValidId(instrumentId)
-        && isVerified()
-        && existing().authorId == request.auth.uid;
+        && isCreatorAdmin();
     }
   }
 }
