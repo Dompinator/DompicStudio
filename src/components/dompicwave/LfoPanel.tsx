@@ -95,6 +95,10 @@ export const LfoPanel: React.FC<LfoPanelProps> = ({
   useEffect(() => {
     let rafId = 0;
     const animate = () => {
+      if (document.hidden) {
+        rafId = window.requestAnimationFrame(animate);
+        return;
+      }
       const dot = lfoDotRef.current;
       if (dot) {
         const now = performance.now();

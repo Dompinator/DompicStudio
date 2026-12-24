@@ -258,51 +258,78 @@ export function createDownsamplerStage(ctx: BaseAudioContext): DownsamplerHandle
   let currentFactor = 1;
   let workletNode: AudioWorkletNode | null = null;
   let workletParam: AudioParam | null = null;
-  let fallbackActive = false;
+  let fallbackNode: ScriptProcessorNode | null = null;
+  let fallbackConnected = false;
+  let canUseFallback = false;
 
   const isRealtime = typeof (ctx as AudioContext).destination !== 'undefined' && 'audioWorklet' in ctx;
+
+  const syncFallbackRouting = () => {
+    if (!canUseFallback) return;
+    const shouldEnable = currentFactor > 1.02;
+    if (shouldEnable && !fallbackConnected) {
+      if (!fallbackNode && typeof ctx.createScriptProcessor === 'function') {
+        try {
+          const sp = ctx.createScriptProcessor(1024, 2, 2);
+          let phase = 0;
+          const held = [0, 0];
+          sp.onaudioprocess = (ev) => {
+            const outBuf = ev.outputBuffer;
+            const inBuf = ev.inputBuffer;
+            const factor = currentFactor;
+            if (factor <= 1.02) {
+              for (let ch = 0; ch < outBuf.numberOfChannels; ch++) {
+                const s = inBuf.getChannelData(Math.min(ch, inBuf.numberOfChannels - 1));
+                outBuf.getChannelData(ch).set(s);
+              }
+              return;
+            }
+            const inv = 1 / factor;
+            const len = outBuf.length;
+            for (let i = 0; i < len; i++) {
+              phase += inv;
+              const sampleNow = phase >= 1;
+              if (sampleNow) phase -= Math.floor(phase);
+              for (let ch = 0; ch < outBuf.numberOfChannels; ch++) {
+                const s = inBuf.getChannelData(Math.min(ch, inBuf.numberOfChannels - 1));
+                if (sampleNow) held[ch] = s[i];
+                outBuf.getChannelData(ch)[i] = held[ch];
+              }
+            }
+          };
+          fallbackNode = sp;
+        } catch {
+          canUseFallback = false;
+          return;
+        }
+      }
+      if (fallbackNode) {
+        try {
+          input.disconnect(output);
+          input.connect(fallbackNode);
+          fallbackNode.connect(output);
+          fallbackConnected = true;
+        } catch {
+          // Ignore routing errors
+        }
+      }
+    } else if (!shouldEnable && fallbackConnected && fallbackNode) {
+      try {
+        input.disconnect(fallbackNode);
+        fallbackNode.disconnect(output);
+        input.connect(output);
+        fallbackConnected = false;
+      } catch {
+        // Ignore routing errors
+      }
+    }
+  };
 
   if (isRealtime) {
     void ensureDownsamplerWorklet(ctx).then((ok) => {
       if (!ok) {
-        // Fallback to ScriptProcessorNode if AudioWorklet is blocked in this environment
-        if (typeof ctx.createScriptProcessor === 'function' && !fallbackActive) {
-          try {
-            const sp = ctx.createScriptProcessor(512, 2, 2);
-            let phase = 0;
-            const held = [0, 0];
-            sp.onaudioprocess = (ev) => {
-              const outBuf = ev.outputBuffer;
-              const inBuf = ev.inputBuffer;
-              const factor = currentFactor;
-              if (factor <= 1.02) {
-                for (let ch = 0; ch < outBuf.numberOfChannels; ch++) {
-                  const s = inBuf.getChannelData(Math.min(ch, inBuf.numberOfChannels - 1));
-                  outBuf.getChannelData(ch).set(s);
-                }
-                return;
-              }
-              const inv = 1 / factor;
-              const len = outBuf.length;
-              for (let i = 0; i < len; i++) {
-                phase += inv;
-                const sampleNow = phase >= 1;
-                if (sampleNow) phase -= Math.floor(phase);
-                for (let ch = 0; ch < outBuf.numberOfChannels; ch++) {
-                  const s = inBuf.getChannelData(Math.min(ch, inBuf.numberOfChannels - 1));
-                  if (sampleNow) held[ch] = s[i];
-                  outBuf.getChannelData(ch)[i] = held[ch];
-                }
-              }
-            };
-            input.disconnect(output);
-            input.connect(sp);
-            sp.connect(output);
-            fallbackActive = true;
-          } catch {
-            // Leave transparent passthrough
-          }
-        }
+        canUseFallback = typeof ctx.createScriptProcessor === 'function';
+        syncFallbackRouting();
         return;
       }
 
@@ -321,7 +348,8 @@ export function createDownsamplerStage(ctx: BaseAudioContext): DownsamplerHandle
         input.connect(workletNode);
         workletNode.connect(output);
       } catch {
-        // Keep transparent passthrough if AudioWorkletNode instantiation fails
+        canUseFallback = typeof ctx.createScriptProcessor === 'function';
+        syncFallbackRouting();
       }
     });
   }
@@ -337,6 +365,8 @@ export function createDownsamplerStage(ctx: BaseAudioContext): DownsamplerHandle
         } catch {
           // Ignore param scheduling error
         }
+      } else {
+        syncFallbackRouting();
       }
     },
   };

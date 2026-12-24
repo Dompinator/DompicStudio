@@ -88,6 +88,10 @@ export const ModSlider: React.FC<ModSliderProps> = ({
 
     let rafId = 0;
     const tick = () => {
+      if (document.hidden) {
+        rafId = window.requestAnimationFrame(tick);
+        return;
+      }
       const modDelta = dompicModRuntime.computeTargetModDelta(modTargetId, params, trackId, bpm);
       const active = Math.abs(modDelta) > 0.004;
       const effNorm = Math.max(0, Math.min(1, norm + modDelta * modScale));
@@ -127,7 +131,7 @@ export const ModSlider: React.FC<ModSliderProps> = ({
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  });
+  }, [modTargetId, targetMods.length, trackId, params, bpm, norm, modScale, orientation]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (disabled) return;

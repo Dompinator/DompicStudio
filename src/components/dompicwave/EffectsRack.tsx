@@ -150,6 +150,10 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
     const renderFrame = () => {
       const canvas = eqCanvasRef.current;
       const analyser = audioEngine.getDompicWaveAnalyser(trackId);
+      if (document.hidden) {
+        rafId = window.requestAnimationFrame(renderFrame);
+        return;
+      }
       if (canvas) {
         const ctx = canvas.getContext('2d');
         if (ctx) {

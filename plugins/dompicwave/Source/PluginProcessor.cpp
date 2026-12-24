@@ -114,9 +114,42 @@ juce::AudioProcessorValueTreeState::ParameterLayout DompicWaveProcessor::createP
     addFloat ("fx_eq_high", "EQ High dB", -18.0f, 18.0f, 0.0f);
 
     addBool ("fx_comp_on", "Comp On", false);
+    addBool ("fx_comp_mb", "Comp Multiband", true);
     addFloat ("fx_comp_thresh", "Comp Threshold", -48.0f, 0.0f, -16.0f);
     addFloat ("fx_comp_ratio", "Comp Ratio", 1.0f, 20.0f, 3.2f);
     addFloat ("fx_comp_gain", "Comp Makeup", -12.0f, 24.0f, 2.5f);
+    addFloat ("fx_comp_mix", "Comp Mix", 0.0f, 1.0f, 1.0f);
+    addFloat ("fx_comp_low_x", "Comp Low Cross", 60.0f, 1200.0f, 180.0f, 0.4f);
+    addFloat ("fx_comp_high_x", "Comp High Cross", 800.0f, 10000.0f, 2600.0f, 0.4f);
+    addFloat ("fx_comp_upward", "Comp Upward", 0.0f, 1.0f, 0.2f);
+    addFloat ("fx_comp_glue", "Comp Glue", 0.0f, 1.0f, 0.1f);
+    for (int i = 0; i < 3; ++i)
+    {
+        const juce::String pre = "fx_mb" + juce::String (i + 1) + "_";
+        const float defThresh = i == 0 ? -18.0f : (i == 1 ? -16.0f : -15.0f);
+        addFloat (pre + "thresh", "MB Band " + juce::String (i + 1) + " Thresh", -48.0f, 0.0f, defThresh);
+        addFloat (pre + "ratio", "MB Band " + juce::String (i + 1) + " Ratio", 1.0f, 20.0f, 3.2f);
+        addFloat (pre + "gain", "MB Band " + juce::String (i + 1) + " Gain", -12.0f, 18.0f, 0.0f);
+    }
+
+    addBool ("fx_dist_on", "Distortion On", false);
+    addInt ("fx_dist_mode", "Distortion Mode", 0, 5, 0);
+    addFloat ("fx_dist_drive", "Distortion Drive", 0.0f, 1.0f, 0.35f);
+    addFloat ("fx_dist_crush", "Distortion Bit Crush", 0.0f, 1.0f, 0.0f);
+    addFloat ("fx_dist_down", "Distortion Downsample", 0.0f, 1.0f, 0.0f);
+    addFloat ("fx_dist_tone", "Distortion Tone", 400.0f, 18000.0f, 9000.0f, 0.35f);
+    addFloat ("fx_dist_mix", "Distortion Mix", 0.0f, 1.0f, 1.0f);
+
+    addBool ("fx_chorus_on", "Chorus On", false);
+    addFloat ("fx_chorus_rate", "Chorus Rate", 0.1f, 8.0f, 0.85f, 0.5f);
+    addFloat ("fx_chorus_depth", "Chorus Depth", 0.0f, 1.0f, 0.35f);
+    addFloat ("fx_chorus_mix", "Chorus Mix", 0.0f, 1.0f, 0.35f);
+
+    addBool ("fx_phaser_on", "Phaser On", false);
+    addFloat ("fx_phaser_rate", "Phaser Rate", 0.05f, 6.0f, 0.5f, 0.5f);
+    addFloat ("fx_phaser_depth", "Phaser Depth", 0.0f, 1.0f, 0.55f);
+    addFloat ("fx_phaser_fb", "Phaser Feedback", -0.85f, 0.85f, 0.3f);
+    addFloat ("fx_phaser_mix", "Phaser Mix", 0.0f, 1.0f, 0.35f);
 
     addBool ("fx_delay_on", "Delay On", false);
     addFloat ("fx_delay_time", "Delay Time", 0.04f, 1.2f, 0.25f);
@@ -161,6 +194,70 @@ float DompicWaveProcessor::evaluateLfoShape (int shape, float phase01) noexcept
     }
 }
 
+float DompicWaveProcessor::evaluateDistortionSample (float x, int mode, float drive, float bitCrush) noexcept
+{
+    const float d = juce::jlimit (0.0f, 1.0f, drive);
+    const float bc = juce::jlimit (0.0f, 1.0f, bitCrush);
+    float y = x;
+
+    switch (mode)
+    {
+        case 1: // Hard Clip
+        {
+            const float gain = 1.0f + d * 22.0f;
+            y = juce::jlimit (-0.92f, 0.92f, x * gain) / 0.92f;
+            break;
+        }
+        case 2: // Tube (asymmetric warm saturation)
+        {
+            const float gain = 1.0f + d * 14.0f;
+            const float bias = d * 0.22f;
+            const float norm = juce::jmax (0.25f, std::tanh (gain) - std::tanh (bias));
+            y = juce::jlimit (-1.0f, 1.0f, (std::tanh (x * gain + bias) - std::tanh (bias)) / norm);
+            break;
+        }
+        case 3: // Wavefold
+        {
+            const float gain = 1.0f + d * 7.5f;
+            y = std::sin (x * gain * 1.45f);
+            break;
+        }
+        case 4: // Fuzz (rectified hybrid)
+        {
+            const float gain = 1.0f + d * 26.0f;
+            const float driven = x * gain;
+            const float soft = std::tanh (driven);
+            const float rect = std::abs (std::tanh (driven * 0.85f)) * 0.55f;
+            const float sgn = x < 0.0f ? -1.0f : 1.0f;
+            y = juce::jlimit (-1.0f, 1.0f, soft * (1.0f - d * 0.32f) + sgn * rect * d * 0.48f);
+            break;
+        }
+        case 5: // Bitcrush mode
+        {
+            const float levels = juce::jmax (2.0f, std::round (28.0f - d * 24.0f));
+            const float clamped = juce::jlimit (-1.0f, 1.0f, x * (1.0f + d * 4.0f));
+            y = std::round (clamped * levels) / levels;
+            break;
+        }
+        case 0:
+        default: // Soft Clip
+        {
+            const float gain = 1.0f + d * 18.0f;
+            y = std::tanh (x * gain) / std::tanh (gain);
+            break;
+        }
+    }
+
+    if (bc > 0.01f)
+    {
+        const float bits = 16.0f - bc * 14.0f;
+        const float levels = juce::jmax (2.0f, std::round (std::pow (2.0f, bits - 1.0f)));
+        y = std::round (juce::jlimit (-1.0f, 1.0f, y) * levels) / levels;
+    }
+
+    return juce::jlimit (-1.0f, 1.0f, y);
+}
+
 void DompicWaveProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     currentSampleRate = juce::jmax (22050.0, sampleRate);
@@ -180,7 +277,29 @@ void DompicWaveProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     eqLowShelf.prepare (spec);
     eqMidPeak.prepare (spec);
     eqHighShelf.prepare (spec);
+
+    distToneL.prepare (monoSpec);
+    distToneR.prepare (monoSpec);
+    distToneL.setType (juce::dsp::FirstOrderTPTFilterType::lowpass);
+    distToneR.setType (juce::dsp::FirstOrderTPTFilterType::lowpass);
+    distPhase = 0.0f;
+    distHeldL = 0.0f;
+    distHeldR = 0.0f;
+
+    chorus.prepare (spec);
+    phaser.prepare (spec);
+
     compressor.prepare (spec);
+    mbLowLp.prepare (spec);
+    mbMidHp.prepare (spec);
+    mbMidLp.prepare (spec);
+    mbHighHp.prepare (spec);
+    mbLowLp.setType (juce::dsp::LinkwitzRileyFilterType::lowpass);
+    mbMidHp.setType (juce::dsp::LinkwitzRileyFilterType::highpass);
+    mbMidLp.setType (juce::dsp::LinkwitzRileyFilterType::lowpass);
+    mbHighHp.setType (juce::dsp::LinkwitzRileyFilterType::highpass);
+    for (auto& c : mbComps) c.prepare (spec);
+
     delayL.prepare (monoSpec);
     delayR.prepare (monoSpec);
     delayDampL.prepare (monoSpec);
@@ -191,6 +310,10 @@ void DompicWaveProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     delayDampR.setCutoffFrequency (3800.0f);
     reverb.prepare (spec);
 
+    dryCompBuffer.setSize (2, samplesPerBlock);
+    mbLowBuffer.setSize (2, samplesPerBlock);
+    mbMidBuffer.setSize (2, samplesPerBlock);
+    mbHighBuffer.setSize (2, samplesPerBlock);
     dryDelayBuffer.setSize (2, samplesPerBlock);
     dryRevBuffer.setSize (2, samplesPerBlock);
 }
@@ -434,7 +557,7 @@ void DompicWaveProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
             outR[s] = mixR;
     }
 
-    // Master FX Chain: 1. EQ -> 2. Compressor -> 3. Delay -> 4. Reverb
+    // Master FX Chain: 1. EQ -> 2. Distortion (Bit Crush + Downsample) -> 3. Chorus -> 4. Phaser -> 5. Multiband Compressor -> 6. Delay -> 7. Reverb
     juce::dsp::AudioBlock<float> block (buffer);
     juce::dsp::ProcessContextReplacing<float> ctx (block);
 
@@ -451,14 +574,157 @@ void DompicWaveProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         eqHighShelf.process (ctx);
     }
 
+    if (apvts.getRawParameterValue ("fx_dist_on")->load() > 0.5f)
+    {
+        const int mode = (int) std::round (apvts.getRawParameterValue ("fx_dist_mode")->load());
+        const float drive = apvts.getRawParameterValue ("fx_dist_drive")->load();
+        const float crush = apvts.getRawParameterValue ("fx_dist_crush")->load();
+        const float down = apvts.getRawParameterValue ("fx_dist_down")->load();
+        const float tone = apvts.getRawParameterValue ("fx_dist_tone")->load();
+        const float mix = apvts.getRawParameterValue ("fx_dist_mix")->load();
+        const float factor = down <= 0.005f ? 1.0f : 1.0f + down * down * 31.0f;
+        const float invFactor = 1.0f / factor;
+
+        distToneL.setCutoffFrequency (juce::jlimit (300.0f, 19500.0f, tone));
+        distToneR.setCutoffFrequency (juce::jlimit (300.0f, 19500.0f, tone));
+
+        for (int s = 0; s < numSamples; ++s)
+        {
+            const float dryL = outL[s];
+            const float dryR = buffer.getNumChannels() > 1 ? outR[s] : dryL;
+            float inL = dryL;
+            float inR = dryR;
+
+            if (factor > 1.02f)
+            {
+                distPhase += invFactor;
+                if (distPhase >= 1.0f)
+                {
+                    distPhase -= std::floor (distPhase);
+                    distHeldL = dryL;
+                    distHeldR = dryR;
+                }
+                inL = distHeldL;
+                inR = distHeldR;
+            }
+
+            const float wetL = distToneL.processSample (0, evaluateDistortionSample (inL, mode, drive, crush));
+            const float wetR = distToneR.processSample (0, evaluateDistortionSample (inR, mode, drive, crush));
+            outL[s] = juce::jmap (mix, dryL, wetL);
+            if (buffer.getNumChannels() > 1)
+                outR[s] = juce::jmap (mix, dryR, wetR);
+        }
+    }
+
+    if (apvts.getRawParameterValue ("fx_chorus_on")->load() > 0.5f)
+    {
+        chorus.setRate (apvts.getRawParameterValue ("fx_chorus_rate")->load());
+        chorus.setDepth (apvts.getRawParameterValue ("fx_chorus_depth")->load());
+        chorus.setCentreDelay (8.0f);
+        chorus.setFeedback (0.18f);
+        chorus.setMix (apvts.getRawParameterValue ("fx_chorus_mix")->load());
+        chorus.process (ctx);
+    }
+
+    if (apvts.getRawParameterValue ("fx_phaser_on")->load() > 0.5f)
+    {
+        phaser.setRate (apvts.getRawParameterValue ("fx_phaser_rate")->load());
+        phaser.setDepth (apvts.getRawParameterValue ("fx_phaser_depth")->load());
+        phaser.setCentreFrequency (950.0f);
+        phaser.setFeedback (apvts.getRawParameterValue ("fx_phaser_fb")->load());
+        phaser.setMix (apvts.getRawParameterValue ("fx_phaser_mix")->load());
+        phaser.process (ctx);
+    }
+
     if (apvts.getRawParameterValue ("fx_comp_on")->load() > 0.5f)
     {
-        compressor.setThreshold (apvts.getRawParameterValue ("fx_comp_thresh")->load());
-        compressor.setRatio (apvts.getRawParameterValue ("fx_comp_ratio")->load());
-        compressor.setAttack (12.0f);
-        compressor.setRelease (140.0f);
-        compressor.process (ctx);
-        buffer.applyGain (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("fx_comp_gain")->load()));
+        const bool isMb = apvts.getRawParameterValue ("fx_comp_mb")->load() > 0.5f;
+        const float compMix = apvts.getRawParameterValue ("fx_comp_mix")->load();
+        const float makeup = juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("fx_comp_gain")->load());
+        const float upward = apvts.getRawParameterValue ("fx_comp_upward")->load();
+        const float glue = apvts.getRawParameterValue ("fx_comp_glue")->load();
+
+        if (dryCompBuffer.getNumSamples() < numSamples)
+            dryCompBuffer.setSize (2, numSamples, false, false, true);
+        dryCompBuffer.makeCopyOf (buffer, true);
+
+        if (isMb)
+        {
+            if (mbLowBuffer.getNumSamples() < numSamples)
+            {
+                mbLowBuffer.setSize (2, numSamples, false, false, true);
+                mbMidBuffer.setSize (2, numSamples, false, false, true);
+                mbHighBuffer.setSize (2, numSamples, false, false, true);
+            }
+
+            const float lowX = juce::jlimit (60.0f, 1200.0f, apvts.getRawParameterValue ("fx_comp_low_x")->load());
+            const float highX = juce::jlimit (lowX + 120.0f, 10000.0f, apvts.getRawParameterValue ("fx_comp_high_x")->load());
+            mbLowLp.setCutoffFrequency (lowX);
+            mbMidHp.setCutoffFrequency (lowX);
+            mbMidLp.setCutoffFrequency (highX);
+            mbHighHp.setCutoffFrequency (highX);
+
+            mbLowBuffer.makeCopyOf (buffer, true);
+            mbMidBuffer.makeCopyOf (buffer, true);
+            mbHighBuffer.makeCopyOf (buffer, true);
+
+            juce::dsp::AudioBlock<float> lowBlk (mbLowBuffer), midBlk (mbMidBuffer), hiBlk (mbHighBuffer);
+            mbLowLp.process (juce::dsp::ProcessContextReplacing<float> (lowBlk));
+            mbMidHp.process (juce::dsp::ProcessContextReplacing<float> (midBlk));
+            mbMidLp.process (juce::dsp::ProcessContextReplacing<float> (midBlk));
+            mbHighHp.process (juce::dsp::ProcessContextReplacing<float> (hiBlk));
+
+            std::array<juce::AudioBuffer<float>*, 3> bufs { &mbLowBuffer, &mbMidBuffer, &mbHighBuffer };
+            for (int b = 0; b < 3; ++b)
+            {
+                const juce::String pre = "fx_mb" + juce::String (b + 1) + "_";
+                mbComps[(size_t) b].setThreshold (apvts.getRawParameterValue (pre + "thresh")->load());
+                mbComps[(size_t) b].setRatio (apvts.getRawParameterValue (pre + "ratio")->load());
+                mbComps[(size_t) b].setAttack (b == 0 ? 18.0f : (b == 1 ? 10.0f : 5.0f));
+                mbComps[(size_t) b].setRelease (b == 0 ? 160.0f : (b == 1 ? 120.0f : 90.0f));
+                juce::dsp::AudioBlock<float> bBlk (*bufs[(size_t) b]);
+                mbComps[(size_t) b].process (juce::dsp::ProcessContextReplacing<float> (bBlk));
+                bufs[(size_t) b]->applyGain (juce::Decibels::decibelsToGain (apvts.getRawParameterValue (pre + "gain")->load()));
+            }
+
+            buffer.clear();
+            for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+            {
+                buffer.addFrom (ch, 0, mbLowBuffer, ch, 0, numSamples);
+                buffer.addFrom (ch, 0, mbMidBuffer, ch, 0, numSamples);
+                buffer.addFrom (ch, 0, mbHighBuffer, ch, 0, numSamples);
+            }
+        }
+        else
+        {
+            compressor.setThreshold (apvts.getRawParameterValue ("fx_comp_thresh")->load());
+            compressor.setRatio (apvts.getRawParameterValue ("fx_comp_ratio")->load());
+            compressor.setAttack (12.0f);
+            compressor.setRelease (140.0f);
+            compressor.process (ctx);
+        }
+
+        const float glueGain = 1.0f + glue * 5.2f;
+        const float glueNorm = std::tanh (glueGain);
+        for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+        {
+            auto* wet = buffer.getWritePointer (ch);
+            const auto* dry = dryCompBuffer.getReadPointer (ch);
+            for (int s = 0; s < numSamples; ++s)
+            {
+                float y = wet[s];
+                if (upward > 0.005f)
+                {
+                    const float sign = y < 0.0f ? -1.0f : 1.0f;
+                    const float absY = std::abs (y);
+                    const float lifted = absY < 0.0001f ? 0.0f : std::pow (absY, 1.0f - upward * 0.36f);
+                    y = (sign * std::tanh (lifted * (1.0f + upward * 0.55f))) / std::tanh (1.0f + upward * 0.55f);
+                }
+                if (glue > 0.005f)
+                    y = std::tanh (y * glueGain) / glueNorm;
+                wet[s] = juce::jmap (compMix, dry[s], y * makeup);
+            }
+        }
     }
 
     if (apvts.getRawParameterValue ("fx_delay_on")->load() > 0.5f)

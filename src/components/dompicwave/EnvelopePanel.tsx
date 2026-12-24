@@ -78,6 +78,10 @@ export const EnvelopePanel: React.FC<EnvelopePanelProps> = ({
     let rafId = 0;
 
     const animateDot = () => {
+      if (document.hidden) {
+        rafId = window.requestAnimationFrame(animateDot);
+        return;
+      }
       const dot = liveDotRef.current;
       if (dot) {
         const now = performance.now();

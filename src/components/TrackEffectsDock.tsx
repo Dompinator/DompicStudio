@@ -235,6 +235,10 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
     const peakHold = new Float32Array(numCols);
 
     const drawFrame = () => {
+      if (document.hidden) {
+        rafId = window.requestAnimationFrame(drawFrame);
+        return;
+      }
       const canvas = eqCanvasRef.current;
       const analyser = audioEngine.getTrackFxAnalyser(track.id);
       if (canvas) {

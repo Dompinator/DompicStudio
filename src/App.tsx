@@ -482,8 +482,9 @@ export default function App() {
   useEffect(() => {
     if (hostStatus.connected) return;
     const id = window.setInterval(() => {
+      if (document.hidden) return;
       void probeHost();
-    }, 2000);
+    }, 3000);
     return () => window.clearInterval(id);
   }, [hostStatus.connected, probeHost]);
 
@@ -992,14 +993,21 @@ export default function App() {
     }
 
     const LOOKAHEAD_SEC = 0.18;
+    let lastTickAudioNow = now;
+    let lastUiUpdateMs = 0;
 
     const tick = () => {
+      // Skip scheduling while tab is hidden so notes never pile up against a throttled timer
+      if (document.hidden) return;
+
       const currentState = stateRef.current;
       const secPerBeat = 60 / Math.max(40, currentState.bpm);
       const audioNow = audioEngine.getCurrentTime();
+      const dtAudio = audioNow - lastTickAudioNow;
+      lastTickAudioNow = audioNow;
+
       const elapsedBeats = (audioNow - s.anchorTime) / secPerBeat;
-      const currentBeat = s.anchorBeat + elapsedBeats;
-      const windowEndBeat = currentBeat + LOOKAHEAD_SEC / secPerBeat;
+      let currentBeat = s.anchorBeat + elapsedBeats;
 
       // Loop boundary
       let maxEnd = 0;
@@ -1014,6 +1022,23 @@ export default function App() {
       const loopEnd = currentState.loopEnabled
         ? Math.max(BEATS_PER_BAR, maxEnd > 0 ? Math.ceil(maxEnd / BEATS_PER_BAR) * BEATS_PER_BAR : currentState.loopEndBeat)
         : Math.max(currentState.totalBars * BEATS_PER_BAR, maxEnd + BEATS_PER_BAR);
+
+      // Catch-up guard: if the tab slept/stalled (>0.35s jump or >2 beats behind),
+      // fast-forward cleanly instead of spawning hundreds of missed notes in one frame!
+      if (dtAudio > 0.35 || currentBeat - s.lastScheduledBeat > 2.0) {
+        audioEngine.stopAllVoices((hostStatus.apiLevel ?? 1) < 2);
+        if (currentState.loopEnabled && loopEnd > 0) {
+          currentBeat = ((currentBeat % loopEnd) + loopEnd) % loopEnd;
+          s.anchorBeat = currentBeat;
+          s.anchorTime = audioNow;
+        }
+        s.lastScheduledBeat = currentBeat - 0.005;
+        s.lastMetronomeBeat = Math.floor(currentBeat) - 1;
+        s.firedAudioKeys.clear();
+        playheadRef.current = currentBeat;
+      }
+
+      const windowEndBeat = currentBeat + LOOKAHEAD_SEC / secPerBeat;
 
       if (currentBeat >= loopEnd) {
         if (currentState.loopEnabled) {
@@ -1109,27 +1134,28 @@ export default function App() {
       s.lastScheduledBeat = Math.max(s.lastScheduledBeat, windowEndBeat);
     };
 
-    let lastUiUpdateMs = 0;
     const animate = (ts: number) => {
-      const currentState = stateRef.current;
-      const secPerBeat = 60 / Math.max(40, currentState.bpm);
-      const audioNow = audioEngine.getCurrentTime();
-      const beat = Math.max(0, s.anchorBeat + (audioNow - s.anchorTime) / secPerBeat);
-      playheadRef.current = beat;
+      if (!document.hidden) {
+        const currentState = stateRef.current;
+        const secPerBeat = 60 / Math.max(40, currentState.bpm);
+        const audioNow = audioEngine.getCurrentTime();
+        const beat = Math.max(0, s.anchorBeat + (audioNow - s.anchorTime) / secPerBeat);
+        playheadRef.current = beat;
 
-      // Real-time track automation evaluation and sidechain ducking
-      audioEngine.updateLiveAutomationAndSidechain(currentState.tracks, beat);
+        // Real-time track automation evaluation and sidechain ducking
+        audioEngine.updateLiveAutomationAndSidechain(currentState.tracks, beat);
 
-      // Throttle full-app React re-renders (~30fps) so UI never starves audio scheduling
-      if (ts - lastUiUpdateMs >= 33) {
-        lastUiUpdateMs = ts;
-        setPlayheadBeat(beat);
+        // Throttle full-app React re-renders (~30fps) so UI never starves audio scheduling
+        if (ts - lastUiUpdateMs >= 33) {
+          lastUiUpdateMs = ts;
+          setPlayheadBeat(beat);
+        }
       }
       s.rafId = window.requestAnimationFrame(animate);
     };
 
     tick();
-    s.timerId = window.setInterval(tick, 20);
+    s.timerId = window.setInterval(tick, 25);
     s.rafId = window.requestAnimationFrame(animate);
   }, [hostStatus.connected, hostStatus.apiLevel, stopScheduler, buildVstSequencePayload, computeEffectivePlayLoopEnd]);
 

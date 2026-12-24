@@ -96,7 +96,23 @@ private:
     // Master FX Chain
     using StereoIIR = juce::dsp::ProcessorDuplicator<juce::dsp::IIR::Filter<float>, juce::dsp::IIR::Coefficients<float>>;
     StereoIIR eqLowShelf, eqMidPeak, eqHighShelf;
+
+    // Distortion (with independent Bit Crush + Downsample + Tone)
+    juce::dsp::FirstOrderTPTFilter<float> distToneL, distToneR;
+    float distPhase = 0.0f;
+    float distHeldL = 0.0f;
+    float distHeldR = 0.0f;
+
+    // Chorus & Phaser
+    juce::dsp::Chorus<float> chorus;
+    juce::dsp::Phaser<float> phaser;
+
+    // Single-band + 3-band Multiband Compressor
     juce::dsp::Compressor<float> compressor;
+    juce::dsp::LinkwitzRileyFilter<float> mbLowLp, mbMidHp, mbMidLp, mbHighHp;
+    std::array<juce::dsp::Compressor<float>, 3> mbComps;
+    juce::AudioBuffer<float> dryCompBuffer, mbLowBuffer, mbMidBuffer, mbHighBuffer;
+
     juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::Linear> delayL { 192000 };
     juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::Linear> delayR { 192000 };
     juce::dsp::FirstOrderTPTFilter<float> delayDampL, delayDampR;
@@ -104,6 +120,7 @@ private:
     juce::AudioBuffer<float> dryDelayBuffer;
     juce::AudioBuffer<float> dryRevBuffer;
 
+    static float evaluateDistortionSample (float x, int mode, float drive, float bitCrush) noexcept;
     void triggerNoteOn (int midiNote, float vel);
     void triggerNoteOff (int midiNote);
     static float evaluateLfoShape (int shape, float phase01) noexcept;

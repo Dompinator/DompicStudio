@@ -352,6 +352,9 @@ export async function saveDompicWaveTheme(theme: DompicWaveTheme): Promise<void>
   }
 }
 
+export const DOMPICWAVE_VST3_DOWNLOAD_URL =
+  'https://github.com/Dompinator/DompicStudio/releases/latest/download/DompicWAVE-VST3.zip';
+
 export interface StandaloneExportResult {
   desktopSaved: boolean;
   standaloneDir?: string;

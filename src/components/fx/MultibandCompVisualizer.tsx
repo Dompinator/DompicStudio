@@ -153,6 +153,10 @@ export const MultibandCompVisualizer: React.FC<MultibandCompVisualizerProps> = (
     let rafId = 0;
 
     const draw = () => {
+      if (document.hidden) {
+        rafId = requestAnimationFrame(draw);
+        return;
+      }
       const p = propsRef.current;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const w = Math.max(80, size.w);

@@ -49,6 +49,9 @@ class StudioAudioEngine {
   private trackDuckFactor = new Map<string, number>();
   private trackSourceLevel = new Map<string, number>();
   private levelScratch = new Uint8Array(64);
+  private lastResumeAttemptMs = 0;
+  private lastFxAutoUpdateMs = 0;
+  private lastVoicePruneMs = 0;
 
   setDesktopHostConnected(connected: boolean, apiLevel = 1): void {
     this.desktopHostConnected = connected;
@@ -222,11 +225,18 @@ class StudioAudioEngine {
 
       const isSilenced = track.muted || (hasSolo && !track.solo);
       outputGain.gain.setTargetAtTime(isSilenced ? 0 : clampedMod, now, 0.015);
+    }
 
-      // 3. Automated FX parameters (filter cutoff, reverb mix, delay feedback, etc.)
-      if (evaluateFx && track.automation?.lanes) {
-        const bus = this.trackFxBuses.get(track.id);
-        if (bus) {
+    // 3. Automated FX parameters (filter cutoff, reverb mix, delay feedback, etc.)
+    // Throttled to ~25Hz so Web Audio never builds up thousands of automation events per second.
+    if (evaluateFx) {
+      const perfNow = performance.now();
+      if (perfNow - this.lastFxAutoUpdateMs >= 40) {
+        this.lastFxAutoUpdateMs = perfNow;
+        for (const track of tracks) {
+          if (!track.automation?.lanes) continue;
+          const bus = this.trackFxBuses.get(track.id);
+          if (!bus) continue;
           let updatedFx = getTrackFxParams(track);
           let fxChanged = false;
           for (const [targetId, points] of Object.entries(track.automation.lanes)) {
@@ -327,14 +337,25 @@ class StudioAudioEngine {
       this.reverbFilter.connect(this.reverbMasterGain);
       this.reverbMasterGain.connect(this.compressor);
     }
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+    const state = this.ctx.state as string;
+    if (state === 'suspended' || state === 'interrupted') {
+      const nowMs = performance.now();
+      if (nowMs - this.lastResumeAttemptMs > 500) {
+        this.lastResumeAttemptMs = nowMs;
+        void this.ctx.resume().catch(() => {
+          // Ignore resume errors before user gesture
+        });
+      }
     }
     return this.ctx;
   }
 
   getCurrentTime(): number {
     return this.ensureContext().currentTime;
+  }
+
+  getContextState(): string {
+    return this.ctx?.state ?? 'uninitialized';
   }
 
   private createImpulseResponse(ctx: AudioContext, duration: number, decay: number): AudioBuffer {
@@ -356,14 +377,27 @@ class StudioAudioEngine {
   }
 
   private trackScheduledVoice(voice: ActiveVoice): void {
-    this.scheduledVoices.add(voice);
     const now = this.ctx?.currentTime ?? 0;
-    const ttlMs = Math.max(200, (voice.endTime - now) * 1000 + 150);
-    const timer = window.setTimeout(() => {
-      this.scheduledVoices.delete(voice);
-      this.scheduledTimers.delete(timer);
-    }, ttlMs);
-    this.scheduledTimers.add(timer);
+    const nowMs = performance.now();
+    // Lazily prune expired voices instead of creating one setTimeout per note
+    if (nowMs - this.lastVoicePruneMs > 250 || this.scheduledVoices.size > 40) {
+      this.lastVoicePruneMs = nowMs;
+      for (const v of this.scheduledVoices) {
+        if (v.endTime < now - 0.1) {
+          this.scheduledVoices.delete(v);
+        }
+      }
+    }
+    // Hard safety cap so tab wake-up or dense chords can never freeze the audio thread
+    const MAX_SCHEDULED_VOICES = 48;
+    if (this.scheduledVoices.size >= MAX_SCHEDULED_VOICES) {
+      const oldest = this.scheduledVoices.values().next().value;
+      if (oldest) {
+        oldest.stop(true);
+        this.scheduledVoices.delete(oldest);
+      }
+    }
+    this.scheduledVoices.add(voice);
   }
 
   /**
@@ -452,6 +486,8 @@ class StudioAudioEngine {
    */
   scheduleNote(track: Track, pitch: number, velocity: number, startTime: number, durationSec: number): void {
     const ctx = this.ensureContext();
+    // Never burst-schedule notes that are already well in the past (e.g. after returning from a backgrounded tab)
+    if (startTime < ctx.currentTime - 0.25) return;
     const safeStart = Math.max(ctx.currentTime + 0.002, startTime);
     const safeDur = Math.max(0.05, durationSec);
 
@@ -648,13 +684,15 @@ class StudioAudioEngine {
   ): void {
     if (track.muted || playDurationSec <= 0.01) return;
     const ctx = this.ensureContext();
+    const expectedGen = this.playbackGeneration;
     const targetNode = this.getOrUpdateTrackFxBus(track).input;
 
     void getDecodedAudioBuffer(clip.audioAssetId).then((buffer) => {
-      if (!buffer) return;
+      if (!buffer || expectedGen !== this.playbackGeneration) return;
       const now = ctx.currentTime;
       const safeStart = Math.max(now + 0.002, startTime);
       const lateSec = Math.max(0, now - startTime);
+      if (lateSec >= playDurationSec - 0.02) return;
       const safeOffset = Math.max(0, Math.min(buffer.duration - 0.01, offsetSec + lateSec));
       const remaining = Math.min(playDurationSec - lateSec, buffer.duration - safeOffset);
       if (remaining <= 0.01) return;

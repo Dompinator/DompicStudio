@@ -38,6 +38,7 @@ import {
 import { audioEngine } from '../../audio/audioEngine';
 import { createId } from '../../utils/music';
 import {
+  DOMPICWAVE_VST3_DOWNLOAD_URL,
   DompicLibraryStatus,
   StandaloneExportResult,
   deleteUserWavePreset,
@@ -172,6 +173,10 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
       const analyser = audioEngine.getDompicWaveAnalyser(track.id);
       const canvas = scopeCanvasRef.current;
 
+      if (document.hidden) {
+        rafId = window.requestAnimationFrame(draw);
+        return;
+      }
       if (canvas) {
         const ctx = canvas.getContext('2d');
         if (ctx) {
@@ -639,8 +644,22 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
               )}
             </div>
 
-            {/* Right: Standalone Download (replaces Play, Spacebar handles playback) + Master Slider + Scope + Close */}
-            <div className="flex items-center gap-2.5 shrink-0">
+            {/* Right: Standalone Download & VST3 Download (Spacebar handles playback) + Master Slider + Scope + Close */}
+            <div className="flex items-center gap-2 shrink-0">
+              <a
+                href={DOMPICWAVE_VST3_DOWNLOAD_URL}
+                download="DompicWAVE-VST3.zip"
+                className="h-7 px-2.5 rounded border text-[11px] font-bold flex items-center gap-1.5 text-white transition-opacity hover:opacity-90"
+                style={{
+                  backgroundColor: theme.buttonAccent,
+                  borderColor: theme.buttonAccent,
+                }}
+                title="Download DompicWAVE.vst3 for Windows (extract into C:\Program Files\Common Files\VST3\ and rescan in FL Studio)"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>VST3</span>
+              </a>
+
               <button
                 type="button"
                 onClick={() => void runStandaloneExport()}
@@ -652,7 +671,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                 title="Export Standalone DompicWAVE & .dompicwave patch into DompicStudio > DompicWave > Standalone (Press Spacebar to Play/Stop DAW)"
               >
                 <Download className="w-3.5 h-3.5" style={{ color: theme.buttonAccent }} />
-                <span>Standalone</span>
+                <span>Patch</span>
               </button>
 
               <div className="flex items-center gap-2 text-[10px] font-semibold text-[#94A3B8]">

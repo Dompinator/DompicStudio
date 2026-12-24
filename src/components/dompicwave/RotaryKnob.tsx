@@ -124,6 +124,10 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
 
     let rafId = 0;
     const updateLiveMod = () => {
+      if (document.hidden) {
+        rafId = window.requestAnimationFrame(updateLiveMod);
+        return;
+      }
       const modDelta = dompicModRuntime.computeTargetModDelta(modTargetId, params, trackId, bpm);
       const liveAngle = Math.max(
         startAngle,
@@ -149,7 +153,7 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
 
     rafId = window.requestAnimationFrame(updateLiveMod);
     return () => window.cancelAnimationFrame(rafId);
-  });
+  }, [modTargetId, targetMods.length, trackId, params, bpm, currentAngle, startAngle, endAngle, totalSweep, r]);
 
   const handlePointerDown = (e: React.PointerEvent) => {
     if (disabled) return;
