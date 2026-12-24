@@ -29,10 +29,14 @@ import {
   DompicWaveParams,
   DompicWavePresetDef,
   DompicWaveTheme,
-  MOD_SOURCE_META,
-  MOD_TARGET_LABELS,
   Track,
   cloneDompicWaveParams,
+  createDefaultEnvelope,
+  createDefaultLfo,
+  createDefaultMacro,
+  createDefaultOsc,
+  getModSourceMeta,
+  getModTargetLabel,
   getTrackDompicWaveParams,
 } from '../../types/daw';
 import { audioEngine } from '../../audio/audioEngine';
@@ -117,7 +121,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
   const [userWavetables, setUserWavetables] = useState<CustomWavetableDef[]>([]);
   const [showSavePreset, setShowSavePreset] = useState(false);
   const [savePresetDraft, setSavePresetDraft] = useState('');
-  const [editingWaveOscIdx, setEditingWaveOscIdx] = useState<0 | 1 | 2 | null>(null);
+  const [editingWaveOscIdx, setEditingWaveOscIdx] = useState<number | null>(null);
   const [pendingActionAfterFolder, setPendingActionAfterFolder] = useState<
     'savePreset' | 'exportStandalone' | null
   >(null);
@@ -293,10 +297,28 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
     onUpdateParams(track.id, updater(params));
   };
 
-  const updateOsc = (idx: 0 | 1 | 2, patch: Partial<DompicOscParams>) => {
+  const updateOsc = (idx: number, patch: Partial<DompicOscParams>) => {
     commit((cur) => {
-      const nextOsc = [...cur.oscillators] as DompicWaveParams['oscillators'];
+      const nextOsc = [...cur.oscillators];
       nextOsc[idx] = { ...nextOsc[idx], ...patch };
+      return { ...cur, oscillators: nextOsc };
+    });
+  };
+
+  const addOsc = () => {
+    commit((cur) => {
+      const nextIdx = cur.oscillators.length;
+      const fresh = createDefaultOsc(nextIdx);
+      fresh.enabled = true;
+      fresh.pitchSemis = 0;
+      return { ...cur, oscillators: [...cur.oscillators, fresh] };
+    });
+  };
+
+  const removeOsc = (idx: number) => {
+    commit((cur) => {
+      if (cur.oscillators.length <= 1) return cur;
+      const nextOsc = cur.oscillators.filter((_, i) => i !== idx);
       return { ...cur, oscillators: nextOsc };
     });
   };
@@ -309,9 +331,9 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
     });
   };
 
-  const updateEnvelope = (idx: 0 | 1 | 2, patch: Partial<DompicEnvelopeParams>) => {
+  const updateEnvelope = (idx: number, patch: Partial<DompicEnvelopeParams>) => {
     commit((cur) => {
-      const nextEnvs = [...cur.envelopes] as DompicWaveParams['envelopes'];
+      const nextEnvs = [...cur.envelopes];
       nextEnvs[idx] = { ...nextEnvs[idx], ...patch };
       return {
         ...cur,
@@ -321,11 +343,53 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
     });
   };
 
-  const updateLfo = (idx: 0 | 1 | 2 | 3, patch: Partial<DompicLfoParams>) => {
+  const addEnvelope = () => {
+    commit((cur) => ({
+      ...cur,
+      envelopes: [...cur.envelopes, createDefaultEnvelope()],
+    }));
+  };
+
+  const removeEnvelope = (idx: number) => {
     commit((cur) => {
-      const nextLfos = [...cur.lfos] as DompicWaveParams['lfos'];
+      if (cur.envelopes.length <= 3) return cur;
+      return { ...cur, envelopes: cur.envelopes.filter((_, i) => i !== idx) };
+    });
+  };
+
+  const updateLfo = (idx: number, patch: Partial<DompicLfoParams>) => {
+    commit((cur) => {
+      const nextLfos = [...cur.lfos];
       nextLfos[idx] = { ...nextLfos[idx], ...patch };
       return { ...cur, lfos: nextLfos };
+    });
+  };
+
+  const addLfo = () => {
+    commit((cur) => ({
+      ...cur,
+      lfos: [...cur.lfos, createDefaultLfo(cur.lfos.length)],
+    }));
+  };
+
+  const removeLfo = (idx: number) => {
+    commit((cur) => {
+      if (cur.lfos.length <= 4) return cur;
+      return { ...cur, lfos: cur.lfos.filter((_, i) => i !== idx) };
+    });
+  };
+
+  const addMacro = () => {
+    commit((cur) => ({
+      ...cur,
+      macros: [...cur.macros, createDefaultMacro(cur.macros.length)],
+    }));
+  };
+
+  const removeMacro = (idx: number) => {
+    commit((cur) => {
+      if (cur.macros.length <= 4) return cur;
+      return { ...cur, macros: cur.macros.filter((_, i) => i !== idx) };
     });
   };
 
@@ -648,7 +712,14 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
             <div className="flex items-center gap-2 shrink-0">
               <a
                 href={DOMPICWAVE_VST3_DOWNLOAD_URL}
-                download="DompicWAVE-VST3.zip"
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() =>
+                  setExportNotice({
+                    title: 'Downloading DompicWAVE.vst3',
+                    detail: 'Extract DompicWAVE.vst3 into C:\\Program Files\\Common Files\\VST3\\ and rescan in FL Studio.',
+                  })
+                }
                 className="h-7 px-2.5 rounded border text-[11px] font-bold flex items-center gap-1.5 text-white transition-opacity hover:opacity-90"
                 style={{
                   backgroundColor: theme.buttonAccent,
@@ -798,7 +869,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
               className="w-[92px] shrink-0 border-r p-1.5 flex flex-col justify-between gap-1.5"
               style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
             >
-              <div className="flex flex-col gap-1.5">
+              <div className="flex-1 min-h-0 overflow-y-auto daw-scroll flex flex-col gap-1.5 pr-0.5">
                 {params.macros.map((macro, idx) => (
                   <div
                     key={macro.id}
@@ -808,10 +879,20 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                       setDraggingModSource(macro.id);
                     }}
                     onDragEnd={() => setDraggingModSource(null)}
-                    className="rounded border px-1 py-1.5 flex flex-col items-center gap-1 relative group"
+                    className="rounded border px-1 py-1.5 flex flex-col items-center gap-1 relative group shrink-0"
                     style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
                     title="Turn knob or drag Macro handle onto any target knob"
                   >
+                    {idx >= 4 && (
+                      <button
+                        type="button"
+                        onClick={() => removeMacro(idx)}
+                        className="opacity-0 group-hover:opacity-100 absolute top-0.5 left-0.5 text-[#64748B] hover:text-[#FCA5A5] p-0.5"
+                        title={`Remove ${macro.name}`}
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    )}
                     <GripVertical className="w-3 h-3 text-[#64748B] group-hover:text-white absolute top-1 right-1 cursor-grab" />
                     <RotaryKnob
                       label=""
@@ -824,7 +905,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                       formatValue={(v) => `${Math.round(v * 100)}%`}
                       onChange={(val) =>
                         commit((cur) => {
-                          const nextMacros = [...cur.macros] as DompicWaveParams['macros'];
+                          const nextMacros = [...cur.macros];
                           nextMacros[idx] = { ...nextMacros[idx], value: val };
                           return { ...cur, macros: nextMacros };
                         })
@@ -840,7 +921,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                           const clean = macroDraft.trim().slice(0, 10).toUpperCase();
                           if (clean) {
                             commit((cur) => {
-                              const nextMacros = [...cur.macros] as DompicWaveParams['macros'];
+                              const nextMacros = [...cur.macros];
                               nextMacros[idx] = { ...nextMacros[idx], name: clean };
                               return { ...cur, macros: nextMacros };
                             });
@@ -869,10 +950,21 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                     )}
                   </div>
                 ))}
+
+                <button
+                  type="button"
+                  onClick={addMacro}
+                  className="h-7 shrink-0 rounded border border-dashed text-[9px] font-bold tracking-wider text-[#94A3B8] hover:text-white flex items-center justify-center gap-1 transition-colors"
+                  style={{ borderColor: theme.borderColor, backgroundColor: theme.bgSurface }}
+                  title="Add another Macro knob"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>MACRO</span>
+                </button>
               </div>
 
               {/* Bend Range & Stereo Output Level Meter */}
-              <div className="flex flex-col gap-1.5">
+              <div className="flex flex-col gap-1.5 shrink-0">
                 <div
                   className="rounded border px-1.5 py-1 text-center"
                   style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
@@ -920,42 +1012,158 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
             {/* Main Tab Content */}
           {activeTab === 'voice' ? (
             <div className="flex-1 min-w-0 p-2 grid grid-cols-[1.35fr_1fr] gap-2 overflow-hidden">
-              {/* Center-Left: OSC 1, 2, 3 + FILTER 1, 2 */}
+              {/* Center-Left: + Oscillator Button + Scrollable OSC Stack + Sub Osc / Serial Bar + FILTER 1, 2 */}
               <div className="flex flex-col gap-1.5 min-h-0">
-                <div className="grid grid-rows-3 gap-1.5 flex-1 min-h-0">
-                  <OscillatorCard
-                    index={0}
-                    osc={params.oscillators[0]}
-                    mods={params.mods}
-                    userWavetables={userWavetables}
-                    draggingModSource={draggingModSource}
-                    onChange={(p) => updateOsc(0, p)}
-                    onOpenWaveEditor={setEditingWaveOscIdx}
-                    onDropModSource={handleDropModSource}
-                    onRemoveMod={handleRemoveMod}
-                  />
-                  <OscillatorCard
-                    index={1}
-                    osc={params.oscillators[1]}
-                    mods={params.mods}
-                    userWavetables={userWavetables}
-                    draggingModSource={draggingModSource}
-                    onChange={(p) => updateOsc(1, p)}
-                    onOpenWaveEditor={setEditingWaveOscIdx}
-                    onDropModSource={handleDropModSource}
-                    onRemoveMod={handleRemoveMod}
-                  />
-                  <OscillatorCard
-                    index={2}
-                    osc={params.oscillators[2]}
-                    mods={params.mods}
-                    userWavetables={userWavetables}
-                    draggingModSource={draggingModSource}
-                    onChange={(p) => updateOsc(2, p)}
-                    onOpenWaveEditor={setEditingWaveOscIdx}
-                    onDropModSource={handleDropModSource}
-                    onRemoveMod={handleRemoveMod}
-                  />
+                <div className="flex items-center justify-between gap-2 shrink-0 px-0.5">
+                  <button
+                    type="button"
+                    onClick={addOsc}
+                    className="h-6 px-2.5 rounded border text-[10px] font-bold tracking-wider text-[#F1F5F9] hover:text-white flex items-center gap-1 transition-colors"
+                    style={{
+                      backgroundColor: `${theme.buttonAccent}26`,
+                      borderColor: theme.buttonAccent,
+                    }}
+                    title="Add a new Oscillator (scroll below to view all)"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>ADD OSCILLATOR</span>
+                  </button>
+
+                  {/* Direct Sub Oscillator & Serial Filter Routing compact strip */}
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        commit((cur) => ({
+                          ...cur,
+                          subOsc: {
+                            enabled: !cur.subOsc?.enabled,
+                            octave: cur.subOsc?.octave ?? -1,
+                            shape: cur.subOsc?.shape ?? 'sine',
+                            level: cur.subOsc?.level ?? 0.55,
+                            directOut: cur.subOsc?.directOut ?? true,
+                          },
+                        }))
+                      }
+                      className="h-6 px-2 rounded border text-[9px] font-bold tracking-wider transition-colors"
+                      style={{
+                        backgroundColor: params.subOsc?.enabled ? `${theme.buttonAccent}26` : theme.bgDeep,
+                        borderColor: params.subOsc?.enabled ? theme.buttonAccent : theme.borderColor,
+                        color: params.subOsc?.enabled ? '#FFFFFF' : '#94A3B8',
+                      }}
+                      title="Toggle clean mono Direct Sub Oscillator"
+                    >
+                      SUB {params.subOsc?.enabled ? 'ON' : 'OFF'}
+                    </button>
+                    {params.subOsc?.enabled && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            commit((cur) => ({
+                              ...cur,
+                              subOsc: {
+                                ...cur.subOsc!,
+                                octave: cur.subOsc?.octave === -2 ? -1 : -2,
+                              },
+                            }))
+                          }
+                          className="h-6 px-1.5 rounded border text-[9px] font-mono text-[#E2E8F0]"
+                          style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+                          title="Sub octave (-1 or -2)"
+                        >
+                          {params.subOsc.octave} oct
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            commit((cur) => ({
+                              ...cur,
+                              subOsc: {
+                                ...cur.subOsc!,
+                                shape: cur.subOsc?.shape === 'triangle' ? 'sine' : 'triangle',
+                              },
+                            }))
+                          }
+                          className="h-6 px-1.5 rounded border text-[9px] font-mono text-[#E2E8F0]"
+                          style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+                          title="Sub waveform (Sine / Triangle)"
+                        >
+                          {params.subOsc.shape === 'triangle' ? 'Tri' : 'Sin'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            commit((cur) => ({
+                              ...cur,
+                              subOsc: {
+                                ...cur.subOsc!,
+                                directOut: !cur.subOsc?.directOut,
+                              },
+                            }))
+                          }
+                          className="h-6 px-1.5 rounded border text-[9px] font-semibold"
+                          style={{
+                            backgroundColor: params.subOsc.directOut ? `${theme.modColor}22` : theme.bgDeep,
+                            borderColor: params.subOsc.directOut ? theme.modColor : theme.borderColor,
+                            color: params.subOsc.directOut ? '#E0F2FE' : '#94A3B8',
+                          }}
+                          title="Bypass filters for a locked clean mono sub"
+                        >
+                          {params.subOsc.directOut ? 'Direct' : 'Filtered'}
+                        </button>
+                        <input
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.01}
+                          value={params.subOsc.level}
+                          onChange={(e) =>
+                            commit((cur) => ({
+                              ...cur,
+                              subOsc: { ...cur.subOsc!, level: Number(e.target.value) },
+                            }))
+                          }
+                          className="studio-slider w-12"
+                          style={{ accentColor: theme.buttonAccent }}
+                          title={`Sub level: ${Math.round(params.subOsc.level * 100)}%`}
+                        />
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        commit((cur) => ({ ...cur, serialFilterRouting: !cur.serialFilterRouting }))
+                      }
+                      className="h-6 px-2 rounded border text-[9px] font-bold tracking-wider transition-colors"
+                      style={{
+                        backgroundColor: params.serialFilterRouting ? `${theme.filterColor}24` : theme.bgDeep,
+                        borderColor: params.serialFilterRouting ? theme.filterColor : theme.borderColor,
+                        color: params.serialFilterRouting ? theme.filterColor : '#94A3B8',
+                      }}
+                      title="Serial Filter Routing: feed Filter 1 output directly into Filter 2"
+                    >
+                      {params.serialFilterRouting ? 'F1→F2' : 'F1∥F2'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5 flex-1 min-h-0 overflow-y-auto daw-scroll pr-0.5">
+                  {params.oscillators.map((osc, idx) => (
+                    <OscillatorCard
+                      key={`osc_${idx}`}
+                      index={idx}
+                      osc={osc}
+                      mods={params.mods}
+                      userWavetables={userWavetables}
+                      draggingModSource={draggingModSource}
+                      onChange={(p) => updateOsc(idx, p)}
+                      onRemove={idx >= 3 || params.oscillators.length > 3 ? () => removeOsc(idx) : undefined}
+                      onOpenWaveEditor={setEditingWaveOscIdx}
+                      onDropModSource={handleDropModSource}
+                      onRemoveMod={handleRemoveMod}
+                    />
+                  ))}
                 </div>
 
                 {/* Bottom Filters 1 & 2 (Yellow) */}
@@ -981,11 +1189,13 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                 </div>
               </div>
 
-              {/* Right: ENV 1-3 + LFO 1..4 + RAND 1-2 + Velocity + Voice Globals */}
+              {/* Right: ENV 1..N + LFO 1..N + RAND 1-2 + Velocity + Voice Globals */}
               <div className="flex flex-col gap-1.5 min-h-0">
                 <EnvelopePanel
                   envelopes={params.envelopes}
                   onChangeEnvelope={updateEnvelope}
+                  onAddEnvelope={addEnvelope}
+                  onRemoveEnvelope={removeEnvelope}
                   onStartModDrag={setDraggingModSource}
                   onEndModDrag={() => setDraggingModSource(null)}
                 />
@@ -994,6 +1204,8 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                   lfos={params.lfos}
                   rands={params.rands}
                   onChangeLfo={updateLfo}
+                  onAddLfo={addLfo}
+                  onRemoveLfo={removeLfo}
                   onChangeRand={updateRand}
                   onStartModDrag={setDraggingModSource}
                   onEndModDrag={() => setDraggingModSource(null)}
@@ -1125,9 +1337,16 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                     className="h-8 border rounded px-2 text-xs text-[#F1F5F9]"
                     style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
                   >
-                    {(Object.keys(MOD_SOURCE_META) as DompicModSourceId[]).map((src) => (
+                    {[
+                      ...params.macros.map((m) => m.id),
+                      ...params.envelopes.map((_, i) => `env${i + 1}`),
+                      ...params.lfos.map((_, i) => `lfo${i + 1}`),
+                      'rand1',
+                      'rand2',
+                      'velocity',
+                    ].map((src) => (
                       <option key={src} value={src} className="bg-[#0B1220]">
-                        {MOD_SOURCE_META[src].label}
+                        {getModSourceMeta(src).label}
                       </option>
                     ))}
                   </select>
@@ -1138,9 +1357,35 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                     className="h-8 border rounded px-2 text-xs text-[#F1F5F9]"
                     style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
                   >
-                    {(Object.keys(MOD_TARGET_LABELS) as DompicModTargetId[]).map((tgt) => (
+                    {[
+                      ...params.oscillators.flatMap((_, i) => [
+                        `osc${i + 1}.wtPos`,
+                        `osc${i + 1}.level`,
+                        `osc${i + 1}.pan`,
+                        `osc${i + 1}.unisonDetune`,
+                        `osc${i + 1}.warpAmount`,
+                        `osc${i + 1}.pitchSemis`,
+                      ]),
+                      'filter1.cutoff',
+                      'filter1.resonance',
+                      'filter1.drive',
+                      'filter1.mix',
+                      'filter2.cutoff',
+                      'filter2.resonance',
+                      'filter2.drive',
+                      'filter2.mix',
+                      'fx.distortionDrive',
+                      'fx.distortionMix',
+                      'fx.chorusMix',
+                      'fx.phaserRate',
+                      'fx.phaserMix',
+                      'fx.hyperMix',
+                      'fx.delayMix',
+                      'fx.reverbMix',
+                      'master.gain',
+                    ].map((tgt) => (
                       <option key={tgt} value={tgt} className="bg-[#0B1220]">
-                        {MOD_TARGET_LABELS[tgt]}
+                        {getModTargetLabel(tgt)}
                       </option>
                     ))}
                   </select>
@@ -1168,7 +1413,9 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                     borderColor: theme.borderColor,
                   }}
                 >
-                  {params.mods.map((mod) => (
+                  {params.mods.map((mod) => {
+                    const srcMeta = getModSourceMeta(mod.source);
+                    return (
                     <div
                       key={mod.id}
                       className="px-3 py-2 flex items-center justify-between gap-4 text-xs"
@@ -1177,13 +1424,13 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                       <div className="flex items-center gap-3 min-w-[240px]">
                         <span
                           className="px-2 py-0.5 rounded text-[10px] font-bold text-white"
-                          style={{ backgroundColor: MOD_SOURCE_META[mod.source].color }}
+                          style={{ backgroundColor: srcMeta.color }}
                         >
-                          {MOD_SOURCE_META[mod.source].label}
+                          {srcMeta.label}
                         </span>
                         <span className="text-[#64748B]">→</span>
                         <span className="text-[#F1F5F9] font-medium">
-                          {MOD_TARGET_LABELS[mod.target] ?? mod.target}
+                          {getModTargetLabel(mod.target)}
                         </span>
                       </div>
 
@@ -1221,7 +1468,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
-                  ))}
+                  );})}
                 </div>
               )}
             </div>

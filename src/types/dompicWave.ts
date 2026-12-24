@@ -1,16 +1,26 @@
 export type DompicOscDest = 'filter1' | 'filter2' | 'filter1+2' | 'effects' | 'direct';
-export type DompicWarpMode = 'none' | 'sync' | 'fm' | 'bend' | 'pwm';
+export type DompicWarpMode =
+  | 'none'
+  | 'sync'
+  | 'fm'
+  | 'bend'
+  | 'pwm'
+  | 'fmFromOsc2'
+  | 'fmFromOsc3'
+  | 'rmFromOsc2'
+  | 'rmFromOsc3';
 
 export interface DompicOscParams {
   enabled: boolean;
-  wavetableId: string; // 'basic' | 'init' | 'custom' | custom file id
-  wavetableName: string; // 'Basic Shapes' | 'Init' | custom wavetable name
-  customWave?: number[]; // 128 normalized samples [-1..1] for pen-drawn / loaded wavetables
+  wavetableId: string; // 'basic' | 'init' | 'whiteNoise' | 'pinkNoise' | 'vowel' | 'monster' | 'metallic' | 'harmonic' | 'spectral' | 'custom' | custom file id
+  wavetableName: string;
+  customWave?: number[]; // 128..2048 normalized samples [-1..1] for pen-drawn / dropped audio wavetables
+  audioFileName?: string;
   pitchSemis: number; // -24..24
   fineCents: number; // -100..100
   level: number; // 0..1
   pan: number; // -1..1
-  wtPos: number; // 0..1 (Basic Shapes: Sine -> Triangle -> Saw -> Square -> Narrow Pulse)
+  wtPos: number; // 0..1
   unisonVoices: number; // 1..8
   unisonDetune: number; // 0..1 (0%..100% -> 0..50 cents spread)
   phase: number; // 0..1 (0..360 deg)
@@ -21,7 +31,7 @@ export interface DompicOscParams {
 }
 
 export interface DompicMacro {
-  id: 'macro1' | 'macro2' | 'macro3' | 'macro4';
+  id: string; // 'macro1', 'macro2', ...
   name: string;
   value: number; // 0..1
 }
@@ -37,7 +47,17 @@ export interface DompicEnvelopeParams {
 
 export type DompicLfoShape = 'triangle' | 'sine' | 'sawDown' | 'sawUp' | 'square' | 'custom';
 export type DompicLfoMode = 'trigger' | 'sync' | 'env';
-export type DompicLfoTempo = '1/1' | '1/2' | '1/4' | '1/8' | '1/16';
+export type DompicLfoTempo =
+  | '1/1'
+  | '1/2'
+  | '1/4'
+  | '1/4T'
+  | '1/8'
+  | '1/8D'
+  | '1/8T'
+  | '1/16'
+  | '1/16T'
+  | '1/32';
 
 export interface DompicLfoPoint {
   x: number; // 0..1 normalized phase
@@ -45,7 +65,7 @@ export interface DompicLfoPoint {
 }
 
 export interface DompicLfoParams {
-  id: 'lfo1' | 'lfo2' | 'lfo3' | 'lfo4';
+  id: string; // 'lfo1', 'lfo2', ...
   shape: DompicLfoShape;
   mode: DompicLfoMode;
   tempo: DompicLfoTempo;
@@ -55,7 +75,15 @@ export interface DompicLfoParams {
   points: DompicLfoPoint[];
 }
 
-export type DompicFilterType = 'analog12' | 'analog24' | 'notchBlend' | 'bandpass' | 'highpass';
+export type DompicFilterType =
+  | 'analog12'
+  | 'analog24'
+  | 'notchBlend'
+  | 'bandpass'
+  | 'highpass'
+  | 'formant'
+  | 'combPlus'
+  | 'combMinus';
 
 export interface DompicFilterParams {
   enabled: boolean;
@@ -85,7 +113,8 @@ export type DompicModSourceId =
   | 'lfo4'
   | 'rand1'
   | 'rand2'
-  | 'velocity';
+  | 'velocity'
+  | (string & {});
 
 export type DompicModTargetId =
   | 'osc1.wtPos'
@@ -119,9 +148,11 @@ export type DompicModTargetId =
   | 'fx.chorusMix'
   | 'fx.phaserRate'
   | 'fx.phaserMix'
+  | 'fx.hyperMix'
   | 'fx.delayMix'
   | 'fx.reverbMix'
-  | 'master.gain';
+  | 'master.gain'
+  | (string & {});
 
 export interface DompicModRoute {
   id: string;
@@ -231,7 +262,17 @@ export interface DompicDistortionParams {
   drive: number; // 0..1
   bitCrush?: number; // 0..1 (16-bit -> 2-bit quantizer)
   downsample?: number; // 0..1 (1x -> 32x sample rate decimation)
+  subSafe?: boolean; // keeps <120Hz clean & mono while saturating mids/highs
   toneHz: number; // 600..18000
+  mix: number; // 0..1
+}
+
+export interface DompicHyperParams {
+  enabled: boolean;
+  rateHz: number; // 0.1..5
+  detune: number; // 0..1
+  size: number; // 0..1 (short stereo dimension room)
+  width: number; // 0..1
   mix: number; // 0..1
 }
 
@@ -279,6 +320,7 @@ export type DompicFxId =
   | 'distortion'
   | 'chorus'
   | 'phaser'
+  | 'hyper'
   | 'delay'
   | 'reverb';
 
@@ -289,18 +331,29 @@ export interface DompicFxParams {
   distortion: DompicDistortionParams;
   chorus: DompicChorusParams;
   phaser: DompicPhaserParams;
+  hyper?: DompicHyperParams;
   delay: DompicDelayParams;
   reverb: DompicReverbParams;
 }
 
+export interface DompicSubOscParams {
+  enabled: boolean;
+  octave: -1 | -2;
+  shape: 'sine' | 'triangle';
+  level: number; // 0..1
+  directOut: boolean; // bypasses filters & FX for locked clean mono sub
+}
+
 export interface DompicWaveParams {
   presetName: string;
-  macros: [DompicMacro, DompicMacro, DompicMacro, DompicMacro];
-  oscillators: [DompicOscParams, DompicOscParams, DompicOscParams];
+  macros: DompicMacro[];
+  oscillators: DompicOscParams[];
+  subOsc?: DompicSubOscParams;
+  serialFilterRouting?: boolean; // when true, Filter 1 feeds into Filter 2
   filters: [DompicFilterParams, DompicFilterParams];
   env1: DompicEnvelopeParams;
-  envelopes: [DompicEnvelopeParams, DompicEnvelopeParams, DompicEnvelopeParams];
-  lfos: [DompicLfoParams, DompicLfoParams, DompicLfoParams, DompicLfoParams];
+  envelopes: DompicEnvelopeParams[];
+  lfos: DompicLfoParams[];
   rands: [DompicRandParams, DompicRandParams];
   mods: DompicModRoute[];
   fx: DompicFxParams;
@@ -537,16 +590,98 @@ export function applyWarpToPhase(
   return p;
 }
 
+export interface BuiltinWavetableDef {
+  id: string;
+  name: string;
+  category: 'Core' | 'Noise' | 'Bass';
+}
+
+export const BUILTIN_WAVETABLES: BuiltinWavetableDef[] = [
+  { id: 'basic', name: 'Basic Shapes', category: 'Core' },
+  { id: 'init', name: 'Init', category: 'Core' },
+  { id: 'whiteNoise', name: 'White Noise', category: 'Noise' },
+  { id: 'pinkNoise', name: 'Pink Noise', category: 'Noise' },
+  { id: 'vowel', name: 'Vowel Formant', category: 'Bass' },
+  { id: 'monster', name: 'Monster Growl', category: 'Bass' },
+  { id: 'metallic', name: 'Metallic FM', category: 'Bass' },
+  { id: 'harmonic', name: 'Harmonic Reese', category: 'Bass' },
+  { id: 'spectral', name: 'Spectral Buzz', category: 'Bass' },
+];
+
+export function evaluateBuiltinWavetableSample(
+  wavetableId: string,
+  wtPos: number,
+  phase01: number
+): number {
+  const p = ((phase01 % 1) + 1) % 1;
+  const w = Math.max(0, Math.min(1, wtPos));
+  const twoPi = Math.PI * 2;
+
+  if (wavetableId === 'whiteNoise') {
+    const h = Math.sin(Math.floor(p * 128 + 1) * 12.9898 + w * 78.233) * 43758.5453;
+    return (h - Math.floor(h)) * 2 - 1;
+  }
+  if (wavetableId === 'pinkNoise') {
+    // Smooth low-weighted deterministic pseudo-pink spectrum for waveform preview
+    const a = Math.sin(p * twoPi * 3 + 0.4) * 0.35;
+    const b = Math.sin(p * twoPi * 7 + 1.9) * 0.25;
+    const c = Math.sin(p * twoPi * 15 + 2.7) * 0.18;
+    const d = Math.sin(p * twoPi * 31 + 0.8) * 0.12;
+    const e = (Math.sin(Math.floor(p * 64 + 1) * 31.71 + w * 19.3) * 43758.5453) % 1;
+    return Math.max(-1, Math.min(1, a + b + c + d + (e * 2 - 1) * 0.22));
+  }
+  if (wavetableId === 'vowel') {
+    const f1 = 2 + w * 4;
+    const f2 = 6 + Math.sin(w * Math.PI) * 7;
+    const carrier = Math.sin(p * twoPi);
+    const body = Math.sin(p * twoPi * f1) * Math.pow(0.5 + 0.5 * Math.cos(p * twoPi), 1.4);
+    const formant = Math.sin(p * twoPi * f2) * 0.45 * Math.pow(0.5 + 0.5 * Math.cos(p * twoPi), 2.1);
+    return Math.max(-1, Math.min(1, Math.tanh((carrier * 0.55 + body * 0.85 + formant) * 1.35)));
+  }
+  if (wavetableId === 'monster') {
+    const saw = p * 2 - 1;
+    const foldAmt = 1.4 + w * 5.2;
+    const folded = Math.sin(saw * foldAmt * Math.PI);
+    const sub = Math.sin(p * twoPi) * 0.45;
+    return Math.max(-1, Math.min(1, folded * 0.72 + sub));
+  }
+  if (wavetableId === 'metallic') {
+    const ratio = 3 + Math.round(w * 9) * 0.5;
+    const mod = Math.sin(p * twoPi * ratio) * (0.9 + w * 1.8);
+    return Math.max(-1, Math.min(1, Math.sin(p * twoPi + mod * 1.15) * 0.85 + Math.sin(p * twoPi * 5) * 0.18));
+  }
+  if (wavetableId === 'harmonic') {
+    let sum = 0;
+    const maxK = 3 + Math.round(w * 11);
+    for (let k = 1; k <= maxK; k++) {
+      const tilt = k % 2 === 0 ? 0.55 : 1.0;
+      sum += (tilt / Math.pow(k, 0.72)) * Math.sin(p * twoPi * k + w * k * 0.35);
+    }
+    return Math.max(-1, Math.min(1, sum * 0.68));
+  }
+  if (wavetableId === 'spectral') {
+    const sm = Math.sin(p * twoPi * 2) * 0.6 + Math.sin(p * twoPi * (4 + w * 10)) * 0.5;
+    const phaseSmear = Math.sin(p * twoPi + Math.sin(p * twoPi * 3) * (0.5 + w * 2.2));
+    return Math.max(-1, Math.min(1, Math.tanh((phaseSmear * 0.75 + sm * 0.42) * 1.3)));
+  }
+  if (wavetableId === 'init') {
+    return p < 0.5 ? p * 2 : p * 2 - 2;
+  }
+  return evaluateBasicShapesSample(w, p);
+}
+
 export function evaluateOscSample(osc: DompicOscParams, phase01: number): number {
-  const warped = applyWarpToPhase(phase01 + (osc.phase - 0.5), osc.warpMode, osc.warpAmount);
+  const effectiveWarp =
+    osc.warpMode === 'fmFromOsc2' || osc.warpMode === 'fmFromOsc3'
+      ? 'fm'
+      : osc.warpMode === 'rmFromOsc2' || osc.warpMode === 'rmFromOsc3'
+      ? 'none'
+      : osc.warpMode;
+  const warped = applyWarpToPhase(phase01 + (osc.phase - 0.5), effectiveWarp, osc.warpAmount);
   if (osc.customWave && osc.customWave.length >= 16) {
     return evaluateCustomWaveSample(osc.customWave, warped);
   }
-  if (osc.wavetableId === 'init') {
-    const p = ((warped % 1) + 1) % 1;
-    return p < 0.5 ? p * 2 : p * 2 - 2;
-  }
-  return evaluateBasicShapesSample(osc.wtPos, warped);
+  return evaluateBuiltinWavetableSample(osc.wavetableId, osc.wtPos, warped);
 }
 
 export function getBasicShapesLabel(wtPos: number): string {
@@ -559,7 +694,11 @@ export function getBasicShapesLabel(wtPos: number): string {
 
 export function getOscWavetableLabel(osc: DompicOscParams): string {
   if (osc.customWave && osc.customWave.length >= 16) {
-    return osc.wavetableName || 'Custom Wave';
+    return osc.wavetableName || osc.audioFileName || 'Custom Wave';
+  }
+  const builtin = BUILTIN_WAVETABLES.find((b) => b.id === osc.wavetableId);
+  if (builtin && builtin.id !== 'basic') {
+    return builtin.name;
   }
   if (osc.wavetableId === 'init') {
     return 'Init';
@@ -576,15 +715,25 @@ export function tempoToSeconds(tempo: DompicLfoTempo, bpm: number): number {
       return secPerBeat * 2;
     case '1/4':
       return secPerBeat;
+    case '1/4T':
+      return (secPerBeat * 2) / 3;
     case '1/8':
       return secPerBeat * 0.5;
+    case '1/8D':
+      return secPerBeat * 0.75;
+    case '1/8T':
+      return secPerBeat / 3;
     case '1/16':
       return secPerBeat * 0.25;
+    case '1/16T':
+      return secPerBeat / 6;
+    case '1/32':
+      return secPerBeat * 0.125;
   }
 }
 
 export const MOD_SOURCE_META: Record<
-  DompicModSourceId,
+  string,
   { label: string; short: string; color: string }
 > = {
   macro1: { label: 'Macro 1', short: 'M1', color: '#38BDF8' },
@@ -603,7 +752,25 @@ export const MOD_SOURCE_META: Record<
   velocity: { label: 'Velocity', short: 'VEL', color: '#38BDF8' },
 };
 
-export const MOD_TARGET_LABELS: Record<DompicModTargetId, string> = {
+export function getModSourceMeta(id: string): { label: string; short: string; color: string } {
+  const hit = MOD_SOURCE_META[id];
+  if (hit) return hit;
+  if (id.startsWith('macro')) {
+    const n = id.replace('macro', '');
+    return { label: `Macro ${n}`, short: `M${n}`, color: '#38BDF8' };
+  }
+  if (id.startsWith('env')) {
+    const n = id.replace('env', '');
+    return { label: `Env ${n}`, short: `E${n}`, color: '#38BDF8' };
+  }
+  if (id.startsWith('lfo')) {
+    const n = id.replace('lfo', '');
+    return { label: `LFO ${n}`, short: `L${n}`, color: '#38BDF8' };
+  }
+  return { label: id.toUpperCase(), short: id.slice(0, 3).toUpperCase(), color: '#38BDF8' };
+}
+
+export const MOD_TARGET_LABELS: Record<string, string> = {
   'osc1.wtPos': 'Osc 1 Wavetable',
   'osc1.level': 'Osc 1 Level',
   'osc1.pan': 'Osc 1 Pan',
@@ -635,10 +802,68 @@ export const MOD_TARGET_LABELS: Record<DompicModTargetId, string> = {
   'fx.chorusMix': 'Chorus Mix',
   'fx.phaserRate': 'Phaser Rate',
   'fx.phaserMix': 'Phaser Mix',
+  'fx.hyperMix': 'Hyper Mix',
   'fx.delayMix': 'Delay Mix',
   'fx.reverbMix': 'Reverb Mix',
   'master.gain': 'Master Out',
 };
+
+export function getModTargetLabel(target: string): string {
+  const hit = MOD_TARGET_LABELS[target];
+  if (hit) return hit;
+  const m = target.match(/^osc(\d+)\.(\w+)$/);
+  if (m) {
+    return `Osc ${m[1]} ${m[2]}`;
+  }
+  return target;
+}
+
+export function createDefaultOsc(index: number): DompicOscParams {
+  return {
+    enabled: index === 0,
+    wavetableId: index === 0 ? 'basic' : 'init',
+    wavetableName: index === 0 ? 'Basic Shapes' : 'Init',
+    pitchSemis: index === 2 ? -12 : 0,
+    fineCents: 0,
+    level: index === 0 ? 0.78 : index === 1 ? 0.65 : 0.5,
+    pan: 0,
+    wtPos: index === 2 ? 0.75 : 0.5,
+    unisonVoices: 1,
+    unisonDetune: index === 0 ? 0 : 0.08,
+    phase: 0.5,
+    phaseRand: 1,
+    warpMode: 'none',
+    warpAmount: 0,
+    destination: index === 1 ? 'filter1+2' : index === 2 ? 'effects' : 'filter1',
+  };
+}
+
+export function createDefaultEnvelope(): DompicEnvelopeParams {
+  return { delay: 0, attack: 0.015, hold: 0, decay: 0.45, sustain: 0.35, release: 0.32 };
+}
+
+export function createDefaultLfo(index: number): DompicLfoParams {
+  const shapes: DompicLfoShape[] = ['triangle', 'sine', 'sawDown', 'square'];
+  const shape = shapes[index % shapes.length];
+  return {
+    id: `lfo${index + 1}`,
+    shape,
+    mode: 'trigger',
+    tempo: index === 0 ? '1/2' : '1/4',
+    smooth: 0,
+    delay: 0,
+    stereo: 0,
+    points: getPresetLfoPoints(shape),
+  };
+}
+
+export function createDefaultMacro(index: number): DompicMacro {
+  return {
+    id: `macro${index + 1}`,
+    name: `MACRO ${index + 1}`,
+    value: 0,
+  };
+}
 
 function createInitBaseParams(): DompicWaveParams {
   return {
@@ -817,8 +1042,17 @@ function createInitBaseParams(): DompicWaveParams {
         drive: 0.42,
         bitCrush: 0,
         downsample: 0,
+        subSafe: false,
         toneHz: 6800,
         mix: 0.65,
+      },
+      hyper: {
+        enabled: true,
+        rateHz: 1.2,
+        detune: 0.35,
+        size: 0.28,
+        width: 0.72,
+        mix: 0.45,
       },
       chorus: {
         enabled: true,
@@ -855,6 +1089,14 @@ function createInitBaseParams(): DompicWaveParams {
         mix: 0.24,
       },
     },
+    subOsc: {
+      enabled: false,
+      octave: -1,
+      shape: 'sine',
+      level: 0.55,
+      directOut: true,
+    },
+    serialFilterRouting: false,
     voices: 8,
     bendRange: 2,
     velTrack: 0.45,
@@ -915,6 +1157,7 @@ export function normalizeDompicWaveParams(partial?: Partial<DompicWaveParams>): 
         id === 'distortion' ||
         id === 'chorus' ||
         id === 'phaser' ||
+        id === 'hyper' ||
         id === 'delay' ||
         id === 'reverb'
     );
@@ -925,39 +1168,68 @@ export function normalizeDompicWaveParams(partial?: Partial<DompicWaveParams>): 
     if (partial.fx.distortion?.enabled) inferred.push('distortion');
     if (partial.fx.chorus?.enabled) inferred.push('chorus');
     if (partial.fx.phaser?.enabled) inferred.push('phaser');
+    if (partial.fx.hyper?.enabled) inferred.push('hyper');
     if (partial.fx.delay?.enabled) inferred.push('delay');
     if (partial.fx.reverb?.enabled) inferred.push('reverb');
     normalizedChain = inferred;
   }
 
   const normalizedEnv1 = { ...base.env1, ...(partial.env1 ?? {}) };
-  const normalizedEnvelopes: [DompicEnvelopeParams, DompicEnvelopeParams, DompicEnvelopeParams] = [
-    partial.envelopes?.[0] ? { ...base.envelopes[0], ...partial.envelopes[0] } : normalizedEnv1,
-    partial.envelopes?.[1] ? { ...base.envelopes[1], ...partial.envelopes[1] } : base.envelopes[1],
-    partial.envelopes?.[2] ? { ...base.envelopes[2], ...partial.envelopes[2] } : base.envelopes[2],
-  ];
+  const rawEnvs = Array.isArray(partial.envelopes) && partial.envelopes.length >= 1
+    ? partial.envelopes
+    : base.envelopes;
+  const normalizedEnvelopes: DompicEnvelopeParams[] = rawEnvs.map((e, idx) => ({
+    ...(base.envelopes[idx] ?? createDefaultEnvelope()),
+    ...(idx === 0 && !partial.envelopes?.[0] ? normalizedEnv1 : e),
+  }));
+  while (normalizedEnvelopes.length < 3) {
+    normalizedEnvelopes.push(base.envelopes[normalizedEnvelopes.length] ?? createDefaultEnvelope());
+  }
+
+  const rawMacros = Array.isArray(partial.macros) && partial.macros.length >= 1 ? partial.macros : base.macros;
+  const normalizedMacros: DompicMacro[] = rawMacros.map((m, idx) => ({
+    ...(base.macros[idx] ?? createDefaultMacro(idx)),
+    ...m,
+    id: m.id || `macro${idx + 1}`,
+  }));
+
+  const rawOscs = Array.isArray(partial.oscillators) && partial.oscillators.length >= 1 ? partial.oscillators : base.oscillators;
+  const normalizedOscs: DompicOscParams[] = rawOscs.map((o, idx) => ({
+    ...(base.oscillators[idx] ?? createDefaultOsc(idx)),
+    ...o,
+  }));
+
+  const rawLfos = Array.isArray(partial.lfos) && partial.lfos.length >= 1 ? partial.lfos : base.lfos;
+  const normalizedLfos: DompicLfoParams[] = rawLfos.map((l, idx) => {
+    const def = base.lfos[idx] ?? createDefaultLfo(idx);
+    return {
+      ...def,
+      ...l,
+      id: l.id || `lfo${idx + 1}`,
+      points: Array.isArray(l.points) && l.points.length >= 2 ? l.points : def.points,
+    };
+  });
 
   return {
     ...base,
     ...partial,
-    macros: (partial.macros?.length === 4 ? partial.macros : base.macros).map((m, idx) => ({
-      ...base.macros[idx],
-      ...m,
-    })) as DompicWaveParams['macros'],
-    oscillators: (partial.oscillators?.length === 3 ? partial.oscillators : base.oscillators).map(
-      (o, idx) => ({ ...base.oscillators[idx], ...o })
-    ) as DompicWaveParams['oscillators'],
+    macros: normalizedMacros,
+    oscillators: normalizedOscs,
+    subOsc: {
+      enabled: partial.subOsc?.enabled ?? false,
+      octave: partial.subOsc?.octave === -2 ? -2 : -1,
+      shape: partial.subOsc?.shape === 'triangle' ? 'triangle' : 'sine',
+      level: Math.max(0, Math.min(1, partial.subOsc?.level ?? 0.55)),
+      directOut: partial.subOsc?.directOut ?? true,
+    },
+    serialFilterRouting: Boolean(partial.serialFilterRouting),
     filters: (partial.filters?.length === 2 ? partial.filters : base.filters).map((f, idx) => ({
       ...base.filters[idx],
       ...f,
     })) as DompicWaveParams['filters'],
     env1: normalizedEnvelopes[0],
     envelopes: normalizedEnvelopes,
-    lfos: (partial.lfos?.length === 4 ? partial.lfos : base.lfos).map((l, idx) => ({
-      ...base.lfos[idx],
-      ...l,
-      points: Array.isArray(l.points) && l.points.length >= 2 ? l.points : base.lfos[idx].points,
-    })) as DompicWaveParams['lfos'],
+    lfos: normalizedLfos,
     rands: (partial.rands?.length === 2 ? partial.rands : base.rands).map((r, idx) => ({
       ...base.rands[idx],
       ...r,
@@ -985,6 +1257,11 @@ export function normalizeDompicWaveParams(partial?: Partial<DompicWaveParams>): 
         ...(partial.fx?.distortion ?? {}),
         bitCrush: Math.max(0, Math.min(1, partial.fx?.distortion?.bitCrush ?? 0)),
         downsample: Math.max(0, Math.min(1, partial.fx?.distortion?.downsample ?? 0)),
+        subSafe: Boolean(partial.fx?.distortion?.subSafe),
+      },
+      hyper: {
+        ...base.fx.hyper!,
+        ...(partial.fx?.hyper ?? {}),
       },
       chorus: { ...base.fx.chorus, ...(partial.fx?.chorus ?? {}) },
       phaser: { ...base.fx.phaser, ...(partial.fx?.phaser ?? {}) },
@@ -1144,8 +1421,123 @@ export const DOMPIC_WAVE_PRESETS: DompicWavePresetDef[] = (() => {
     { id: 'mod_l2_c1', source: 'lfo2', target: 'filter1.cutoff', amount: 0.24 },
   ];
 
+  const yoiGrowl = createInitBaseParams();
+  yoiGrowl.presetName = 'Yoi Growl';
+  yoiGrowl.voices = 1;
+  yoiGrowl.legato = true;
+  yoiGrowl.glide = 0.08;
+  yoiGrowl.subOsc = { enabled: true, octave: -1, shape: 'sine', level: 0.72, directOut: true };
+  yoiGrowl.serialFilterRouting = true;
+  yoiGrowl.oscillators[0].wavetableId = 'vowel';
+  yoiGrowl.oscillators[0].wavetableName = 'Vowel Formant';
+  yoiGrowl.oscillators[0].pitchSemis = -12;
+  yoiGrowl.oscillators[0].wtPos = 0.35;
+  yoiGrowl.oscillators[0].unisonVoices = 3;
+  yoiGrowl.oscillators[0].unisonDetune = 0.14;
+  yoiGrowl.oscillators[0].warpMode = 'fmFromOsc2';
+  yoiGrowl.oscillators[0].warpAmount = 0.56;
+  yoiGrowl.oscillators[1].enabled = true;
+  yoiGrowl.oscillators[1].wavetableId = 'basic';
+  yoiGrowl.oscillators[1].wavetableName = 'Basic Shapes';
+  yoiGrowl.oscillators[1].wtPos = 0;
+  yoiGrowl.oscillators[1].pitchSemis = 0;
+  yoiGrowl.oscillators[1].level = 0.55;
+  yoiGrowl.filters[0].enabled = true;
+  yoiGrowl.filters[0].type = 'formant';
+  yoiGrowl.filters[0].cutoffHz = 620;
+  yoiGrowl.filters[0].resonance = 0.72;
+  yoiGrowl.filters[0].drive = 0.38;
+  yoiGrowl.filters[1].enabled = true;
+  yoiGrowl.filters[1].type = 'analog24';
+  yoiGrowl.filters[1].cutoffHz = 2400;
+  yoiGrowl.filters[1].resonance = 0.28;
+  yoiGrowl.lfos[0].tempo = '1/8T';
+  yoiGrowl.mods = [
+    { id: 'mod_yoi_f1', source: 'lfo1', target: 'filter1.cutoff', amount: 0.72 },
+    { id: 'mod_yoi_warp', source: 'lfo1', target: 'osc1.warpAmount', amount: 0.52 },
+  ];
+  yoiGrowl.fx.chain = ['distortion', 'compressor', 'eq'];
+  yoiGrowl.fx.distortion.mode = 'tube';
+  yoiGrowl.fx.distortion.drive = 0.58;
+  yoiGrowl.fx.distortion.subSafe = true;
+  yoiGrowl.fx.distortion.mix = 0.85;
+  yoiGrowl.fx.compressor.upwardAmount = 0.55;
+  yoiGrowl.fx.compressor.satDrive = 0.25;
+
+  const tearout = createInitBaseParams();
+  tearout.presetName = 'Tearout Metallic';
+  tearout.voices = 1;
+  tearout.legato = true;
+  tearout.subOsc = { enabled: true, octave: -2, shape: 'sine', level: 0.78, directOut: true };
+  tearout.oscillators[0].wavetableId = 'metallic';
+  tearout.oscillators[0].wavetableName = 'Metallic FM';
+  tearout.oscillators[0].pitchSemis = -12;
+  tearout.oscillators[0].wtPos = 0.62;
+  tearout.oscillators[0].warpMode = 'fmFromOsc2';
+  tearout.oscillators[0].warpAmount = 0.74;
+  tearout.oscillators[1].enabled = true;
+  tearout.oscillators[1].wavetableId = 'monster';
+  tearout.oscillators[1].wavetableName = 'Monster Growl';
+  tearout.oscillators[1].pitchSemis = 7;
+  tearout.oscillators[1].level = 0.42;
+  tearout.oscillators[2].enabled = true;
+  tearout.oscillators[2].wavetableId = 'whiteNoise';
+  tearout.oscillators[2].wavetableName = 'White Noise';
+  tearout.oscillators[2].level = 0.22;
+  tearout.filters[0].enabled = true;
+  tearout.filters[0].type = 'combPlus';
+  tearout.filters[0].cutoffHz = 440;
+  tearout.filters[0].resonance = 0.78;
+  tearout.filters[0].drive = 0.52;
+  tearout.lfos[0].tempo = '1/8';
+  tearout.mods = [
+    { id: 'mod_tear_f1', source: 'lfo1', target: 'filter1.cutoff', amount: 0.45 },
+    { id: 'mod_tear_fm', source: 'lfo1', target: 'osc1.warpAmount', amount: 0.45 },
+  ];
+  tearout.fx.chain = ['distortion', 'hyper', 'compressor'];
+  tearout.fx.distortion.mode = 'fold';
+  tearout.fx.distortion.drive = 0.64;
+  tearout.fx.distortion.bitCrush = 0.28;
+  tearout.fx.distortion.downsample = 0.16;
+  tearout.fx.distortion.subSafe = true;
+  tearout.fx.compressor.upwardAmount = 0.68;
+
+  const riddim = createInitBaseParams();
+  riddim.presetName = 'Riddim Square';
+  riddim.voices = 1;
+  riddim.subOsc = { enabled: true, octave: -1, shape: 'triangle', level: 0.7, directOut: true };
+  riddim.oscillators[0].wavetableId = 'monster';
+  riddim.oscillators[0].wavetableName = 'Monster Growl';
+  riddim.oscillators[0].pitchSemis = -12;
+  riddim.oscillators[0].warpMode = 'rmFromOsc2';
+  riddim.oscillators[0].warpAmount = 0.55;
+  riddim.oscillators[1].enabled = true;
+  riddim.oscillators[1].wavetableId = 'basic';
+  riddim.oscillators[1].wavetableName = 'Basic Shapes';
+  riddim.oscillators[1].wtPos = 0.75;
+  riddim.oscillators[1].pitchSemis = -5;
+  riddim.oscillators[1].level = 0.55;
+  riddim.filters[0].enabled = true;
+  riddim.filters[0].type = 'notchBlend';
+  riddim.filters[0].cutoffHz = 950;
+  riddim.filters[0].resonance = 0.65;
+  riddim.lfos[0].tempo = '1/4';
+  riddim.lfos[0].shape = 'sawUp';
+  riddim.lfos[0].points = getPresetLfoPoints('sawUp');
+  riddim.mods = [
+    { id: 'mod_rid_f1', source: 'lfo1', target: 'filter1.cutoff', amount: 0.65 },
+    { id: 'mod_rid_lvl', source: 'lfo1', target: 'osc1.level', amount: 0.45 },
+  ];
+  riddim.fx.chain = ['distortion', 'phaser', 'compressor'];
+  riddim.fx.distortion.mode = 'hardClip';
+  riddim.fx.distortion.drive = 0.55;
+  riddim.fx.distortion.subSafe = true;
+
   return [
     { name: init.presetName, params: init, source: 'factory' },
+    { name: yoiGrowl.presetName, params: yoiGrowl, source: 'factory' },
+    { name: tearout.presetName, params: tearout, source: 'factory' },
+    { name: riddim.presetName, params: riddim, source: 'factory' },
     { name: lead.presetName, params: lead, source: 'factory' },
     { name: supersaw.presetName, params: supersaw, source: 'factory' },
     { name: futurePluck.presetName, params: futurePluck, source: 'factory' },

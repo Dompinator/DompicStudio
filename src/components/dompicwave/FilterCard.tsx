@@ -27,6 +27,9 @@ const FILTER_TYPES: Array<{ id: DompicFilterType; label: string }> = [
   { id: 'notchBlend', label: 'Analog : Notch' },
   { id: 'bandpass', label: 'Dirty : Bandpass' },
   { id: 'highpass', label: 'Analog : Highpass' },
+  { id: 'formant', label: 'Vowel : Formant' },
+  { id: 'combPlus', label: 'Metal : Comb+' },
+  { id: 'combMinus', label: 'Metal : Comb-' },
 ];
 
 export const FilterCard: React.FC<FilterCardProps> = ({
@@ -74,6 +77,15 @@ export const FilterCard: React.FC<FilterCardProps> = ({
         db += peak;
       } else if (filter.type === 'bandpass') {
         db = -Math.abs(dist) * 85 + Math.exp(-Math.pow(dist / 0.055, 2)) * qGain;
+      } else if (filter.type === 'formant') {
+        const p1 = Math.exp(-Math.pow((xNorm - (0.18 + cutX * 0.45)) / 0.045, 2)) * (10 + qGain * 0.55);
+        const p2 = Math.exp(-Math.pow((xNorm - (0.42 + Math.sin(cutX * Math.PI) * 0.35)) / 0.045, 2)) * (8 + qGain * 0.48);
+        const p3 = Math.exp(-Math.pow((xNorm - (0.76 + cutX * 0.1)) / 0.05, 2)) * 6;
+        db = -18 + p1 + p2 + p3;
+      } else if (filter.type === 'combPlus' || filter.type === 'combMinus') {
+        const density = 6 + (1 - cutX) * 26;
+        const phase = filter.type === 'combPlus' ? 0 : Math.PI;
+        db = Math.cos(xNorm * Math.PI * density + phase) * (8 + filter.resonance * 14);
       } else {
         const notch = -Math.exp(-Math.pow(dist / 0.045, 2)) * (26 - filter.resonance * 8);
         db = notch;

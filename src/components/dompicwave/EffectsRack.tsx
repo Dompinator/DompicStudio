@@ -28,17 +28,46 @@ interface EffectsRackProps {
   onRemoveMod: (modId: string) => void;
 }
 
-const DELAY_TEMPOS: DompicLfoTempo[] = ['1/1', '1/2', '1/4', '1/8', '1/16'];
-
-const AVAILABLE_EFFECTS: Array<{ id: DompicFxId; label: string; summary: string }> = [
-  { id: 'eq', label: 'EQ (6-Dot Parametric)', summary: '6 interactive frequency & resonance dots + live spectrum' },
-  { id: 'distortion', label: 'Distortion', summary: 'Soft Clip, Hard Clip, Wavefold & Bitcrush saturation' },
-  { id: 'chorus', label: 'Chorus', summary: '2/4-voice stereo shimmer & detune ensemble' },
-  { id: 'phaser', label: 'Phaser', summary: '4/6-stage sweeping allpass notch filter' },
-  { id: 'compressor', label: 'Compressor', summary: 'Dynamics threshold, ratio, attack & release' },
-  { id: 'delay', label: 'Delay', summary: 'Tempo-synced stereo / ping-pong echo' },
-  { id: 'reverb', label: 'Reverb', summary: 'Lush room / hall decay & damping' },
+const DELAY_TEMPOS: DompicLfoTempo[] = [
+  '1/1',
+  '1/2',
+  '1/4',
+  '1/4T',
+  '1/8',
+  '1/8D',
+  '1/8T',
+  '1/16',
+  '1/16T',
+  '1/32',
 ];
+
+const AVAILABLE_EFFECTS: Array<{
+  id: DompicFxId;
+  label: string;
+  summary: string;
+  category: string;
+  dotColor: string;
+}> = [
+  // Dynamics
+  { id: 'compressor', label: 'Multiband Compressor', summary: '3-band OTT upward/downward dynamics & glue', category: 'Dynamics', dotColor: '#F59E0B' },
+  // Tone & Filter
+  { id: 'eq', label: 'EQ (6-Dot Parametric)', summary: '6 interactive frequency & resonance dots + live spectrum', category: 'Tone & Filter', dotColor: '#10B981' },
+  // Drive & Grit
+  { id: 'distortion', label: 'Distortion', summary: 'Soft/Hard Clip, Wavefold, Bitcrush, Downsample & Sub-Safe', category: 'Drive & Grit', dotColor: '#F43F5E' },
+  // Modulation & Width
+  { id: 'chorus', label: 'Chorus', summary: '2/4-voice stereo shimmer & detune ensemble', category: 'Modulation & Width', dotColor: '#22D3EE' },
+  { id: 'phaser', label: 'Phaser', summary: '4/6-stage sweeping allpass notch filter', category: 'Modulation & Width', dotColor: '#22D3EE' },
+  { id: 'hyper', label: 'Hyper / Dimension', summary: 'Ultra-wide stereo micro-detune & short room spreader', category: 'Modulation & Width', dotColor: '#22D3EE' },
+  // Space & Time
+  { id: 'delay', label: 'Delay', summary: 'Tempo-synced stereo / ping-pong echo', category: 'Space & Time', dotColor: '#A855F7' },
+  { id: 'reverb', label: 'Reverb', summary: 'Lush room / hall decay & damping', category: 'Space & Time', dotColor: '#A855F7' },
+];
+
+const FX_META_BY_ID: Record<DompicFxId, { label: string; dotColor: string; category: string }> =
+  AVAILABLE_EFFECTS.reduce((acc, item) => {
+    acc[item.id] = { label: item.label, dotColor: item.dotColor, category: item.category };
+    return acc;
+  }, {} as Record<DompicFxId, { label: string; dotColor: string; category: string }>);
 
 const EQ_BAND_TYPES: Array<{ id: DompicEqBandType; label: string }> = [
   { id: 'lowshelf', label: 'Low Shelf' },
@@ -412,26 +441,52 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
 
             {addMenuOpen && unusedEffects.length > 0 && (
               <div
-                className="absolute left-0 top-9 z-30 w-72 rounded-lg border shadow-2xl py-1"
+                className="absolute left-0 top-9 z-30 w-80 rounded-lg border shadow-2xl py-1 max-h-[360px] overflow-y-auto daw-scroll"
                 style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
               >
-                {unusedEffects.map((eff) => (
-                  <button
-                    key={eff.id}
-                    type="button"
-                    onClick={() => addEffect(eff.id)}
-                    className="w-full px-3 py-2 text-left hover:bg-white/5 transition-colors flex flex-col"
-                  >
-                    <span className="text-xs font-semibold text-[#F1F5F9]">{eff.label}</span>
-                    <span className="text-[10px] text-[#94A3B8]">{eff.summary}</span>
-                  </button>
-                ))}
+                {unusedEffects.map((eff, idx) => {
+                  const prevCat = idx > 0 ? unusedEffects[idx - 1].category : null;
+                  const showHeader = eff.category !== prevCat;
+                  return (
+                    <React.Fragment key={eff.id}>
+                      {showHeader && (
+                        <div
+                          className="px-3 pt-2 pb-1 text-[9px] font-bold tracking-widest uppercase flex items-center gap-1.5"
+                          style={{ color: eff.dotColor }}
+                        >
+                          <span
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                            style={{ backgroundColor: eff.dotColor }}
+                          />
+                          <span>{eff.category}</span>
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => addEffect(eff.id)}
+                        className="w-full px-3 py-1.5 text-left hover:bg-white/5 transition-colors flex items-start gap-2.5"
+                      >
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0 mt-1"
+                          style={{
+                            backgroundColor: eff.dotColor,
+                            boxShadow: `0 0 6px ${eff.dotColor}88`,
+                          }}
+                        />
+                        <span className="flex flex-col min-w-0">
+                          <span className="text-xs font-semibold text-[#F1F5F9]">{eff.label}</span>
+                          <span className="text-[10px] text-[#94A3B8] leading-snug">{eff.summary}</span>
+                        </span>
+                      </button>
+                    </React.Fragment>
+                  );
+                })}
               </div>
             )}
           </div>
           <span className="text-xs text-[#94A3B8]">
             {chain.length === 0
-              ? 'No effects active — click + Add Effect to insert EQ, Distortion, Chorus, Phaser, Compressor, Delay, or Reverb.'
+              ? 'No effects active — click + Add Effect to insert Dynamics, EQ, Drive, Modulation, or Space effects.'
               : `${chain.length} effect${chain.length === 1 ? '' : 's'} in chain (ordered top to bottom)`}
           </span>
         </div>
@@ -445,19 +500,22 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
         >
           <p className="text-sm font-semibold text-[#E2E8F0]">Empty Effects Chain</p>
           <p className="text-xs text-[#94A3B8] max-w-md">
-            Start clean or add any mix of EQ, Distortion, Chorus, Phaser, Compressor, Delay, and Reverb.
+            Start clean or add any mix of Multiband Compressor, EQ, Distortion, Chorus, Phaser, Hyper, Delay, and Reverb.
           </p>
-          <div className="flex flex-wrap items-center justify-center gap-2 pt-1 max-w-xl">
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1 max-w-2xl">
             {AVAILABLE_EFFECTS.map((eff) => (
               <button
                 key={eff.id}
                 type="button"
                 onClick={() => addEffect(eff.id)}
-                className="h-8 px-3 rounded-md border text-xs font-semibold text-[#F1F5F9] flex items-center gap-1.5 transition-colors"
+                className="h-8 px-3 rounded-md border text-xs font-semibold text-[#F1F5F9] hover:brightness-110 flex items-center gap-2 transition-colors"
                 style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
               >
-                <Plus className="w-3.5 h-3.5" style={{ color: accent }} />
-                <span>{eff.label.split(' ')[0]}</span>
+                <span
+                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                  style={{ backgroundColor: eff.dotColor, boxShadow: `0 0 6px ${eff.dotColor}88` }}
+                />
+                <span>{eff.id === 'eq' ? 'EQ' : eff.id === 'hyper' ? 'Hyper' : eff.label.split(' ')[0]}</span>
               </button>
             ))}
           </div>
@@ -743,6 +801,24 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                           </option>
                         ))}
                       </select>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeFx({
+                            distortion: { ...fx.distortion, subSafe: !fx.distortion.subSafe },
+                          })
+                        }
+                        className="h-6 px-2 rounded border text-[9px] font-bold tracking-wider transition-colors"
+                        style={{
+                          backgroundColor: fx.distortion.subSafe ? `${FX_META_BY_ID.distortion.dotColor}24` : theme.bgDeep,
+                          borderColor: fx.distortion.subSafe ? FX_META_BY_ID.distortion.dotColor : theme.borderColor,
+                          color: fx.distortion.subSafe ? '#FFE4E6' : '#94A3B8',
+                        }}
+                        title="Sub-Safe: keeps bass below 120 Hz clean & mono while saturating mids and highs"
+                      >
+                        {fx.distortion.subSafe ? 'SUB-SAFE ON' : 'SUB-SAFE'}
+                      </button>
                     </div>
 
                     <div className="flex-1 min-w-[190px]">
@@ -1034,6 +1110,107 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                       formatValue={(v) => `${Math.round(v * 100)}%`}
                       onChange={(v) => onChangeFx({ phaser: { ...fx.phaser, mix: v } })}
                       modTargetId="fx.phaserMix"
+                      activeMods={mods}
+                      draggingModSource={draggingModSource}
+                      onDropModSource={onDropModSource}
+                      onRemoveMod={onRemoveMod}
+                    />
+                  </div>
+
+                  {HeaderActions}
+                </div>
+              );
+            }
+
+            if (fxId === 'hyper') {
+              const hyper = fx.hyper ?? {
+                enabled: true,
+                rateHz: 1.2,
+                detune: 0.35,
+                size: 0.28,
+                width: 0.72,
+                mix: 0.45,
+              };
+              return (
+                <div
+                  key="hyper"
+                  className={`rounded-md border p-3 flex items-center justify-between gap-4 shrink-0 transition-opacity ${
+                    hyper.enabled ? 'opacity-100' : 'opacity-55'
+                  }`}
+                  style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
+                >
+                  <div className="flex items-center gap-3 min-w-[200px]">
+                    <button
+                      type="button"
+                      onClick={() => onChangeFx({ hyper: { ...hyper, enabled: !hyper.enabled } })}
+                      className="flex items-center gap-2 text-xs font-bold tracking-wider text-[#F1F5F9]"
+                    >
+                      {renderToggleLamp(hyper.enabled)}
+                      <span
+                        className="w-2 h-2 rounded-full"
+                        style={{ backgroundColor: FX_META_BY_ID.hyper.dotColor }}
+                      />
+                      <span>HYPER / DIM</span>
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-4">
+                    <RotaryKnob
+                      label="RATE"
+                      value={hyper.rateHz}
+                      min={0.1}
+                      max={5}
+                      defaultValue={1.2}
+                      logarithmic
+                      size={34}
+                      accentColor={FX_META_BY_ID.hyper.dotColor}
+                      formatValue={(v) => `${v.toFixed(2)}Hz`}
+                      onChange={(v) => onChangeFx({ hyper: { ...hyper, rateHz: v } })}
+                    />
+                    <RotaryKnob
+                      label="DETUNE"
+                      value={hyper.detune}
+                      min={0}
+                      max={1}
+                      defaultValue={0.35}
+                      size={34}
+                      accentColor={FX_META_BY_ID.hyper.dotColor}
+                      formatValue={(v) => `${Math.round(v * 100)}%`}
+                      onChange={(v) => onChangeFx({ hyper: { ...hyper, detune: v } })}
+                    />
+                    <RotaryKnob
+                      label="SIZE"
+                      value={hyper.size}
+                      min={0}
+                      max={1}
+                      defaultValue={0.28}
+                      size={34}
+                      accentColor={FX_META_BY_ID.hyper.dotColor}
+                      formatValue={(v) => `${Math.round(v * 100)}%`}
+                      onChange={(v) => onChangeFx({ hyper: { ...hyper, size: v } })}
+                    />
+                    <RotaryKnob
+                      label="WIDTH"
+                      value={hyper.width}
+                      min={0}
+                      max={1}
+                      defaultValue={0.72}
+                      size={34}
+                      accentColor={FX_META_BY_ID.hyper.dotColor}
+                      formatValue={(v) => `${Math.round(v * 100)}%`}
+                      onChange={(v) => onChangeFx({ hyper: { ...hyper, width: v } })}
+                    />
+                    <RotaryKnob
+                      label="MIX"
+                      value={hyper.mix}
+                      min={0}
+                      max={1}
+                      defaultValue={0.45}
+                      size={34}
+                      accentColor={FX_META_BY_ID.hyper.dotColor}
+                      formatValue={(v) => `${Math.round(v * 100)}%`}
+                      onChange={(v) => onChangeFx({ hyper: { ...hyper, mix: v } })}
+                      modTargetId="fx.hyperMix"
                       activeMods={mods}
                       draggingModSource={draggingModSource}
                       onDropModSource={onDropModSource}

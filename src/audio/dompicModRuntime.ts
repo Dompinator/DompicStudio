@@ -185,8 +185,8 @@ class DompicModRuntime {
       return activeVoice.velocityNorm;
     }
 
-    if (source === 'env1' || source === 'env2' || source === 'env3') {
-      const idx = source === 'env1' ? 0 : source === 'env2' ? 1 : 2;
+    if (source.startsWith('env')) {
+      const idx = Math.max(0, Number(source.replace('env', '')) - 1);
       const env = params.envelopes?.[idx] ?? params.env1;
       const elapsedSec = (nowPerfMs - activeVoice.startPerfMs) / 1000;
       const releasedSec =

@@ -1,13 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { GripVertical } from 'lucide-react';
+import { GripVertical, Plus, X } from 'lucide-react';
 import { dompicModRuntime, evaluateEnvelopeLevel } from '../../audio/dompicModRuntime';
 import { DompicEnvelopeParams, DompicModSourceId } from '../../types/dompicWave';
 import { useDompicWaveUi } from './DompicWaveContext';
 import { RotaryKnob } from './RotaryKnob';
 
 interface EnvelopePanelProps {
-  envelopes: [DompicEnvelopeParams, DompicEnvelopeParams, DompicEnvelopeParams];
-  onChangeEnvelope: (index: 0 | 1 | 2, patch: Partial<DompicEnvelopeParams>) => void;
+  envelopes: DompicEnvelopeParams[];
+  onChangeEnvelope: (index: number, patch: Partial<DompicEnvelopeParams>) => void;
+  onAddEnvelope: () => void;
+  onRemoveEnvelope: (index: number) => void;
   onStartModDrag: (source: DompicModSourceId) => void;
   onEndModDrag: () => void;
 }
@@ -15,12 +17,15 @@ interface EnvelopePanelProps {
 export const EnvelopePanel: React.FC<EnvelopePanelProps> = ({
   envelopes,
   onChangeEnvelope,
+  onAddEnvelope,
+  onRemoveEnvelope,
   onStartModDrag,
   onEndModDrag,
 }) => {
   const { trackId, params, theme } = useDompicWaveUi();
-  const [activeIdx, setActiveIdx] = useState<0 | 1 | 2>(0);
-  const env = envelopes[activeIdx] ?? envelopes[0];
+  const [activeIdx, setActiveIdx] = useState<number>(0);
+  const safeIdx = activeIdx < envelopes.length ? activeIdx : 0;
+  const env = envelopes[safeIdx] ?? envelopes[0];
   const liveDotRef = useRef<SVGCircleElement>(null);
 
   const envCol = theme.envLfoColor;
@@ -159,13 +164,13 @@ export const EnvelopePanel: React.FC<EnvelopePanelProps> = ({
       className="rounded-md border flex overflow-hidden shrink-0"
       style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
     >
-      {/* Left Switchable & Draggable ENV 1 · ENV 2 · ENV 3 Tabs */}
+      {/* Left Switchable & Draggable ENV 1..N Tabs */}
       <div
-        className="w-[64px] shrink-0 border-r flex flex-col p-1 gap-1"
+        className="w-[70px] shrink-0 border-r flex flex-col p-1 gap-1 max-h-[144px] overflow-y-auto daw-scroll"
         style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
       >
-        {([0, 1, 2] as const).map((idx) => {
-          const isActive = activeIdx === idx;
+        {envelopes.map((_, idx) => {
+          const isActive = safeIdx === idx;
           const modId = `env${idx + 1}` as DompicModSourceId;
           return (
             <div
@@ -177,7 +182,7 @@ export const EnvelopePanel: React.FC<EnvelopePanelProps> = ({
               }}
               onDragEnd={onEndModDrag}
               onClick={() => setActiveIdx(idx)}
-              className="flex-1 rounded px-1.5 py-1 text-[10px] font-bold flex items-center justify-between cursor-pointer select-none border transition-colors"
+              className="h-7 shrink-0 rounded px-1 text-[10px] font-bold flex items-center justify-between cursor-pointer select-none border transition-colors group"
               style={
                 isActive
                   ? {
@@ -193,11 +198,40 @@ export const EnvelopePanel: React.FC<EnvelopePanelProps> = ({
               }
               title={`Click to edit ENV ${idx + 1} · Drag onto any knob to modulate`}
             >
-              <span>ENV {idx + 1}</span>
-              <GripVertical className="w-3 h-3 opacity-70 cursor-grab" />
+              <span className="truncate">ENV{idx + 1}</span>
+              <span className="flex items-center gap-0.5 shrink-0">
+                {idx >= 3 && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onRemoveEnvelope(idx);
+                      if (safeIdx >= envelopes.length - 1) setActiveIdx(Math.max(0, envelopes.length - 2));
+                    }}
+                    className="opacity-0 group-hover:opacity-100 text-[#94A3B8] hover:text-[#FCA5A5]"
+                    title={`Remove ENV ${idx + 1}`}
+                  >
+                    <X className="w-2.5 h-2.5" />
+                  </button>
+                )}
+                <GripVertical className="w-2.5 h-2.5 opacity-70 cursor-grab" />
+              </span>
             </div>
           );
         })}
+        <button
+          type="button"
+          onClick={() => {
+            onAddEnvelope();
+            setActiveIdx(envelopes.length);
+          }}
+          className="h-6 shrink-0 rounded border border-dashed text-[10px] font-bold text-[#94A3B8] hover:text-white flex items-center justify-center gap-0.5 transition-colors"
+          style={{ borderColor: theme.borderColor, backgroundColor: theme.bgPrimary }}
+          title="Add another Envelope"
+        >
+          <Plus className="w-3 h-3" />
+          <span>ENV</span>
+        </button>
       </div>
 
       {/* Right Graph + 6 Knobs */}

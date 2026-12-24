@@ -8,7 +8,7 @@ import {
 
 interface WavetableEditorModalProps {
   isOpen: boolean;
-  oscIndex: 0 | 1 | 2;
+  oscIndex: number;
   osc: DompicOscParams;
   userWavetables: CustomWavetableDef[];
   onClose: () => void;

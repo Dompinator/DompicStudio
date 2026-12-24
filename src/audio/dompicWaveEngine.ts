@@ -12,7 +12,7 @@ import {
   DompicWaveParams,
   applyWarpToPhase,
   createDefaultMultibandBands,
-  evaluateBasicShapesSample,
+  evaluateBuiltinWavetableSample,
   evaluateCustomWaveSample,
   evaluateLfoCurve,
   tempoToSeconds,
@@ -36,8 +36,51 @@ export interface ActiveDompicVoice {
 const HARMONICS = 64;
 
 const waveCache = new WeakMap<BaseAudioContext, Map<string, PeriodicWave>>();
+const noiseBufferCache = new WeakMap<BaseAudioContext, Map<string, AudioBuffer>>();
 const driveCurveCache = new Map<number, Float32Array<ArrayBuffer>>();
-const distCurveCache = new Map<string, Float32Array<ArrayBuffer>>();
+
+function getNoiseBuffer(ctx: BaseAudioContext, kind: 'whiteNoise' | 'pinkNoise'): AudioBuffer {
+  let cache = noiseBufferCache.get(ctx);
+  if (!cache) {
+    cache = new Map();
+    noiseBufferCache.set(ctx, cache);
+  }
+  const existing = cache.get(kind);
+  if (existing) return existing;
+
+  const length = Math.floor(ctx.sampleRate * 2.0);
+  const buf = ctx.createBuffer(2, length, ctx.sampleRate);
+  for (let ch = 0; ch < 2; ch++) {
+    const data = buf.getChannelData(ch);
+    if (kind === 'whiteNoise') {
+      for (let i = 0; i < length; i++) {
+        data[i] = (Math.random() * 2 - 1) * 0.52;
+      }
+    } else {
+      // Paul Kellet pink noise filter
+      let b0 = 0;
+      let b1 = 0;
+      let b2 = 0;
+      let b3 = 0;
+      let b4 = 0;
+      let b5 = 0;
+      let b6 = 0;
+      for (let i = 0; i < length; i++) {
+        const white = Math.random() * 2 - 1;
+        b0 = 0.99886 * b0 + white * 0.0555179;
+        b1 = 0.99332 * b1 + white * 0.0750759;
+        b2 = 0.96900 * b2 + white * 0.1538520;
+        b3 = 0.86650 * b3 + white * 0.3104856;
+        b4 = 0.55000 * b4 + white * 0.5329522;
+        b5 = -0.7616 * b5 - white * 0.0168980;
+        data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.09;
+        b6 = white * 0.115926;
+      }
+    }
+  }
+  cache.set(kind, buf);
+  return buf;
+}
 
 function buildPeriodicFromTimeSamples(ctx: BaseAudioContext, samples: Float32Array): PeriodicWave {
   const nLen = samples.length;
@@ -69,15 +112,20 @@ function getOscPeriodicWave(
   effWarpAmt: number
 ): PeriodicWave {
   const wtBucket = Math.round(Math.max(0, Math.min(1, effWt)) * 48);
-  const warpBucket = osc.warpMode === 'none' ? 0 : Math.round(Math.max(0, Math.min(1, effWarpAmt)) * 32);
+  const effectiveWarp =
+    osc.warpMode === 'fmFromOsc2' ||
+    osc.warpMode === 'fmFromOsc3' ||
+    osc.warpMode === 'rmFromOsc2' ||
+    osc.warpMode === 'rmFromOsc3'
+      ? 'none'
+      : osc.warpMode;
+  const warpBucket = effectiveWarp === 'none' ? 0 : Math.round(Math.max(0, Math.min(1, effWarpAmt)) * 32);
   const phaseBucket = Math.round(osc.phase * 16);
   const customSig =
     osc.customWave && osc.customWave.length >= 16
-      ? `c:${osc.customWave.slice(0, 16).map((v) => Math.round(v * 50)).join(',')}`
-      : osc.wavetableId === 'init'
-      ? 'init'
-      : `b:${wtBucket}`;
-  const key = `${customSig}|${osc.warpMode}:${warpBucket}|p:${phaseBucket}`;
+      ? `c:${osc.customWave.length}:${osc.customWave.slice(0, 16).map((v) => Math.round(v * 50)).join(',')}`
+      : `wt:${osc.wavetableId}:${wtBucket}`;
+  const key = `${customSig}|${effectiveWarp}:${warpBucket}|p:${phaseBucket}`;
 
   let cache = waveCache.get(ctx);
   if (!cache) {
@@ -94,19 +142,16 @@ function getOscPeriodicWave(
 
   for (let i = 0; i < nLen; i++) {
     const rawPhase = i / nLen + (osc.phase - 0.5);
-    const p = applyWarpToPhase(rawPhase, osc.warpMode, normWarp);
+    const p = applyWarpToPhase(rawPhase, effectiveWarp, normWarp);
     if (osc.customWave && osc.customWave.length >= 16) {
       samples[i] = evaluateCustomWaveSample(osc.customWave, p);
-    } else if (osc.wavetableId === 'init') {
-      const wp = ((p % 1) + 1) % 1;
-      samples[i] = wp < 0.5 ? wp * 2 : wp * 2 - 2;
     } else {
-      samples[i] = evaluateBasicShapesSample(normWt, p);
+      samples[i] = evaluateBuiltinWavetableSample(osc.wavetableId, normWt, p);
     }
   }
 
   const wave = buildPeriodicFromTimeSamples(ctx, samples);
-  if (cache.size > 96) {
+  if (cache.size > 128) {
     const firstKey = cache.keys().next().value;
     if (firstKey !== undefined) cache.delete(firstKey);
   }
@@ -248,7 +293,12 @@ export class DompicWaveFxBus {
   private lastCompGlueBucket = -1;
   private compIsMultiband = true;
 
-  // 3. Distortion (+ Bit Crush + Downsample)
+  // 3. Distortion (+ Bit Crush + Downsample + Sub-Safe 120Hz Crossover)
+  private readonly distFullGain: GainNode;
+  private readonly distSplitGain: GainNode;
+  private readonly distSubLp: BiquadFilterNode;
+  private readonly distSubHp: BiquadFilterNode;
+  private readonly distSubCleanGain: GainNode;
   private readonly distDownsampler: DownsamplerHandle;
   private readonly distShaper: WaveShaperNode;
   private readonly distTone: BiquadFilterNode;
@@ -276,7 +326,19 @@ export class DompicWaveFxBus {
   private readonly phaserDry: GainNode;
   private readonly phaserWet: GainNode;
 
-  // 6. Delay (stereo ping-pong)
+  // 6. Hyper / Dimension (Stereo Micro-Detuned Spreader + Short Room)
+  private readonly hyperDelayL: DelayNode;
+  private readonly hyperDelayR: DelayNode;
+  private readonly hyperDimL: DelayNode;
+  private readonly hyperDimR: DelayNode;
+  private readonly hyperLfo: OscillatorNode;
+  private readonly hyperLfoGainL: GainNode;
+  private readonly hyperLfoGainR: GainNode;
+  private readonly hyperDimGain: GainNode;
+  private readonly hyperDry: GainNode;
+  private readonly hyperWet: GainNode;
+
+  // 7. Delay (stereo ping-pong)
   private readonly delayDry: GainNode;
   private readonly delayWet: GainNode;
   private readonly delaySplitter: ChannelSplitterNode;
@@ -289,7 +351,7 @@ export class DompicWaveFxBus {
   private readonly delayFilter: BiquadFilterNode;
   private readonly delayMerger: ChannelMergerNode;
 
-  // 7. Reverb + Master
+  // 8. Reverb + Master
   private readonly revDry: GainNode;
   private readonly revWet: GainNode;
   private readonly revLowCut: BiquadFilterNode;
@@ -393,9 +455,20 @@ export class DompicWaveFxBus {
     this.compMakeup.connect(this.compWet);
     this.compWet.connect(compSum);
 
-    // 3. Distortion Stage (+ Bit Crush + Sample-Rate Downsampler)
+    // 3. Distortion Stage (+ Bit Crush + Downsample + Sub-Safe 120Hz Crossover)
     const distIn = ctx.createGain();
     const distSum = ctx.createGain();
+    this.distFullGain = ctx.createGain();
+    this.distSplitGain = ctx.createGain();
+    this.distSubLp = ctx.createBiquadFilter();
+    this.distSubLp.type = 'lowpass';
+    this.distSubLp.frequency.value = 120;
+    this.distSubLp.Q.value = 0.707;
+    this.distSubHp = ctx.createBiquadFilter();
+    this.distSubHp.type = 'highpass';
+    this.distSubHp.frequency.value = 120;
+    this.distSubHp.Q.value = 0.707;
+    this.distSubCleanGain = ctx.createGain();
     this.distDownsampler = createDownsamplerStage(ctx);
     this.distShaper = ctx.createWaveShaper();
     this.distShaper.oversample = 'none';
@@ -403,8 +476,18 @@ export class DompicWaveFxBus {
     this.distTone.type = 'lowpass';
     this.distWet = ctx.createGain();
     this.distDry = ctx.createGain();
+
     distIn.connect(this.distDry);
-    distIn.connect(this.distDownsampler.input);
+    distIn.connect(this.distFullGain);
+    distIn.connect(this.distSplitGain);
+
+    this.distFullGain.connect(this.distDownsampler.input);
+    this.distSplitGain.connect(this.distSubHp);
+    this.distSubHp.connect(this.distDownsampler.input);
+    this.distSplitGain.connect(this.distSubLp);
+    this.distSubLp.connect(this.distSubCleanGain);
+    this.distSubCleanGain.connect(this.distWet);
+
     this.distDownsampler.output.connect(this.distShaper);
     this.distShaper.connect(this.distTone);
     this.distTone.connect(this.distWet);
@@ -529,12 +612,52 @@ export class DompicWaveFxBus {
     this.revDry.connect(revSum);
     this.revWet.connect(revSum);
 
+    // 6. Hyper / Dimension Stage
+    const hyperIn = ctx.createGain();
+    const hyperSum = ctx.createGain();
+    const hyperSplitter = ctx.createChannelSplitter(2);
+    const hyperMerger = ctx.createChannelMerger(2);
+    this.hyperDelayL = ctx.createDelay(0.08);
+    this.hyperDelayR = ctx.createDelay(0.08);
+    this.hyperDimL = ctx.createDelay(0.06);
+    this.hyperDimR = ctx.createDelay(0.06);
+    this.hyperLfo = ctx.createOscillator();
+    this.hyperLfo.type = 'triangle';
+    this.hyperLfoGainL = ctx.createGain();
+    this.hyperLfoGainR = ctx.createGain();
+    this.hyperDimGain = ctx.createGain();
+    this.hyperDry = ctx.createGain();
+    this.hyperWet = ctx.createGain();
+
+    this.hyperLfo.connect(this.hyperLfoGainL);
+    this.hyperLfo.connect(this.hyperLfoGainR);
+    this.hyperLfoGainL.connect(this.hyperDelayL.delayTime);
+    this.hyperLfoGainR.connect(this.hyperDelayR.delayTime);
+    this.hyperLfo.start();
+
+    hyperIn.connect(this.hyperDry);
+    hyperIn.connect(hyperSplitter);
+    hyperSplitter.connect(this.hyperDelayL, 0);
+    hyperSplitter.connect(this.hyperDelayR, 1);
+    hyperSplitter.connect(this.hyperDimL, 0);
+    hyperSplitter.connect(this.hyperDimR, 1);
+    this.hyperDelayL.connect(hyperMerger, 0, 0);
+    this.hyperDelayR.connect(hyperMerger, 0, 1);
+    this.hyperDimL.connect(this.hyperDimGain);
+    this.hyperDimR.connect(this.hyperDimGain);
+    this.hyperDimGain.connect(hyperMerger, 0, 0);
+    this.hyperDimGain.connect(hyperMerger, 0, 1);
+    hyperMerger.connect(this.hyperWet);
+    this.hyperDry.connect(hyperSum);
+    this.hyperWet.connect(hyperSum);
+
     this.stages = {
       eq: { input: eqIn, output: eqSum },
       compressor: { input: compIn, output: compSum },
       distortion: { input: distIn, output: distSum },
       chorus: { input: chorusIn, output: chorusSum },
       phaser: { input: phaserIn, output: phaserSum },
+      hyper: { input: hyperIn, output: hyperSum },
       delay: { input: delayIn, output: delaySum },
       reverb: { input: revIn, output: revSum },
     };
@@ -674,12 +797,16 @@ export class DompicWaveFxBus {
     setVal(this.compWet.gain, compOn ? 1 : 0);
     setVal(this.compDry.gain, compOn ? 0 : 1);
 
-    // 3. Distortion (+ Bit Crush + Downsample)
+    // 3. Distortion (+ Bit Crush + Downsample + Sub-Safe 120Hz Crossover)
     const distOn = inChain('distortion') && fx.distortion.enabled;
     const effDistDrive = Math.max(0, Math.min(1, fx.distortion.drive + macroFxMod('fx.distortionDrive')));
     const effDistMix = distOn ? Math.max(0, Math.min(1, fx.distortion.mix + macroFxMod('fx.distortionMix'))) : 0;
     const bitCrush = Math.max(0, Math.min(1, fx.distortion.bitCrush ?? 0));
     const downsample = Math.max(0, Math.min(1, fx.distortion.downsample ?? 0));
+    const subSafe = Boolean(fx.distortion.subSafe);
+    setVal(this.distFullGain.gain, subSafe ? 0 : 1);
+    setVal(this.distSplitGain.gain, subSafe ? 1 : 0);
+    setVal(this.distSubCleanGain.gain, subSafe ? 1 : 0);
     this.distDownsampler.setAmount(distOn ? downsample : 0);
     const distSig = `${fx.distortion.mode}:${Math.round(effDistDrive * 40)}:${Math.round(bitCrush * 40)}`;
     if (distSig !== this.lastDistSig) {
@@ -722,6 +849,24 @@ export class DompicWaveFxBus {
     setVal(this.phaserFb.gain, phaserOn ? Math.max(0, Math.min(0.82, fx.phaser.feedback)) : 0);
     setVal(this.phaserDry.gain, 1 - effPhaserMix * 0.4);
     setVal(this.phaserWet.gain, effPhaserMix * 0.82);
+
+    // 5b. Hyper / Dimension
+    const hyperCfg = fx.hyper ?? { enabled: true, rateHz: 1.2, detune: 0.35, size: 0.28, width: 0.72, mix: 0.45 };
+    const hyperOn = inChain('hyper') && hyperCfg.enabled;
+    const effHyperMix = hyperOn ? Math.max(0, Math.min(1, hyperCfg.mix + macroFxMod('fx.hyperMix'))) : 0;
+    const hyperDepth = 0.0008 + Math.max(0, Math.min(1, hyperCfg.detune)) * 0.0065;
+    const dimDelaySec = 0.004 + Math.max(0, Math.min(1, hyperCfg.size)) * 0.026;
+    const hyperWidth = Math.max(0, Math.min(1, hyperCfg.width));
+    setVal(this.hyperLfo.frequency, Math.max(0.1, Math.min(6, hyperCfg.rateHz)));
+    setVal(this.hyperLfoGainL.gain, hyperDepth * hyperWidth);
+    setVal(this.hyperLfoGainR.gain, -hyperDepth * hyperWidth);
+    setVal(this.hyperDelayL.delayTime, 0.009);
+    setVal(this.hyperDelayR.delayTime, 0.0115);
+    setVal(this.hyperDimL.delayTime, dimDelaySec);
+    setVal(this.hyperDimR.delayTime, dimDelaySec * 1.27);
+    setVal(this.hyperDimGain.gain, hyperCfg.size * 0.28 * hyperWidth);
+    setVal(this.hyperDry.gain, 1 - effHyperMix * 0.42);
+    setVal(this.hyperWet.gain, effHyperMix * 0.82);
 
     // 6. Delay
     const delayOn = inChain('delay') && fx.delay.enabled;
@@ -782,6 +927,7 @@ export class DompicWaveFxBus {
     try {
       this.chorusLfo.stop();
       this.phaserLfo.stop();
+      this.hyperLfo.stop();
     } catch {
       // Ignore
     }
@@ -893,26 +1039,81 @@ function buildFilterStage(
     chainNode = shaper;
   }
 
-  const biquad1 = ctx.createBiquadFilter();
-  applyBiquadFilterType(biquad1, f.type);
-  biquad1.frequency.setValueAtTime(effCutoff, startTime);
-  biquad1.Q.setValueAtTime(f.type === 'analog24' ? qVal * 0.68 : qVal, startTime);
-  nodes.push(biquad1);
-  cutoffTargets.push(biquad1.frequency);
-  resTargets.push(biquad1.Q);
-  chainNode.connect(biquad1);
-  chainNode = biquad1;
+  if (f.type === 'formant') {
+    // Morph across A -> E -> I -> O -> U vowel formant pairs based on cutoffHz
+    const normPos = Math.max(0, Math.min(1, (Math.log2(effCutoff) - Math.log2(20)) / (Math.log2(20000) - Math.log2(20))));
+    const vowels = [
+      [730, 1090, 2440], // A
+      [530, 1840, 2480], // E
+      [270, 2290, 3010], // I
+      [570, 840, 2410],  // O
+      [300, 870, 2240],  // U
+    ];
+    const scaled = normPos * (vowels.length - 1);
+    const i0 = Math.floor(scaled);
+    const i1 = Math.min(vowels.length - 1, i0 + 1);
+    const t = scaled - i0;
+    const fSum = ctx.createGain();
+    fSum.gain.value = 1.65;
+    nodes.push(fSum);
+    for (let b = 0; b < 3; b++) {
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      const fHz = vowels[i0][b] * (1 - t) + vowels[i1][b] * t;
+      bp.frequency.setValueAtTime(fHz, startTime);
+      bp.Q.setValueAtTime(4.2 + effRes * 9.5, startTime);
+      const bGain = ctx.createGain();
+      bGain.gain.value = b === 0 ? 1.0 : b === 1 ? 0.85 : 0.45;
+      chainNode.connect(bp);
+      bp.connect(bGain);
+      bGain.connect(fSum);
+      cutoffTargets.push(bp.frequency);
+      resTargets.push(bp.Q);
+      nodes.push(bp, bGain);
+    }
+    chainNode = fSum;
+  } else if (f.type === 'combPlus' || f.type === 'combMinus') {
+    const combDelay = ctx.createDelay(0.05);
+    const delaySec = Math.max(0.0005, Math.min(0.025, 1 / Math.max(40, effCutoff)));
+    combDelay.delayTime.setValueAtTime(delaySec, startTime);
+    const combDamp = ctx.createBiquadFilter();
+    combDamp.type = 'lowpass';
+    combDamp.frequency.value = 9000;
+    const fb = ctx.createGain();
+    const fbSign = f.type === 'combPlus' ? 1 : -1;
+    fb.gain.value = fbSign * Math.min(0.89, 0.35 + effRes * 0.54);
+    const combOut = ctx.createGain();
+    combOut.gain.value = 0.85;
+    chainNode.connect(combOut);
+    chainNode.connect(combDelay);
+    combDelay.connect(combDamp);
+    combDamp.connect(fb);
+    fb.connect(combDelay);
+    combDamp.connect(combOut);
+    nodes.push(combDelay, combDamp, fb, combOut);
+    chainNode = combOut;
+  } else {
+    const biquad1 = ctx.createBiquadFilter();
+    applyBiquadFilterType(biquad1, f.type);
+    biquad1.frequency.setValueAtTime(effCutoff, startTime);
+    biquad1.Q.setValueAtTime(f.type === 'analog24' ? qVal * 0.68 : qVal, startTime);
+    nodes.push(biquad1);
+    cutoffTargets.push(biquad1.frequency);
+    resTargets.push(biquad1.Q);
+    chainNode.connect(biquad1);
+    chainNode = biquad1;
 
-  if (f.type === 'analog24') {
-    const biquad2 = ctx.createBiquadFilter();
-    biquad2.type = 'lowpass';
-    biquad2.frequency.setValueAtTime(effCutoff, startTime);
-    biquad2.Q.setValueAtTime(qVal * 0.68, startTime);
-    nodes.push(biquad2);
-    cutoffTargets.push(biquad2.frequency);
-    resTargets.push(biquad2.Q);
-    chainNode.connect(biquad2);
-    chainNode = biquad2;
+    if (f.type === 'analog24') {
+      const biquad2 = ctx.createBiquadFilter();
+      biquad2.type = 'lowpass';
+      biquad2.frequency.setValueAtTime(effCutoff, startTime);
+      biquad2.Q.setValueAtTime(qVal * 0.68, startTime);
+      nodes.push(biquad2);
+      cutoffTargets.push(biquad2.frequency);
+      resTargets.push(biquad2.Q);
+      chainNode.connect(biquad2);
+      chainNode = biquad2;
+    }
   }
 
   chainNode.connect(wet);
@@ -921,9 +1122,11 @@ function buildFilterStage(
   return { input, output, cutoffTargets, resTargets, nodes };
 }
 
-function getEnvelopeBySource(params: DompicWaveParams, source: 'env1' | 'env2' | 'env3'): DompicEnvelopeParams {
-  if (source === 'env2') return params.envelopes?.[1] ?? params.env1;
-  if (source === 'env3') return params.envelopes?.[2] ?? params.env1;
+function getEnvelopeBySource(params: DompicWaveParams, source: string): DompicEnvelopeParams {
+  if (source.startsWith('env')) {
+    const idx = Math.max(0, Number(source.replace('env', '')) - 1);
+    return params.envelopes?.[idx] ?? params.env1;
+  }
   return params.envelopes?.[0] ?? params.env1;
 }
 
@@ -939,7 +1142,9 @@ export function spawnDompicWaveVoice(
   scheduledDuration?: number
 ): ActiveDompicVoice {
   const startTime = scheduledStart ?? ctx.currentTime;
-  const hasEnabledOsc = params.oscillators.some((o) => o.enabled && o.level > 0.001);
+  const hasEnabledOsc =
+    params.oscillators.some((o) => o.enabled && o.level > 0.001) ||
+    Boolean(params.subOsc?.enabled && params.subOsc.level > 0.001);
   if (!hasEnabledOsc) {
     return { endTime: startTime + 0.05, stop: () => {} };
   }
@@ -982,8 +1187,16 @@ export function spawnDompicWaveVoice(
   const masterVelMod = computeScalarMod(params, 'master.gain', velNorm);
   voiceOutGain.gain.setValueAtTime(Math.max(0.05, Math.min(1.5, 1 + masterVelMod * 0.7)), startTime);
 
-  f1Stage.output.connect(envGain);
-  f2Stage.output.connect(envGain);
+  const serialFilters = Boolean(
+    params.serialFilterRouting && params.filters[0].enabled && params.filters[1].enabled
+  );
+  if (serialFilters) {
+    f1Stage.output.connect(f2Stage.input);
+    f2Stage.output.connect(envGain);
+  } else {
+    f1Stage.output.connect(envGain);
+    f2Stage.output.connect(envGain);
+  }
   directSum.connect(envGain);
   envGain.connect(voiceOutGain);
   voiceOutGain.connect(destination);
@@ -998,15 +1211,38 @@ export function spawnDompicWaveVoice(
   const oscStoppers: OscillatorNode[] = [];
   const bufStoppers: AudioBufferSourceNode[] = [];
 
-  const oscDetuneParams: [AudioParam[], AudioParam[], AudioParam[]] = [[], [], []];
-  const oscGainParams: [AudioParam[], AudioParam[], AudioParam[]] = [[], [], []];
-  const oscPanParams: [AudioParam[], AudioParam[], AudioParam[]] = [[], [], []];
-  const oscFmParams: [AudioParam[], AudioParam[], AudioParam[]] = [[], [], []];
+  const oscDetuneParams: AudioParam[][] = params.oscillators.map(() => []);
+  const oscGainParams: AudioParam[][] = params.oscillators.map(() => []);
+  const oscPanParams: AudioParam[][] = params.oscillators.map(() => []);
+  const oscFmParams: AudioParam[][] = params.oscillators.map(() => []);
 
-  // Spawn Oscillators 1..3
+  // Optional Direct Sub Oscillator (-1 / -2 oct clean sine or triangle)
+  if (params.subOsc?.enabled && params.subOsc.level > 0.001) {
+    const subOsc = ctx.createOscillator();
+    subOsc.type = params.subOsc.shape === 'triangle' ? 'triangle' : 'sine';
+    const subFreq = midiToFrequency(pitch + (params.subOsc.octave === -2 ? -24 : -12));
+    subOsc.frequency.setValueAtTime(subFreq, startTime);
+    const subGain = ctx.createGain();
+    subGain.gain.value = Math.max(0, Math.min(1, params.subOsc.level)) * 0.9;
+    subOsc.connect(subGain);
+    if (params.subOsc.directOut) {
+      subGain.connect(directSum);
+    } else if (params.filters[0].enabled) {
+      subGain.connect(f1Stage.input);
+    } else if (params.filters[1].enabled) {
+      subGain.connect(f2Stage.input);
+    } else {
+      subGain.connect(directSum);
+    }
+    subOsc.start(startTime);
+    oscStoppers.push(subOsc);
+    nodesToCleanup.push(subOsc, subGain);
+  }
+
+  // Spawn dynamic Oscillators 1..N
   params.oscillators.forEach((oscCfg: DompicOscParams, oscIdx: number) => {
     if (!oscCfg.enabled) return;
-    const prefix = `osc${oscIdx + 1}` as 'osc1' | 'osc2' | 'osc3';
+    const prefix = `osc${oscIdx + 1}`;
     const levelMod = computeScalarMod(params, `${prefix}.level` as DompicModTargetId, velNorm);
     const panMod = computeScalarMod(params, `${prefix}.pan` as DompicModTargetId, velNorm);
     const wtMod = computeScalarMod(params, `${prefix}.wtPos` as DompicModTargetId, velNorm);
@@ -1024,12 +1260,8 @@ export function spawnDompicWaveVoice(
     const effSemis = oscCfg.pitchSemis + pitchMod * 12;
     const voicesCount = Math.max(1, Math.min(8, Math.round(oscCfg.unisonVoices)));
 
-    const wave = getOscPeriodicWave(ctx, oscCfg, effWt, effWarp);
-    const freq = midiToFrequency(pitch + effSemis) * Math.pow(2, oscCfg.fineCents / 1200);
-    const maxSpreadCents = effDetune * 48;
-    const voiceGainVal = effLevel / Math.sqrt(voicesCount);
-
     const oscBus = ctx.createGain();
+    const voiceGainVal = effLevel / Math.sqrt(voicesCount);
     oscBus.gain.value = voiceGainVal;
     nodesToCleanup.push(oscBus);
     oscGainParams[oscIdx].push(oscBus.gain);
@@ -1043,6 +1275,7 @@ export function spawnDompicWaveVoice(
         (oscIdx === 1 && params.filters[0].routeOsc2) ||
         (oscIdx === 2 && params.filters[0].routeOsc3));
     const wantsF2 =
+      !serialFilters &&
       params.filters[1].enabled &&
       (oscCfg.destination === 'filter2' ||
         oscCfg.destination === 'filter1+2' ||
@@ -1062,20 +1295,83 @@ export function spawnDompicWaveVoice(
       oscBus.connect(directSum);
     }
 
-    // Optional audio-rate FM modulator when Warp mode is FM
+    // White Noise / Pink Noise pre-installed wavetables use looping AudioBufferSourceNode
+    if (oscCfg.wavetableId === 'whiteNoise' || oscCfg.wavetableId === 'pinkNoise') {
+      const noiseBuf = getNoiseBuffer(ctx, oscCfg.wavetableId);
+      const src = ctx.createBufferSource();
+      src.buffer = noiseBuf;
+      src.loop = true;
+      const panner = ctx.createStereoPanner();
+      panner.pan.setValueAtTime(effPan, startTime);
+      oscPanParams[oscIdx].push(panner.pan);
+      src.connect(panner);
+      panner.connect(oscBus);
+      src.start(startTime, Math.random() * 1.5);
+      bufStoppers.push(src);
+      nodesToCleanup.push(src, panner);
+      return;
+    }
+
+    const wave = getOscPeriodicWave(ctx, oscCfg, effWt, effWarp);
+    const freq = midiToFrequency(pitch + effSemis) * Math.pow(2, oscCfg.fineCents / 1200);
+    const maxSpreadCents = effDetune * 48;
+
+    // Audio-rate FM (self or cross-osc from Osc 2/3) & Ring Mod (cross-osc from Osc 2/3)
     let fmGain: GainNode | null = null;
-    if (oscCfg.warpMode === 'fm' && effWarp > 0.01) {
+    let rmGain: GainNode | null = null;
+    const isCrossFm = oscCfg.warpMode === 'fmFromOsc2' || oscCfg.warpMode === 'fmFromOsc3';
+    const isCrossRm = oscCfg.warpMode === 'rmFromOsc2' || oscCfg.warpMode === 'rmFromOsc3';
+
+    if ((oscCfg.warpMode === 'fm' || isCrossFm) && effWarp > 0.01) {
       const fmOsc = ctx.createOscillator();
-      fmOsc.type = 'sine';
-      fmOsc.frequency.setValueAtTime(freq * 2.0, startTime);
+      if (isCrossFm) {
+        const modIdx = oscCfg.warpMode === 'fmFromOsc2' ? 1 : 2;
+        const modCfg = params.oscillators[modIdx];
+        if (modCfg && modCfg.wavetableId !== 'whiteNoise' && modCfg.wavetableId !== 'pinkNoise') {
+          const modFreq = midiToFrequency(pitch + modCfg.pitchSemis) * Math.pow(2, modCfg.fineCents / 1200);
+          fmOsc.setPeriodicWave(getOscPeriodicWave(ctx, modCfg, modCfg.wtPos, modCfg.warpAmount));
+          fmOsc.frequency.setValueAtTime(modFreq, startTime);
+        } else {
+          fmOsc.type = 'sine';
+          fmOsc.frequency.setValueAtTime(freq * 2.0, startTime);
+        }
+      } else {
+        fmOsc.type = 'sine';
+        fmOsc.frequency.setValueAtTime(freq * 2.0, startTime);
+      }
       fmGain = ctx.createGain();
-      fmGain.gain.setValueAtTime(freq * effWarp * 2.8, startTime);
+      fmGain.gain.setValueAtTime(freq * effWarp * (isCrossFm ? 4.5 : 2.8), startTime);
       fmOsc.connect(fmGain);
       fmOsc.start(startTime);
       oscStoppers.push(fmOsc);
       nodesToCleanup.push(fmOsc, fmGain);
       oscFmParams[oscIdx].push(fmGain.gain);
+    } else if (isCrossRm && effWarp > 0.01) {
+      const modIdx = oscCfg.warpMode === 'rmFromOsc2' ? 1 : 2;
+      const modCfg = params.oscillators[modIdx];
+      const rmOsc = ctx.createOscillator();
+      if (modCfg && modCfg.wavetableId !== 'whiteNoise' && modCfg.wavetableId !== 'pinkNoise') {
+        const modFreq = midiToFrequency(pitch + modCfg.pitchSemis) * Math.pow(2, modCfg.fineCents / 1200);
+        rmOsc.setPeriodicWave(getOscPeriodicWave(ctx, modCfg, modCfg.wtPos, modCfg.warpAmount));
+        rmOsc.frequency.setValueAtTime(modFreq, startTime);
+      } else {
+        rmOsc.type = 'sine';
+        rmOsc.frequency.setValueAtTime(freq * 1.5, startTime);
+      }
+      const rmDepth = ctx.createGain();
+      rmDepth.gain.value = effWarp * 0.95;
+      rmGain = ctx.createGain();
+      rmGain.gain.value = 1 - effWarp * 0.5;
+      rmOsc.connect(rmDepth);
+      rmDepth.connect(rmGain.gain);
+      rmOsc.start(startTime);
+      rmGain.connect(oscBus);
+      oscStoppers.push(rmOsc);
+      nodesToCleanup.push(rmOsc, rmDepth, rmGain);
+      oscFmParams[oscIdx].push(rmDepth.gain);
     }
+
+    const oscDest = rmGain ?? oscBus;
 
     for (let v = 0; v < voicesCount; v++) {
       const normIdx = voicesCount === 1 ? 0 : (v / (voicesCount - 1)) * 2 - 1;
@@ -1094,7 +1390,7 @@ export function spawnDompicWaveVoice(
       oscPanParams[oscIdx].push(panner.pan);
 
       osc.connect(panner);
-      panner.connect(oscBus);
+      panner.connect(oscDest);
       osc.start(startTime);
 
       oscStoppers.push(osc);
@@ -1109,8 +1405,8 @@ export function spawnDompicWaveVoice(
   for (const mod of params.mods) {
     if (Math.abs(mod.amount) < 0.002) continue;
 
-    // 1. Envelope modulators (ENV 1, ENV 2, ENV 3)
-    if (mod.source === 'env1' || mod.source === 'env2' || mod.source === 'env3') {
+    // 1. Envelope modulators (dynamic ENV 1..N)
+    if (mod.source.startsWith('env')) {
       const eCfg = getEnvelopeBySource(params, mod.source);
       const eDel = Math.max(0, Math.min(2, eCfg.delay));
       const eAtk = Math.max(0.003, Math.min(4, eCfg.attack));
@@ -1124,6 +1420,7 @@ export function spawnDompicWaveVoice(
       const tH = tP + eHold;
       const tD = tH + eDec;
 
+      const oscMatch = mod.target.match(/^osc(\d+)\.(\w+)$/);
       if (mod.target === 'filter1.cutoff' || mod.target === 'filter2.cutoff') {
         const targets = mod.target === 'filter1.cutoff' ? f1Stage.cutoffTargets : f2Stage.cutoffTargets;
         for (const p of targets) {
@@ -1152,13 +1449,9 @@ export function spawnDompicWaveVoice(
             });
           }
         }
-      } else if (
-        mod.target === 'osc1.pitchSemis' ||
-        mod.target === 'osc2.pitchSemis' ||
-        mod.target === 'osc3.pitchSemis'
-      ) {
-        const idx = mod.target === 'osc1.pitchSemis' ? 0 : mod.target === 'osc2.pitchSemis' ? 1 : 2;
-        for (const p of oscDetuneParams[idx]) {
+      } else if (oscMatch && oscMatch[2] === 'pitchSemis') {
+        const idx = Number(oscMatch[1]) - 1;
+        for (const p of oscDetuneParams[idx] ?? []) {
           const baseCents = p.value;
           const peakCents = baseCents + mod.amount * 1200;
           const susCents = baseCents + mod.amount * 1200 * eSus;
@@ -1168,13 +1461,9 @@ export function spawnDompicWaveVoice(
           if (eHold > 0.001) p.setValueAtTime(peakCents, tH);
           p.linearRampToValueAtTime(susCents, tD);
         }
-      } else if (
-        mod.target === 'osc1.level' ||
-        mod.target === 'osc2.level' ||
-        mod.target === 'osc3.level'
-      ) {
-        const idx = mod.target === 'osc1.level' ? 0 : mod.target === 'osc2.level' ? 1 : 2;
-        for (const p of oscGainParams[idx]) {
+      } else if (oscMatch && oscMatch[2] === 'level') {
+        const idx = Number(oscMatch[1]) - 1;
+        for (const p of oscGainParams[idx] ?? []) {
           const baseG = p.value;
           const peakG = Math.max(0, Math.min(1.5, baseG + mod.amount * 0.6));
           const susG = Math.max(0, Math.min(1.5, baseG + mod.amount * 0.6 * eSus));
@@ -1197,7 +1486,7 @@ export function spawnDompicWaveVoice(
       continue;
     }
 
-    // 2. Cyclic LFO 1-4 & RAND 1-2 modulators
+    // 2. Cyclic LFO 1..N & RAND 1-2 modulators
     if (mod.source.startsWith('lfo') || mod.source.startsWith('rand')) {
       let src = lfoSourcesNeeded.get(mod.source);
       if (!src) {
@@ -1219,7 +1508,6 @@ export function spawnDompicWaveVoice(
           src.buffer = createRandCycleBuffer(ctx, randCfg, randIdx);
           src.loop = true;
           const stepSec = Math.max(0.05, tempoToSeconds(randCfg.tempo, bpm));
-          // 64 steps per buffer -> total cycle duration = 64 * stepSec
           const totalCycleSec = 64 * stepSec;
           src.playbackRate.setValueAtTime((src.buffer.length / ctx.sampleRate) / totalCycleSec, startTime);
           src.start(startTime);
@@ -1229,8 +1517,8 @@ export function spawnDompicWaveVoice(
         nodesToCleanup.push(src);
       }
 
-      const routeModToParams = (audioParams: AudioParam[], scale: number) => {
-        if (audioParams.length === 0) return;
+      const routeModToParams = (audioParams: AudioParam[] | undefined, scale: number) => {
+        if (!audioParams || audioParams.length === 0) return;
         const g = ctx.createGain();
         g.gain.value = scale;
         src!.connect(g);
@@ -1238,6 +1526,7 @@ export function spawnDompicWaveVoice(
         nodesToCleanup.push(g);
       };
 
+      const oscMatch = mod.target.match(/^osc(\d+)\.(\w+)$/);
       if (mod.target === 'filter1.cutoff') {
         routeModToParams(f1Stage.cutoffTargets, mod.amount * 4200);
       } else if (mod.target === 'filter2.cutoff') {
@@ -1246,36 +1535,14 @@ export function spawnDompicWaveVoice(
         routeModToParams(f1Stage.resTargets, mod.amount * 8);
       } else if (mod.target === 'filter2.resonance') {
         routeModToParams(f2Stage.resTargets, mod.amount * 8);
-      } else if (mod.target === 'osc1.level') {
-        routeModToParams(oscGainParams[0], mod.amount * 0.45);
-      } else if (mod.target === 'osc2.level') {
-        routeModToParams(oscGainParams[1], mod.amount * 0.45);
-      } else if (mod.target === 'osc3.level') {
-        routeModToParams(oscGainParams[2], mod.amount * 0.45);
-      } else if (mod.target === 'osc1.pan') {
-        routeModToParams(oscPanParams[0], mod.amount);
-      } else if (mod.target === 'osc2.pan') {
-        routeModToParams(oscPanParams[1], mod.amount);
-      } else if (mod.target === 'osc3.pan') {
-        routeModToParams(oscPanParams[2], mod.amount);
-      } else if (mod.target === 'osc1.pitchSemis') {
-        routeModToParams(oscDetuneParams[0], mod.amount * 1200);
-      } else if (mod.target === 'osc2.pitchSemis') {
-        routeModToParams(oscDetuneParams[1], mod.amount * 1200);
-      } else if (mod.target === 'osc3.pitchSemis') {
-        routeModToParams(oscDetuneParams[2], mod.amount * 1200);
-      } else if (mod.target === 'osc1.warpAmount') {
-        routeModToParams(oscFmParams[0], mod.amount * 450);
-      } else if (mod.target === 'osc2.warpAmount') {
-        routeModToParams(oscFmParams[1], mod.amount * 450);
-      } else if (mod.target === 'osc3.warpAmount') {
-        routeModToParams(oscFmParams[2], mod.amount * 450);
-      } else if (mod.target === 'osc1.unisonDetune' || mod.target === 'osc1.wtPos') {
-        routeModToParams(oscDetuneParams[0], mod.amount * 35);
-      } else if (mod.target === 'osc2.unisonDetune' || mod.target === 'osc2.wtPos') {
-        routeModToParams(oscDetuneParams[1], mod.amount * 35);
-      } else if (mod.target === 'osc3.unisonDetune' || mod.target === 'osc3.wtPos') {
-        routeModToParams(oscDetuneParams[2], mod.amount * 35);
+      } else if (oscMatch) {
+        const idx = Number(oscMatch[1]) - 1;
+        const prop = oscMatch[2];
+        if (prop === 'level') routeModToParams(oscGainParams[idx], mod.amount * 0.45);
+        else if (prop === 'pan') routeModToParams(oscPanParams[idx], mod.amount);
+        else if (prop === 'pitchSemis') routeModToParams(oscDetuneParams[idx], mod.amount * 1200);
+        else if (prop === 'warpAmount') routeModToParams(oscFmParams[idx], mod.amount * 450);
+        else if (prop === 'unisonDetune' || prop === 'wtPos') routeModToParams(oscDetuneParams[idx], mod.amount * 35);
       } else if (mod.target === 'master.gain') {
         routeModToParams([voiceOutGain.gain], mod.amount * 0.75);
       }

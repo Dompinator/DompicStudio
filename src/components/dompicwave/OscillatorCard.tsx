@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Pencil } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Pencil, X } from 'lucide-react';
 import {
+  BUILTIN_WAVETABLES,
   CustomWavetableDef,
   DompicModRoute,
   DompicModSourceId,
@@ -16,13 +17,14 @@ import { ModSlider } from './ModSlider';
 import { RotaryKnob } from './RotaryKnob';
 
 interface OscillatorCardProps {
-  index: 0 | 1 | 2;
+  index: number;
   osc: DompicOscParams;
   mods: DompicModRoute[];
   userWavetables: CustomWavetableDef[];
   draggingModSource: DompicModSourceId | null;
   onChange: (patch: Partial<DompicOscParams>) => void;
-  onOpenWaveEditor: (index: 0 | 1 | 2) => void;
+  onRemove?: () => void;
+  onOpenWaveEditor: (index: number) => void;
   onDropModSource: (source: DompicModSourceId, target: DompicModTargetId) => void;
   onRemoveMod: (modId: string) => void;
 }
@@ -38,10 +40,61 @@ const DEST_OPTIONS: Array<{ id: DompicOscDest; label: string }> = [
 const WARP_OPTIONS: Array<{ id: DompicWarpMode; label: string }> = [
   { id: 'none', label: '---' },
   { id: 'sync', label: 'Sync' },
-  { id: 'fm', label: 'FM' },
+  { id: 'fm', label: 'FM Self' },
+  { id: 'fmFromOsc2', label: 'FM B' },
+  { id: 'fmFromOsc3', label: 'FM C' },
+  { id: 'rmFromOsc2', label: 'RM B' },
+  { id: 'rmFromOsc3', label: 'RM C' },
   { id: 'bend', label: 'Bend' },
   { id: 'pwm', label: 'PWM' },
 ];
+
+async function decodeDroppedAudioToWave(file: File): Promise<number[]> {
+  const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const ctx = new AudioCtx();
+  try {
+    const ab = await file.arrayBuffer();
+    const decoded = await ctx.decodeAudioData(ab.slice(0));
+    const ch = decoded.getChannelData(0);
+    const total = ch.length;
+    if (total === 0) return Array(256).fill(0);
+
+    // Find highest-energy segment up to 4096 samples (or full file if shorter)
+    const winLen = Math.min(total, 4096);
+    let bestStart = 0;
+    if (total > winLen) {
+      let bestEnergy = -1;
+      const step = Math.max(1, Math.floor((total - winLen) / 24));
+      for (let s = 0; s <= total - winLen; s += step) {
+        let energy = 0;
+        for (let i = 0; i < winLen; i += 16) {
+          energy += Math.abs(ch[s + i]);
+        }
+        if (energy > bestEnergy) {
+          bestEnergy = energy;
+          bestStart = s;
+        }
+      }
+    }
+
+    const outLen = 256;
+    const raw: number[] = [];
+    let peak = 0.0001;
+    for (let i = 0; i < outLen; i++) {
+      const fIdx = bestStart + (i / outLen) * (winLen - 1);
+      const i0 = Math.floor(fIdx);
+      const i1 = Math.min(total - 1, i0 + 1);
+      const frac = fIdx - i0;
+      const v = ch[i0] * (1 - frac) + ch[i1] * frac;
+      raw.push(v);
+      const abs = Math.abs(v);
+      if (abs > peak) peak = abs;
+    }
+    return raw.map((v) => Math.max(-1, Math.min(1, v / peak)));
+  } finally {
+    void ctx.close().catch(() => {});
+  }
+}
 
 export const OscillatorCard: React.FC<OscillatorCardProps> = ({
   index,
@@ -50,14 +103,17 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
   userWavetables,
   draggingModSource,
   onChange,
+  onRemove,
   onOpenWaveEditor,
   onDropModSource,
   onRemoveMod,
 }) => {
   const { theme } = useDompicWaveUi();
   const [isPitchModOver, setIsPitchModOver] = useState(false);
+  const [isFileOver, setIsFileOver] = useState(false);
+  const [loadingFile, setLoadingFile] = useState(false);
   const oscNum = index + 1;
-  const prefix = `osc${oscNum}` as 'osc1' | 'osc2' | 'osc3';
+  const prefix = `osc${oscNum}`;
   const waveBoxRef = useRef<HTMLDivElement>(null);
   const accent = theme.buttonAccent;
 
@@ -86,10 +142,10 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
   }, [osc]);
 
   const wavetableOptions = useMemo(() => {
-    const opts: Array<{ id: string; name: string; samples?: number[] }> = [
-      { id: 'basic', name: 'Basic Shapes' },
-      { id: 'init', name: 'Init' },
-    ];
+    const opts: Array<{ id: string; name: string; samples?: number[] }> = BUILTIN_WAVETABLES.map((wt) => ({
+      id: wt.id,
+      name: wt.name,
+    }));
     for (const wt of userWavetables) {
       opts.push({ id: wt.id, name: wt.name, samples: wt.samples });
     }
@@ -106,6 +162,7 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
       wavetableId: next.id,
       wavetableName: next.name,
       customWave: next.samples ? [...next.samples] : undefined,
+      audioFileName: undefined,
     });
   };
 
@@ -155,10 +212,11 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
     const startPos = osc.wtPos;
     const onMove = (ev: PointerEvent) => {
       const delta = (startY - ev.clientY) / 90;
+      const keepId = BUILTIN_WAVETABLES.some((b) => b.id === osc.wavetableId)
+        ? osc.wavetableId
+        : 'basic';
       onChange({
-        wavetableId: 'basic',
-        wavetableName: 'Basic Shapes',
-        customWave: undefined,
+        wavetableId: keepId,
         wtPos: Math.max(0, Math.min(1, startPos + delta)),
       });
     };
@@ -170,45 +228,104 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
     window.addEventListener('pointerup', onUp);
   };
 
+  const handleFileDragOver = (e: React.DragEvent) => {
+    if (e.dataTransfer.types.includes('text/dompic-mod')) return;
+    if (e.dataTransfer.types.includes('Files')) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+      if (!isFileOver) setIsFileOver(true);
+    }
+  };
+
+  const handleFileDrop = async (e: React.DragEvent) => {
+    if (e.dataTransfer.types.includes('text/dompic-mod')) return;
+    const file = e.dataTransfer.files?.[0];
+    if (!file) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setIsFileOver(false);
+    setLoadingFile(true);
+    try {
+      const samples = await decodeDroppedAudioToWave(file);
+      const baseName = file.name.replace(/\.[^.]+$/, '').slice(0, 26) || 'Audio Wave';
+      onChange({
+        enabled: true,
+        wavetableId: 'custom',
+        wavetableName: baseName,
+        audioFileName: file.name,
+        customWave: samples,
+      });
+    } catch {
+      // Ignore unreadable non-audio files
+    } finally {
+      setLoadingFile(false);
+    }
+  };
+
   const destLabel = DEST_OPTIONS.find((d) => d.id === osc.destination)?.label ?? 'FILTER 1';
   const warpLabel = WARP_OPTIONS.find((w) => w.id === osc.warpMode)?.label ?? '---';
-  const wtLabel = getOscWavetableLabel(osc);
+  const wtLabel = loadingFile ? 'Decoding...' : getOscWavetableLabel(osc);
 
   return (
     <div
-      className={`rounded-md border flex items-stretch overflow-hidden transition-opacity ${
+      onDragOver={handleFileDragOver}
+      onDragLeave={() => setIsFileOver(false)}
+      onDrop={(e) => void handleFileDrop(e)}
+      className={`h-[126px] shrink-0 rounded-md border flex items-stretch overflow-hidden transition-all ${
         osc.enabled ? 'opacity-100' : 'opacity-60'
       }`}
-      style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
+      style={{
+        backgroundColor: theme.bgSurface,
+        borderColor: isFileOver ? theme.modColor : theme.borderColor,
+        boxShadow: isFileOver ? `0 0 0 2px ${theme.modColor}88` : undefined,
+      }}
     >
       {/* Left Power + Vertical OSC Label Strip */}
-      <button
-        type="button"
-        onClick={() => onChange({ enabled: !osc.enabled })}
+      <div
         className="w-7 shrink-0 border-r flex flex-col items-center justify-between py-2 transition-colors"
         style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
-        title={`Toggle Oscillator ${oscNum}`}
       >
+        <button
+          type="button"
+          onClick={() => onChange({ enabled: !osc.enabled })}
+          title={`Toggle Oscillator ${oscNum}`}
+        >
+          <span
+            className="block w-3 h-3 rounded-full border transition-colors"
+            style={
+              osc.enabled
+                ? {
+                    backgroundColor: accent,
+                    borderColor: '#FFFFFF',
+                    boxShadow: `0 0 8px ${accent}`,
+                  }
+                : {
+                    backgroundColor: theme.bgPrimary,
+                    borderColor: theme.borderColor,
+                  }
+            }
+          />
+        </button>
         <span
-          className="w-3 h-3 rounded-full border transition-colors"
-          style={
-            osc.enabled
-              ? {
-                  backgroundColor: accent,
-                  borderColor: '#FFFFFF',
-                  boxShadow: `0 0 8px ${accent}`,
-                }
-              : {
-                  backgroundColor: theme.bgPrimary,
-                  borderColor: theme.borderColor,
-                }
-          }
-        />
-        <span className="text-[10px] font-bold tracking-widest text-[#94A3B8] [writing-mode:vertical-rl] rotate-180 select-none">
+          onClick={() => onChange({ enabled: !osc.enabled })}
+          className="text-[10px] font-bold tracking-widest text-[#94A3B8] [writing-mode:vertical-rl] rotate-180 select-none cursor-pointer"
+        >
           OSC {oscNum}
         </span>
-        <span className="h-2" />
-      </button>
+        {onRemove ? (
+          <button
+            type="button"
+            onClick={onRemove}
+            className="text-[#64748B] hover:text-[#FCA5A5] p-0.5 rounded"
+            title={`Remove Oscillator ${oscNum}`}
+            aria-label={`Remove Oscillator ${oscNum}`}
+          >
+            <X className="w-3 h-3" />
+          </button>
+        ) : (
+          <span className="h-2" />
+        )}
+      </div>
 
       {/* Left Pitch / Level / Pan / Destination */}
       <div
@@ -391,7 +508,9 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
                 strokeWidth={1.8}
               />
             </svg>
-            <span className="absolute bottom-1 left-1.5 text-[9px] font-mono text-[#64748B]">2D</span>
+            <span className="absolute bottom-1 left-1.5 text-[9px] font-mono text-[#64748B]">
+              {isFileOver ? 'DROP AUDIO' : '2D · DROP WAV'}
+            </span>
             <button
               type="button"
               onPointerDown={(e) => e.stopPropagation()}
@@ -420,14 +539,15 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
           accentColor={accent}
           className="w-3.5 rounded shrink-0"
           formatValue={(v) => `${Math.round(v * 100)}%`}
-          onChange={(wtPos) =>
+          onChange={(wtPos) => {
+            const keepId = BUILTIN_WAVETABLES.some((b) => b.id === osc.wavetableId)
+              ? osc.wavetableId
+              : 'basic';
             onChange({
-              wavetableId: 'basic',
-              wavetableName: 'Basic Shapes',
-              customWave: undefined,
+              wavetableId: keepId,
               wtPos,
-            })
-          }
+            });
+          }}
           modTargetId={wtTargetId}
           activeMods={mods}
           draggingModSource={draggingModSource}

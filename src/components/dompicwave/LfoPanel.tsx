@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, GripVertical } from 'lucide-react';
+import { ChevronLeft, ChevronRight, GripVertical, Plus, X } from 'lucide-react';
 import { dompicModRuntime } from '../../audio/dompicModRuntime';
 import {
   DompicLfoMode,
@@ -17,9 +17,11 @@ import { useDompicWaveUi } from './DompicWaveContext';
 import { RotaryKnob } from './RotaryKnob';
 
 interface LfoPanelProps {
-  lfos: [DompicLfoParams, DompicLfoParams, DompicLfoParams, DompicLfoParams];
+  lfos: DompicLfoParams[];
   rands: [DompicRandParams, DompicRandParams];
-  onChangeLfo: (index: 0 | 1 | 2 | 3, patch: Partial<DompicLfoParams>) => void;
+  onChangeLfo: (index: number, patch: Partial<DompicLfoParams>) => void;
+  onAddLfo: () => void;
+  onRemoveLfo: (index: number) => void;
   onChangeRand: (index: 0 | 1, patch: Partial<DompicRandParams>) => void;
   onStartModDrag: (source: DompicModSourceId) => void;
   onEndModDrag: () => void;
@@ -40,20 +42,34 @@ const LFO_MODES: Array<{ id: DompicLfoMode; label: string }> = [
   { id: 'env', label: 'Envelope' },
 ];
 
-const LFO_TEMPOS: DompicLfoTempo[] = ['1/1', '1/2', '1/4', '1/8', '1/16'];
+const LFO_TEMPOS: DompicLfoTempo[] = [
+  '1/1',
+  '1/2',
+  '1/4',
+  '1/4T',
+  '1/8',
+  '1/8D',
+  '1/8T',
+  '1/16',
+  '1/16T',
+  '1/32',
+];
 
 export const LfoPanel: React.FC<LfoPanelProps> = ({
   lfos,
   rands,
   onChangeLfo,
+  onAddLfo,
+  onRemoveLfo,
   onChangeRand,
   onStartModDrag,
   onEndModDrag,
 }) => {
   const { trackId, params, bpm, theme } = useDompicWaveUi();
-  const [activeIdx, setActiveIdx] = useState<0 | 1 | 2 | 3>(0);
+  const [activeIdx, setActiveIdx] = useState<number>(0);
   const [activeRandIdx, setActiveRandIdx] = useState<0 | 1>(0);
-  const lfo = lfos[activeIdx];
+  const safeIdx = activeIdx < lfos.length ? activeIdx : 0;
+  const lfo = lfos[safeIdx] ?? lfos[0];
   const rand = rands[activeRandIdx] ?? rands[0];
   const lfoDotRef = useRef<SVGCircleElement>(null);
   const lfoCol = theme.envLfoColor;
@@ -218,13 +234,13 @@ export const LfoPanel: React.FC<LfoPanelProps> = ({
         className="rounded-md border flex overflow-hidden flex-1 min-h-0"
         style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
       >
-        {/* Left Vertical LFO 1..4 Switcher + Drag Handles */}
+        {/* Left Vertical LFO 1..N Switcher + Drag Handles */}
         <div
-          className="w-[64px] shrink-0 border-r flex flex-col p-1 gap-1"
+          className="w-[70px] shrink-0 border-r flex flex-col p-1 gap-1 overflow-y-auto daw-scroll"
           style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
         >
-          {([0, 1, 2, 3] as const).map((idx) => {
-            const isActive = activeIdx === idx;
+          {lfos.map((_, idx) => {
+            const isActive = safeIdx === idx;
             const modId = `lfo${idx + 1}` as DompicModSourceId;
             return (
               <div
@@ -236,7 +252,7 @@ export const LfoPanel: React.FC<LfoPanelProps> = ({
                 }}
                 onDragEnd={onEndModDrag}
                 onClick={() => setActiveIdx(idx)}
-                className="flex-1 rounded px-1.5 flex items-center justify-between text-[10px] font-bold cursor-pointer select-none border transition-colors"
+                className="h-7 shrink-0 rounded px-1 flex items-center justify-between text-[10px] font-bold cursor-pointer select-none border transition-colors group"
                 style={
                   isActive
                     ? {
@@ -252,11 +268,40 @@ export const LfoPanel: React.FC<LfoPanelProps> = ({
                 }
                 title={`Click to edit LFO ${idx + 1} · Drag onto any knob to modulate`}
               >
-                <span>LFO {idx + 1}</span>
-                <GripVertical className="w-3 h-3 opacity-70 cursor-grab" />
+                <span className="truncate">LFO{idx + 1}</span>
+                <span className="flex items-center gap-0.5 shrink-0">
+                  {idx >= 4 && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRemoveLfo(idx);
+                        if (safeIdx >= lfos.length - 1) setActiveIdx(Math.max(0, lfos.length - 2));
+                      }}
+                      className="opacity-0 group-hover:opacity-100 text-[#94A3B8] hover:text-[#FCA5A5]"
+                      title={`Remove LFO ${idx + 1}`}
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  )}
+                  <GripVertical className="w-2.5 h-2.5 opacity-70 cursor-grab" />
+                </span>
               </div>
             );
           })}
+          <button
+            type="button"
+            onClick={() => {
+              onAddLfo();
+              setActiveIdx(lfos.length);
+            }}
+            className="h-6 shrink-0 rounded border border-dashed text-[10px] font-bold text-[#94A3B8] hover:text-white flex items-center justify-center gap-0.5 transition-colors"
+            style={{ borderColor: theme.borderColor, backgroundColor: theme.bgPrimary }}
+            title="Add another LFO"
+          >
+            <Plus className="w-3 h-3" />
+            <span>LFO</span>
+          </button>
         </div>
 
         {/* Right LFO Editor Body */}
