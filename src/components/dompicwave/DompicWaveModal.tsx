@@ -717,7 +717,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                 onClick={() =>
                   setExportNotice({
                     title: 'Downloading DompicWAVE.vst3',
-                    detail: 'Unzip and move DompicWAVE.vst3 into C:\\Program Files\\Common Files\\VST3\\. Scan that parent folder in FL Studio with Verify + Rescan checked (do not add DompicWAVE.vst3 itself as a path).',
+                    detail: 'Unzip and put DompicWAVE.vst3 in %LOCALAPPDATA%\\Programs\\Common\\VST3\\ (no admin needed) or Documents\\VST3\\. Add that parent folder in FL Studio Plugin Manager with Verify + Rescan checked.',
                   })
                 }
                 className="h-7 px-2.5 rounded border text-[11px] font-bold flex items-center gap-1.5 text-white transition-opacity hover:opacity-90"
@@ -725,7 +725,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                   backgroundColor: theme.buttonAccent,
                   borderColor: theme.buttonAccent,
                 }}
-                title="Download DompicWAVE.vst3 for Windows (extract into C:\Program Files\Common Files\VST3\ and rescan in FL Studio)"
+                title="Download DompicWAVE.vst3 for Windows (unzip into %LOCALAPPDATA%\Programs\Common\VST3\ — no admin needed)"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>VST3</span>

@@ -1073,6 +1073,9 @@ export default function App() {
 
       for (const track of currentState.tracks) {
         if (track.muted || (anySolo && !track.solo)) continue;
+        const normalToPlay: Array<{ pitch: number; velocity: number; scheduleTime: number; durationSec: number }> = [];
+        const slideToPlay: Array<{ pitch: number; scheduleTime: number; durationSec: number }> = [];
+
         for (const clip of track.clips) {
           const totalClipBeats = getClipTotalBeats(clip);
           const patternLen = Math.max(0.25, clip.lengthBeats);
@@ -1083,16 +1086,37 @@ export default function App() {
               if (relStart >= totalClipBeats - 0.001) continue;
               const noteStart = clip.startBeat + relStart;
               if (noteStart > s.lastScheduledBeat && noteStart <= windowEndBeat && noteStart < loopEnd) {
-                const dedupKey = `${track.id}:${note.pitch}:${Math.round(noteStart * 64)}`;
+                const dedupKey = `${track.id}:${note.slide ? 'S' : 'N'}:${note.pitch}:${Math.round(noteStart * 64)}`;
                 if (firedKeys.has(dedupKey)) continue;
                 firedKeys.add(dedupKey);
                 const scheduleTime = s.anchorTime + (noteStart - s.anchorBeat) * secPerBeat;
                 const maxDurBeats = Math.min(patternLen - note.startBeat, totalClipBeats - relStart);
                 const clippedDurBeats = Math.min(note.durationBeats, Math.max(0.05, maxDurBeats));
-                audioEngine.scheduleNote(track, note.pitch, note.velocity, scheduleTime, clippedDurBeats * secPerBeat);
+                if (note.slide) {
+                  slideToPlay.push({
+                    pitch: note.pitch,
+                    scheduleTime,
+                    durationSec: clippedDurBeats * secPerBeat,
+                  });
+                } else {
+                  normalToPlay.push({
+                    pitch: note.pitch,
+                    velocity: note.velocity,
+                    scheduleTime,
+                    durationSec: clippedDurBeats * secPerBeat,
+                  });
+                }
               }
             }
           }
+        }
+
+        // First trigger non-slide notes, then apply slide glides so voices starting on the same beat also glide cleanly
+        for (const n of normalToPlay) {
+          audioEngine.scheduleNote(track, n.pitch, n.velocity, n.scheduleTime, n.durationSec);
+        }
+        for (const sl of slideToPlay) {
+          audioEngine.scheduleSlideNote(track, sl.pitch, sl.scheduleTime, sl.durationSec);
         }
 
         // Schedule Sound Track audio clips (.mp3, .wav, .ogg, mic recordings)
@@ -1118,13 +1142,14 @@ export default function App() {
             s.anchorBeat < clipEnd
           ) {
             s.firedAudioKeys.add(audioKey);
+            const speed = Math.max(0.25, Math.min(4, aClip.playbackRate ?? 1));
             const offsetIntoClipSec = (s.anchorBeat - clipStart) * secPerBeat;
             const remainingSec = (clipEnd - s.anchorBeat) * secPerBeat;
             audioEngine.scheduleAudioClip(
               track,
               aClip,
               s.anchorTime,
-              aClip.offsetSec + offsetIntoClipSec,
+              aClip.offsetSec + offsetIntoClipSec * speed,
               remainingSec
             );
           }
@@ -1626,13 +1651,66 @@ export default function App() {
           ? t
           : {
               ...t,
-              audioClips: (t.audioClips ?? []).map((c) =>
-                c.id === clipId ? { ...c, lengthBeats: safeLen } : c
-              ),
+              audioClips: (t.audioClips ?? []).map((c) => {
+                if (c.id !== clipId) return c;
+                let fadeIn = Math.max(0, c.fadeInBeats ?? 0);
+                let fadeOut = Math.max(0, c.fadeOutBeats ?? 0);
+                if (fadeIn + fadeOut > safeLen) {
+                  const scale = safeLen / Math.max(0.001, fadeIn + fadeOut);
+                  fadeIn *= scale;
+                  fadeOut *= scale;
+                }
+                return {
+                  ...c,
+                  lengthBeats: safeLen,
+                  ...(c.fadeInBeats !== undefined ? { fadeInBeats: fadeIn } : {}),
+                  ...(c.fadeOutBeats !== undefined ? { fadeOutBeats: fadeOut } : {}),
+                };
+              }),
             }
       ),
     }));
   }, []);
+
+  const handleUpdateAudioClip = useCallback(
+    (trackId: string, clipId: string, patch: Partial<AudioClip>) => {
+      setState((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) =>
+          t.id !== trackId
+            ? t
+            : {
+                ...t,
+                audioClips: (t.audioClips ?? []).map((c) => {
+                  if (c.id !== clipId) return c;
+                  const next: AudioClip = { ...c, ...patch };
+                  const len = Math.max(0.25, next.lengthBeats);
+                  let fadeIn = Math.max(0, next.fadeInBeats ?? 0);
+                  let fadeOut = Math.max(0, next.fadeOutBeats ?? 0);
+                  if (fadeIn + fadeOut > len) {
+                    if (patch.fadeInBeats !== undefined && patch.fadeOutBeats === undefined) {
+                      fadeIn = Math.min(len, fadeIn);
+                      fadeOut = Math.max(0, len - fadeIn);
+                    } else if (patch.fadeOutBeats !== undefined && patch.fadeInBeats === undefined) {
+                      fadeOut = Math.min(len, fadeOut);
+                      fadeIn = Math.max(0, len - fadeOut);
+                    } else {
+                      const scale = len / Math.max(0.001, fadeIn + fadeOut);
+                      fadeIn *= scale;
+                      fadeOut *= scale;
+                    }
+                  }
+                  if (next.fadeInBeats !== undefined) next.fadeInBeats = fadeIn;
+                  if (next.fadeOutBeats !== undefined) next.fadeOutBeats = fadeOut;
+                  next.lengthBeats = len;
+                  return next;
+                }),
+              }
+        ),
+      }));
+    },
+    []
+  );
 
   const handleDeleteAudioClip = useCallback((trackId: string, clipId: string) => {
     setState((prev) => ({
@@ -1740,7 +1818,7 @@ export default function App() {
   }, []);
 
   const handleUpdateTrack = useCallback(
-    (trackId: string, patch: Partial<Pick<Track, 'volume' | 'muted' | 'solo'>>) => {
+    (trackId: string, patch: Partial<Pick<Track, 'volume' | 'pan' | 'muted' | 'solo'>>) => {
       setState((prev) => {
         const tracks = prev.tracks.map((t) => (t.id === trackId ? { ...t, ...patch } : t));
         const updated = tracks.find((t) => t.id === trackId);
@@ -1879,6 +1957,28 @@ export default function App() {
       }),
     }));
   }, []);
+
+  const handleUpdateSidechain = useCallback(
+    (trackId: string, patch: Partial<{ amount: number; releaseMs: number }>) => {
+      setState((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) => {
+          if (t.id !== trackId || !t.sidechain) return t;
+          return {
+            ...t,
+            sidechain: {
+              ...t.sidechain,
+              ...(patch.amount !== undefined ? { amount: Math.max(0, Math.min(1, patch.amount)) } : {}),
+              ...(patch.releaseMs !== undefined
+                ? { releaseMs: Math.max(20, Math.min(800, patch.releaseMs)) }
+                : {}),
+            },
+          };
+        }),
+      }));
+    },
+    []
+  );
 
   const handleOpenVstWindow = useCallback(
     async (trackId: string) => {
@@ -2928,6 +3028,7 @@ export default function App() {
           onDropAudioItem={handleDropAudioItem}
           onMoveAudioClip={handleMoveAudioClip}
           onResizeAudioClip={handleResizeAudioClip}
+          onUpdateAudioClip={handleUpdateAudioClip}
           onDeleteAudioClip={handleDeleteAudioClip}
           onSeekBeat={handleSeekBeat}
           vstLoadStates={vstLoadStates}
@@ -2945,6 +3046,7 @@ export default function App() {
           onSelectTrackAutomationTarget={handleSelectTrackAutomationTarget}
           onConnectSidechain={handleConnectSidechain}
           onDisconnectSidechain={handleDisconnectSidechain}
+          onUpdateSidechain={handleUpdateSidechain}
         />
       </div>
 

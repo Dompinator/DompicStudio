@@ -4,6 +4,7 @@ import { midiToFrequency } from '../utils/music';
 export interface InstrumentVoiceHandle {
   stop: (immediate?: boolean) => void;
   endTime: number;
+  glideToPitch?: (targetPitch: number, slideStartTime: number, slideEndTime: number) => void;
 }
 
 const noiseBufferCache = new WeakMap<BaseAudioContext, AudioBuffer>();
@@ -108,6 +109,7 @@ export function spawnInstrumentVoice(
 
   const stoppableSources: AudioScheduledSourceNode[] = [];
   const allNodes: AudioNode[] = [];
+  const glideEntries: Array<{ param: AudioParam; baseDetune: number }> = [];
 
   const trackNode = <T extends AudioNode>(node: T): T => {
     allNodes.push(node);
@@ -188,9 +190,11 @@ export function spawnInstrumentVoice(
     const osc = ctx.createOscillator();
     osc.type = type;
     osc.frequency.setValueAtTime(Math.max(20, Math.min(18000, hz)), t0);
+    const baseDetune = options?.detune ?? 0;
     if (options?.detune) {
       osc.detune.setValueAtTime(options.detune, t0);
     }
+    glideEntries.push({ param: osc.detune, baseDetune });
 
     const g = trackNode(ctx.createGain());
     g.gain.setValueAtTime(Math.max(0.0001, gainAmt), t0);
@@ -416,6 +420,8 @@ export function spawnInstrumentVoice(
 
       carrier.start(startTime);
       mod.start(startTime);
+      glideEntries.push({ param: carrier.detune, baseDetune: 0 });
+      glideEntries.push({ param: mod.detune, baseDetune: 0 });
       stoppableSources.push(carrier, mod);
       allNodes.push(carrier, mod);
 
@@ -455,6 +461,8 @@ export function spawnInstrumentVoice(
 
       carrier.start(startTime);
       mod.start(startTime);
+      glideEntries.push({ param: carrier.detune, baseDetune: 0 });
+      glideEntries.push({ param: mod.detune, baseDetune: 0 });
       stoppableSources.push(carrier, mod);
       allNodes.push(carrier, mod);
 
@@ -754,6 +762,7 @@ export function spawnInstrumentVoice(
       subOsc.connect(subGain);
       subGain.connect(voiceSum);
       subOsc.start(startTime);
+      glideEntries.push({ param: subOsc.detune, baseDetune: 0 });
       stoppableSources.push(subOsc);
       allNodes.push(subOsc);
 
@@ -888,8 +897,24 @@ export function spawnInstrumentVoice(
   }
 
   let stopped = false;
+  let currentGlideCents = 0;
   return {
     endTime,
+    glideToPitch: (targetPitch: number, slideStartTime: number, slideEndTime: number) => {
+      if (stopped) return;
+      const targetCents = (targetPitch - pitch) * 100;
+      const t0 = Math.max(startTime, slideStartTime);
+      const t1 = Math.max(t0 + 0.005, slideEndTime);
+      for (const entry of glideEntries) {
+        try {
+          entry.param.setValueAtTime(entry.baseDetune + currentGlideCents, t0);
+          entry.param.linearRampToValueAtTime(entry.baseDetune + targetCents, t1);
+        } catch {
+          // Ignore AudioParam edge cases
+        }
+      }
+      currentGlideCents = targetCents;
+    },
     stop: (immediate = false) => {
       if (stopped) return;
       stopped = true;

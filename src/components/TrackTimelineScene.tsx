@@ -27,6 +27,7 @@ import {
   Track,
   TrackFxId,
   VstPluginRef,
+  evaluateAudioFadeGain,
   getClipTotalBeats,
   isClipLooped,
 } from '../types/daw';
@@ -74,7 +75,7 @@ interface TrackTimelineSceneProps {
   onAddExistingVstTrack: (plugin: VstPluginRef) => void;
   onRemoveVstFromLibrary: (pluginId: string) => void;
   onRenameTrack: (trackId: string, name: string) => void;
-  onUpdateTrack: (trackId: string, patch: Partial<Pick<Track, 'volume' | 'muted' | 'solo'>>) => void;
+  onUpdateTrack: (trackId: string, patch: Partial<Pick<Track, 'volume' | 'pan' | 'muted' | 'solo'>>) => void;
   onDeleteTrack: (trackId: string) => void;
   onCreateClipAt: (trackId: string, startBeat: number) => void;
   onMoveClip: (trackId: string, clipId: string, newStartBeat: number, targetTrackId?: string) => void;
@@ -88,6 +89,7 @@ interface TrackTimelineSceneProps {
   onDropAudioItem: (trackId: string | null, item: ExplorerAudioItem, startBeat: number) => void;
   onMoveAudioClip: (trackId: string, clipId: string, newStartBeat: number) => void;
   onResizeAudioClip: (trackId: string, clipId: string, newLengthBeats: number) => void;
+  onUpdateAudioClip?: (trackId: string, clipId: string, patch: Partial<AudioClip>) => void;
   onDeleteAudioClip: (trackId: string, clipId: string) => void;
   onSeekBeat: (beat: number) => void;
   vstLoadStates?: Record<string, { status: 'loading' | 'loaded' | 'error'; error?: string }>;
@@ -103,6 +105,7 @@ interface TrackTimelineSceneProps {
   onSelectTrackAutomationTarget?: (trackId: string, targetId: string) => void;
   onConnectSidechain?: (sourceTrackId: string, targetTrackId: string) => void;
   onDisconnectSidechain?: (trackId: string) => void;
+  onUpdateSidechain?: (trackId: string, patch: Partial<{ amount: number; releaseMs: number }>) => void;
 }
 
 const DEFAULT_BEAT_WIDTH = 36;
@@ -172,7 +175,173 @@ type DragMode =
       startX: number;
       origLengthBeats: number;
       maxLengthBeats: number;
+    }
+  | {
+      type: 'audio-fade-in';
+      trackId: string;
+      clipId: string;
+      startX: number;
+      origFadeBeats: number;
+      clipLengthBeats: number;
+      otherFadeBeats: number;
+    }
+  | {
+      type: 'audio-fade-out';
+      trackId: string;
+      clipId: string;
+      startX: number;
+      origFadeBeats: number;
+      clipLengthBeats: number;
+      otherFadeBeats: number;
+    }
+  | {
+      type: 'audio-fade-in-curve';
+      trackId: string;
+      clipId: string;
+      startY: number;
+      origCurve: number;
+    }
+  | {
+      type: 'audio-fade-out-curve';
+      trackId: string;
+      clipId: string;
+      startY: number;
+      origCurve: number;
     };
+
+const formatPanLabel = (pan: number): string => {
+  const pct = Math.round(pan * 100);
+  if (Math.abs(pct) <= 1) return 'C';
+  return pct < 0 ? `${Math.abs(pct)}% L` : `${pct}% R`;
+};
+
+const formatSidechainDb = (amount: number): string => {
+  const clamped = Math.max(0, Math.min(1, amount));
+  if (clamped <= 0.005) return '0.0 dB';
+  if (clamped >= 0.995) return '-∞ dB';
+  const db = 20 * Math.log10(Math.max(0.0001, 1 - clamped));
+  return `${db.toFixed(1)} dB`;
+};
+
+const polarPt = (cx: number, cy: number, r: number, angleDeg: number) => {
+  const rad = ((angleDeg - 90) * Math.PI) / 180;
+  return { x: cx + r * Math.cos(rad), y: cy + r * Math.sin(rad) };
+};
+
+const describeArc = (cx: number, cy: number, r: number, startAngle: number, endAngle: number) => {
+  const s = Math.min(startAngle, endAngle);
+  const e = Math.max(startAngle, endAngle);
+  if (e - s < 0.5) return '';
+  const start = polarPt(cx, cy, r, e);
+  const end = polarPt(cx, cy, r, s);
+  const large = e - s > 180 ? 1 : 0;
+  return `M ${start.x.toFixed(2)} ${start.y.toFixed(2)} A ${r} ${r} 0 ${large} 0 ${end.x.toFixed(2)} ${end.y.toFixed(2)}`;
+};
+
+const PanKnob: React.FC<{
+  value: number;
+  trackName: string;
+  onChange: (val: number) => void;
+}> = ({ value, trackName, onChange }) => {
+  const clamped = Math.max(-1, Math.min(1, value));
+  const angle = clamped * 135;
+  const cx = 10;
+  const cy = 10;
+  const r = 7.5;
+  const arcPath = describeArc(cx, cy, r, 0, angle);
+  const tip = polarPt(cx, cy, r - 1.5, angle);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const startY = e.clientY;
+    const startVal = clamped;
+
+    const onMove = (ev: PointerEvent) => {
+      const dy = startY - ev.clientY;
+      const sensitivity = ev.shiftKey ? 0.0025 : 0.009;
+      const next = Math.max(-1, Math.min(1, startVal + dy * sensitivity));
+      onChange(Math.abs(next) < 0.03 ? 0 : Number(next.toFixed(2)));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  return (
+    <button
+      type="button"
+      onPointerDown={handlePointerDown}
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        onChange(0);
+      }}
+      className="w-5 h-5 flex items-center justify-center rounded-full hover:bg-[#111317] shrink-0 cursor-ns-resize transition-colors"
+      title={`Pan: ${formatPanLabel(clamped)} (drag up/down · Shift for fine · double-click to center)`}
+      aria-label={`${trackName} pan ${formatPanLabel(clamped)}`}
+    >
+      <svg viewBox="0 0 20 20" className="w-[18px] h-[18px]">
+        <path d={describeArc(cx, cy, r, -135, 135)} fill="none" stroke="#2D333F" strokeWidth="1.8" strokeLinecap="round" />
+        <circle cx={cx} cy={cy} r="5.6" fill="#14171D" stroke="#363D4B" strokeWidth="1" />
+        {arcPath && (
+          <path d={arcPath} fill="none" stroke="#38BDF8" strokeWidth="1.8" strokeLinecap="round" />
+        )}
+        <line
+          x1={cx}
+          y1={cy}
+          x2={tip.x}
+          y2={tip.y}
+          stroke={Math.abs(clamped) < 0.02 ? '#C5CBD6' : '#7DD3FC'}
+          strokeWidth="1.5"
+          strokeLinecap="round"
+        />
+      </svg>
+    </button>
+  );
+};
+
+const AUDIO_BODY_HEIGHT = TRACK_HEIGHT - 12 - 20; // 44px waveform body height
+
+const buildFadeCurvePath = (
+  xStart: number,
+  xEnd: number,
+  curve: number,
+  isFadeIn: boolean
+): { line: string; shade: string; midX: number; midY: number } => {
+  const steps = 18;
+  const pts: Array<{ x: number; y: number }> = [];
+  for (let i = 0; i <= steps; i++) {
+    const u = i / steps;
+    const t = isFadeIn ? u : 1 - u;
+    const g = evaluateAudioFadeGain(t, curve);
+    pts.push({
+      x: xStart + (xEnd - xStart) * u,
+      y: (1 - g) * AUDIO_BODY_HEIGHT,
+    });
+  }
+  const line = pts
+    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+    .join(' ');
+  const shade = isFadeIn
+    ? `M ${xStart.toFixed(1)} 0 L ${xEnd.toFixed(1)} 0 L ${pts
+        .slice()
+        .reverse()
+        .map((p) => `${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+        .join(' L ')} Z`
+    : `M ${xStart.toFixed(1)} 0 L ${xEnd.toFixed(1)} 0 L ${xEnd.toFixed(1)} ${AUDIO_BODY_HEIGHT} L ${pts
+        .slice()
+        .reverse()
+        .map((p) => `${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+        .join(' L ')} Z`;
+  const midX = (xStart + xEnd) * 0.5;
+  const midY = (1 - evaluateAudioFadeGain(0.5, curve)) * AUDIO_BODY_HEIGHT;
+  return { line, shade, midX, midY };
+};
 
 export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   tracks,
@@ -212,6 +381,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   onDropAudioItem,
   onMoveAudioClip,
   onResizeAudioClip,
+  onUpdateAudioClip,
   onDeleteAudioClip,
   onSeekBeat,
   vstLoadStates,
@@ -227,6 +397,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   onSelectTrackAutomationTarget,
   onConnectSidechain,
   onDisconnectSidechain,
+  onUpdateSidechain,
 }) => {
   const [beatWidth, setBeatWidth] = useState(DEFAULT_BEAT_WIDTH);
   const [isPanning, setIsPanning] = useState(false);
@@ -251,11 +422,50 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
     currentY: number;
   } | null>(null);
   const [cableHoverTrackId, setCableHoverTrackId] = useState<string | null>(null);
+  const [sidechainPopover, setSidechainPopover] = useState<{
+    trackId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [audioClipMenu, setAudioClipMenu] = useState<{
+    trackId: string;
+    clipId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const cableMovedRef = useRef(false);
+
+  // Close popovers on Escape or outside click
+  useEffect(() => {
+    if (!sidechainPopover && !audioClipMenu) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSidechainPopover(null);
+        setAudioClipMenu(null);
+      }
+    };
+    const handleDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-floating-popover="true"]')) return;
+      setSidechainPopover(null);
+      setAudioClipMenu(null);
+    };
+    window.addEventListener('keydown', handleKey);
+    window.addEventListener('mousedown', handleDown);
+    return () => {
+      window.removeEventListener('keydown', handleKey);
+      window.removeEventListener('mousedown', handleDown);
+    };
+  }, [sidechainPopover, audioClipMenu]);
 
   useEffect(() => {
     if (!cableDrag) return;
 
     const handleMouseMove = (e: MouseEvent) => {
+      const dist = Math.hypot(e.clientX - cableDrag.startX, e.clientY - cableDrag.startY);
+      if (dist >= 5) {
+        cableMovedRef.current = true;
+      }
       setCableDrag((prev) => (prev ? { ...prev, currentX: e.clientX, currentY: e.clientY } : null));
       const el = document.elementFromPoint(e.clientX, e.clientY);
       const trackRow = el?.closest('[data-drop-track-id]');
@@ -268,13 +478,30 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
     };
 
     const handleMouseUp = (e: MouseEvent) => {
+      const didMove = cableMovedRef.current;
       const el = document.elementFromPoint(e.clientX, e.clientY);
       const trackRow = el?.closest('[data-drop-track-id]');
       const trId = trackRow?.getAttribute('data-drop-track-id');
-      if (trId && trId !== cableDrag.sourceTrackId) {
+      if (didMove && trId && trId !== cableDrag.sourceTrackId) {
         // Track A (cableDrag.sourceTrackId) is ducked by Track B (trId)
         onConnectSidechain?.(cableDrag.sourceTrackId, trId);
+        setSidechainPopover(null);
+      } else if (!didMove) {
+        const srcTrack = tracksRef.current.find((t) => t.id === cableDrag.sourceTrackId);
+        if (srcTrack?.sidechain?.sourceTrackId) {
+          setAudioClipMenu(null);
+          setSidechainPopover((cur) =>
+            cur?.trackId === srcTrack.id
+              ? null
+              : {
+                  trackId: srcTrack.id,
+                  x: Math.max(8, Math.min(window.innerWidth - 236, cableDrag.startX - 24)),
+                  y: Math.max(8, Math.min(window.innerHeight - 178, cableDrag.startY + 14)),
+                }
+          );
+        }
       }
+      cableMovedRef.current = false;
       setCableDrag(null);
       setCableHoverTrackId(null);
     };
@@ -549,7 +776,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
     if (!dragState) return;
 
     const handleMove = (e: PointerEvent) => {
-      const deltaPx = e.clientX - dragState.startX;
+      const deltaPx = 'startX' in dragState ? e.clientX - dragState.startX : 0;
       const deltaBeatsRaw = deltaPx / beatWidth;
       const gridStep = snapBeats >= 4 ? 1 : snapBeats;
 
@@ -689,6 +916,37 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
           clipId: dragState.clipId,
           text: `${formatBarLength(snappedLen)}`,
         });
+      } else if (dragState.type === 'audio-fade-in') {
+        const maxFade = Math.max(0, dragState.clipLengthBeats - dragState.otherFadeBeats);
+        const rawFade = dragState.origFadeBeats + deltaBeatsRaw;
+        const nextFade = Math.max(0, Math.min(maxFade, e.shiftKey ? rawFade : Math.round(rawFade * 8) / 8));
+        onUpdateAudioClip?.(dragState.trackId, dragState.clipId, { fadeInBeats: nextFade });
+        setDragHint({
+          clipId: dragState.clipId,
+          text: nextFade <= 0.01 ? 'Fade In: Off' : `Fade In: ${nextFade.toFixed(2)} b`,
+        });
+      } else if (dragState.type === 'audio-fade-out') {
+        const maxFade = Math.max(0, dragState.clipLengthBeats - dragState.otherFadeBeats);
+        const rawFade = dragState.origFadeBeats - deltaBeatsRaw;
+        const nextFade = Math.max(0, Math.min(maxFade, e.shiftKey ? rawFade : Math.round(rawFade * 8) / 8));
+        onUpdateAudioClip?.(dragState.trackId, dragState.clipId, { fadeOutBeats: nextFade });
+        setDragHint({
+          clipId: dragState.clipId,
+          text: nextFade <= 0.01 ? 'Fade Out: Off' : `Fade Out: ${nextFade.toFixed(2)} b`,
+        });
+      } else if (dragState.type === 'audio-fade-in-curve' || dragState.type === 'audio-fade-out-curve') {
+        const dy = dragState.startY - e.clientY;
+        const nextCurve = Math.max(-1, Math.min(1, dragState.origCurve + dy / 28));
+        const rounded = Math.abs(nextCurve) < 0.04 ? 0 : Number(nextCurve.toFixed(2));
+        if (dragState.type === 'audio-fade-in-curve') {
+          onUpdateAudioClip?.(dragState.trackId, dragState.clipId, { fadeInCurve: rounded });
+        } else {
+          onUpdateAudioClip?.(dragState.trackId, dragState.clipId, { fadeOutCurve: rounded });
+        }
+        setDragHint({
+          clipId: dragState.clipId,
+          text: rounded === 0 ? 'Curve: Straight' : rounded > 0 ? `Curve: Smooth +${Math.round(rounded * 100)}%` : `Curve: Fast ${Math.round(rounded * 100)}%`,
+        });
       }
     };
 
@@ -717,6 +975,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
     onLoopResizeClip,
     onMoveAudioClip,
     onResizeAudioClip,
+    onUpdateAudioClip,
   ]);
 
   // Shift + mouse drag marquee box selection across tracks (selects multiple MIDI sections)
@@ -927,7 +1186,8 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
 
   const renderAudioWaveform = (clip: AudioClip, color: string) => {
     const peaks = clip.peaks.length > 0 ? clip.peaks : [0.2, 0.5, 0.3, 0.6];
-    const fullBeats = Math.max(0.25, clip.durationSec * (bpm / 60));
+    const speed = Math.max(0.25, Math.min(4, clip.playbackRate ?? 1));
+    const fullBeats = Math.max(0.25, (clip.durationSec / speed) * (bpm / 60));
     const visibleFraction = Math.max(0.05, Math.min(1, clip.lengthBeats / fullBeats));
     const visibleCount = Math.max(4, Math.ceil(peaks.length * visibleFraction));
     const slice = peaks.slice(0, visibleCount);
@@ -1384,12 +1644,22 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                       </div>
 
                       <div className="flex items-center gap-1 flex-1 min-w-0 justify-end" onClick={(e) => e.stopPropagation()}>
-                        {/* User Request: cable button to the left of the volume sign. Drag a cable from one track to another to sidechain duck it */}
+                        {/* Track Pan knob placed to the left of the Sidechain button */}
+                        <PanKnob
+                          value={track.pan ?? 0}
+                          trackName={track.name}
+                          onChange={(nextPan) => onUpdateTrack(track.id, { pan: nextPan })}
+                        />
+
+                        {/* Sidechain cable button: drag to patch/reconnect, click while sidechained to adjust Impact % / dB */}
                         <button
                           type="button"
                           data-cable-track-id={track.id}
+                          data-floating-popover="true"
                           onMouseDown={(e) => {
+                            if (e.button !== 0) return;
                             e.stopPropagation();
+                            cableMovedRef.current = false;
                             const rect = e.currentTarget.getBoundingClientRect();
                             setCableDrag({
                               sourceTrackId: track.id,
@@ -1398,12 +1668,6 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                               currentX: e.clientX,
                               currentY: e.clientY,
                             });
-                          }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (track.sidechain?.sourceTrackId) {
-                              onDisconnectSidechain?.(track.id);
-                            }
                           }}
                           className={`w-4 h-4 rounded flex items-center justify-center transition-all shrink-0 relative z-30 ${
                             track.sidechain?.sourceTrackId
@@ -1418,7 +1682,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                           }`}
                           title={
                             track.sidechain?.sourceTrackId
-                              ? `Sidechained to "${tracks.find((t) => t.id === track.sidechain?.sourceTrackId)?.name || 'Source'}". Click to disconnect, or drag cable to reconnect.`
+                              ? `Sidechained to "${tracks.find((t) => t.id === track.sidechain?.sourceTrackId)?.name || 'Source'}" (${Math.round(track.sidechain.amount * 100)}% / ${formatSidechainDb(track.sidechain.amount)}). Click to adjust Impact, or drag to reconnect.`
                               : isSidechainSource
                               ? 'Sending sidechain trigger to another track. Drag to also duck this track from another.'
                               : 'Sidechain Cable: Drag cable to another track so this track ducks when the other plays!'
@@ -1433,7 +1697,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                         ) : (
                           <Volume2 className="w-3 h-3 text-[#8E96A4] shrink-0" />
                         )}
-                        <div className="relative flex items-center w-16 h-5 shrink-0">
+                        <div className="relative flex items-center w-14 h-5 shrink-0">
                           <input
                             type="range"
                             min={0}
@@ -1441,7 +1705,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                             step={0.01}
                             value={track.volume}
                             onChange={(e) => onUpdateTrack(track.id, { volume: Number(e.target.value) })}
-                            className="studio-slider w-16 relative z-10"
+                            className="studio-slider w-14 relative z-10"
                             aria-label={`${track.name} volume`}
                           />
                           {hasVolMod && (
@@ -2116,9 +2380,31 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
 
                     {/* Sound Track Audio Clips (.mp3, .wav, .ogg, mic recordings) */}
                     {audioClips.map((clip) => {
+                      const speed = Math.max(0.25, Math.min(4, clip.playbackRate ?? 1));
                       const widthPx = Math.max(18, clip.lengthBeats * beatWidth);
-                      const maxLenBeats = Math.max(0.5, clip.durationSec * (bpm / 60));
+                      const maxLenBeats = Math.max(0.25, (clip.durationSec / speed) * (bpm / 60));
                       const hint = dragHint?.clipId === clip.id ? dragHint.text : null;
+
+                      const fadeInBeats = Math.max(0, Math.min(clip.lengthBeats, clip.fadeInBeats ?? 0));
+                      const fadeOutBeats = Math.max(0, Math.min(clip.lengthBeats - fadeInBeats, clip.fadeOutBeats ?? 0));
+                      const fadeInCurve = Math.max(-1, Math.min(1, clip.fadeInCurve ?? 0));
+                      const fadeOutCurve = Math.max(-1, Math.min(1, clip.fadeOutCurve ?? 0));
+                      const fadeInPx = Math.min(widthPx, fadeInBeats * beatWidth);
+                      const fadeOutPx = Math.min(widthPx - fadeInPx, fadeOutBeats * beatWidth);
+
+                      const fadeInGeo = fadeInPx > 1 ? buildFadeCurvePath(0, fadeInPx, fadeInCurve, true) : null;
+                      const fadeOutGeo = fadeOutPx > 1 ? buildFadeCurvePath(widthPx - fadeOutPx, widthPx, fadeOutCurve, false) : null;
+
+                      const gainDb = clip.gainDb ?? 0;
+                      const transpose = clip.transposeSemis ?? 0;
+                      const badges: string[] = [];
+                      if (Math.abs(gainDb) >= 0.05) badges.push(`${gainDb > 0 ? '+' : ''}${gainDb.toFixed(1)}dB`);
+                      if (transpose !== 0) badges.push(`${transpose > 0 ? '+' : ''}${transpose}st`);
+                      if (Math.abs(speed - 1) >= 0.01) badges.push(`${speed.toFixed(2)}x`);
+                      const clipLabel =
+                        badges.length > 0
+                          ? `${clip.name} · ${badges.join(' ')}`
+                          : `${clip.name} · ${formatAudioDuration(clip.durationSec / speed)}`;
 
                       return (
                         <div
@@ -2128,9 +2414,21 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                             e.stopPropagation();
                             onSelectTrack(track.id);
                           }}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            onSelectTrack(track.id);
+                            setSidechainPopover(null);
+                            setAudioClipMenu({
+                              trackId: track.id,
+                              clipId: clip.id,
+                              x: Math.max(8, Math.min(window.innerWidth - 264, e.clientX)),
+                              y: Math.max(8, Math.min(window.innerHeight - 252, e.clientY)),
+                            });
+                          }}
                           onPointerDown={(e) => {
                             if (e.button !== 0) return;
-                            if ((e.target as HTMLElement).closest('[data-resize], button')) return;
+                            if ((e.target as HTMLElement).closest('[data-resize], [data-fade-handle], button')) return;
                             e.stopPropagation();
                             onSelectTrack(track.id);
                             setDragState({
@@ -2147,13 +2445,14 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                             width: widthPx,
                             backgroundColor: `${track.color}26`,
                           }}
+                          title="Drag to move · Drag top corners to fade in/out · Right-click for Gain (dB), Transpose & Speed"
                         >
                           <div
                             className="h-5 px-2 flex items-center justify-between gap-1 text-[11px] font-medium text-[#111317] relative z-10"
                             style={{ backgroundColor: track.color }}
                           >
                             <span className="truncate leading-none">
-                              {hint ?? `${clip.name} · ${formatAudioDuration(clip.durationSec)}`}
+                              {hint ?? clipLabel}
                             </span>
                             <button
                               type="button"
@@ -2170,6 +2469,150 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                           </div>
 
                           {renderAudioWaveform(clip, track.color)}
+
+                          {/* FL Studio–style Fade In / Fade Out Overlays */}
+                          {(fadeInGeo || fadeOutGeo) && (
+                            <svg
+                              viewBox={`0 0 ${Math.max(1, widthPx)} ${AUDIO_BODY_HEIGHT}`}
+                              preserveAspectRatio="none"
+                              className="absolute inset-x-0 top-5 bottom-0 w-full h-[calc(100%-20px)] pointer-events-none z-10"
+                            >
+                              {fadeInGeo && (
+                                <>
+                                  <path d={fadeInGeo.shade} fill="rgba(10,12,16,0.58)" />
+                                  <path
+                                    d={fadeInGeo.line}
+                                    fill="none"
+                                    stroke="#ECEEF2"
+                                    strokeWidth="1.4"
+                                    strokeOpacity="0.9"
+                                  />
+                                </>
+                              )}
+                              {fadeOutGeo && (
+                                <>
+                                  <path d={fadeOutGeo.shade} fill="rgba(10,12,16,0.58)" />
+                                  <path
+                                    d={fadeOutGeo.line}
+                                    fill="none"
+                                    stroke="#ECEEF2"
+                                    strokeWidth="1.4"
+                                    strokeOpacity="0.9"
+                                  />
+                                </>
+                              )}
+                            </svg>
+                          )}
+
+                          {/* Fade In top-left corner drag handle */}
+                          <div
+                            data-fade-handle="in"
+                            onPointerDown={(e) => {
+                              if (e.button !== 0) return;
+                              e.stopPropagation();
+                              setDragState({
+                                type: 'audio-fade-in',
+                                trackId: track.id,
+                                clipId: clip.id,
+                                startX: e.clientX,
+                                origFadeBeats: fadeInBeats,
+                                clipLengthBeats: clip.lengthBeats,
+                                otherFadeBeats: fadeOutBeats,
+                              });
+                            }}
+                            className={`absolute top-5 w-2.5 h-2.5 -ml-[1px] z-20 cursor-ew-resize transition-opacity ${
+                              fadeInPx > 2 ? 'opacity-90' : 'opacity-0 group-hover/clip:opacity-85'
+                            }`}
+                            style={{ left: Math.min(Math.max(0, widthPx - 8), fadeInPx) }}
+                            title="Drag right for Fade In (hold Shift for fine)"
+                          >
+                            <svg viewBox="0 0 10 10" className="w-2.5 h-2.5 drop-shadow">
+                              <polygon points="0,0 10,0 0,10" fill="#ECEEF2" />
+                            </svg>
+                          </div>
+
+                          {/* Fade In midpoint circle tension handle */}
+                          {fadeInGeo && fadeInPx >= 14 && (
+                            <div
+                              data-fade-handle="in-curve"
+                              onPointerDown={(e) => {
+                                if (e.button !== 0) return;
+                                e.stopPropagation();
+                                setDragState({
+                                  type: 'audio-fade-in-curve',
+                                  trackId: track.id,
+                                  clipId: clip.id,
+                                  startY: e.clientY,
+                                  origCurve: fadeInCurve,
+                                });
+                              }}
+                              onDoubleClick={(e) => {
+                                e.stopPropagation();
+                                onUpdateAudioClip?.(track.id, clip.id, { fadeInCurve: 0 });
+                              }}
+                              className="absolute w-2.5 h-2.5 rounded-full bg-[#ECEEF2] border border-[#111317] shadow cursor-ns-resize z-30 -translate-x-1/2 -translate-y-1/2 hover:scale-125 hover:bg-[#E88D3F] transition-transform"
+                              style={{
+                                left: fadeInGeo.midX,
+                                top: `calc(20px + ${((fadeInGeo.midY / AUDIO_BODY_HEIGHT) * 100).toFixed(2)}% * ((100% - 20px) / 100%))`,
+                              }}
+                              title="Drag up/down to bend Fade In curve (smooth / straight · double-click to reset)"
+                            />
+                          )}
+
+                          {/* Fade Out top-right corner drag handle */}
+                          <div
+                            data-fade-handle="out"
+                            onPointerDown={(e) => {
+                              if (e.button !== 0) return;
+                              e.stopPropagation();
+                              setDragState({
+                                type: 'audio-fade-out',
+                                trackId: track.id,
+                                clipId: clip.id,
+                                startX: e.clientX,
+                                origFadeBeats: fadeOutBeats,
+                                clipLengthBeats: clip.lengthBeats,
+                                otherFadeBeats: fadeInBeats,
+                              });
+                            }}
+                            className={`absolute top-5 w-2.5 h-2.5 -mr-[1px] z-20 cursor-ew-resize transition-opacity ${
+                              fadeOutPx > 2 ? 'opacity-90' : 'opacity-0 group-hover/clip:opacity-85'
+                            }`}
+                            style={{ right: Math.min(Math.max(0, widthPx - 8), fadeOutPx) }}
+                            title="Drag left for Fade Out (hold Shift for fine)"
+                          >
+                            <svg viewBox="0 0 10 10" className="w-2.5 h-2.5 drop-shadow">
+                              <polygon points="0,0 10,0 10,10" fill="#ECEEF2" />
+                            </svg>
+                          </div>
+
+                          {/* Fade Out midpoint circle tension handle */}
+                          {fadeOutGeo && fadeOutPx >= 14 && (
+                            <div
+                              data-fade-handle="out-curve"
+                              onPointerDown={(e) => {
+                                if (e.button !== 0) return;
+                                e.stopPropagation();
+                                setDragState({
+                                  type: 'audio-fade-out-curve',
+                                  trackId: track.id,
+                                  clipId: clip.id,
+                                  startY: e.clientY,
+                                  origCurve: fadeOutCurve,
+                                });
+                              }}
+                              onDoubleClick={(e) => {
+                                e.stopPropagation();
+                                onUpdateAudioClip?.(track.id, clip.id, { fadeOutCurve: 0 });
+                              }}
+                              className="absolute w-2.5 h-2.5 rounded-full bg-[#ECEEF2] border border-[#111317] shadow cursor-ns-resize z-30 -translate-x-1/2 -translate-y-1/2 hover:scale-125 hover:bg-[#E88D3F] transition-transform"
+                              style={{
+                                left: fadeOutGeo.midX,
+                                top: `calc(20px + ${((fadeOutGeo.midY / AUDIO_BODY_HEIGHT) * 100).toFixed(2)}% * ((100% - 20px) / 100%))`,
+                              }}
+                              title="Drag up/down to bend Fade Out curve (smooth / straight · double-click to reset)"
+                            />
+                          )}
 
                           {/* Right trim handle */}
                           <div
@@ -2311,6 +2754,245 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
           })()}
         </svg>
       )}
+
+      {/* Sidechain Impact Popover (opened by clicking a sidechained Zap button) */}
+      {sidechainPopover && (() => {
+        const duckedTrack = tracks.find((t) => t.id === sidechainPopover.trackId);
+        const sc = duckedTrack?.sidechain;
+        if (!duckedTrack || !sc?.sourceTrackId) return null;
+        const srcTrack = tracks.find((t) => t.id === sc.sourceTrackId);
+        const amountPct = Math.round(sc.amount * 100);
+        return (
+          <div
+            data-floating-popover="true"
+            className="fixed z-50 w-56 rounded-lg bg-[#1A1E26] border border-[#323A49] shadow-2xl p-3 text-xs text-[#ECEEF2]"
+            style={{ left: sidechainPopover.x, top: sidechainPopover.y }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <div className="min-w-0">
+                <div className="font-semibold text-[11px] text-[#38BDF8] leading-tight">Sidechain Impact</div>
+                <div className="text-[10px] text-[#8E96A4] truncate">
+                  From {srcTrack?.name ?? 'Source'} → {duckedTrack.name}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSidechainPopover(null)}
+                className="w-5 h-5 rounded flex items-center justify-center text-[#8E96A4] hover:text-[#ECEEF2] hover:bg-[#272D39]"
+                aria-label="Close sidechain popup"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5">
+              <div>
+                <div className="flex items-center justify-between text-[11px] mb-1">
+                  <span className="text-[#C5CBD6]">Impact</span>
+                  <span className="font-mono text-[#7DD3FC] tabular-nums">
+                    {amountPct}% · {formatSidechainDb(sc.amount)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={sc.amount}
+                  onChange={(e) => onUpdateSidechain?.(duckedTrack.id, { amount: Number(e.target.value) })}
+                  className="studio-slider w-full"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between text-[11px] mb-1">
+                  <span className="text-[#C5CBD6]">Release</span>
+                  <span className="font-mono text-[#C5CBD6] tabular-nums">{Math.round(sc.releaseMs)} ms</span>
+                </div>
+                <input
+                  type="range"
+                  min={20}
+                  max={800}
+                  step={5}
+                  value={sc.releaseMs}
+                  onChange={(e) => onUpdateSidechain?.(duckedTrack.id, { releaseMs: Number(e.target.value) })}
+                  className="studio-slider w-full"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onDisconnectSidechain?.(duckedTrack.id);
+                  setSidechainPopover(null);
+                }}
+                className="w-full h-7 rounded bg-[#272D39] hover:bg-[#DC2626]/25 border border-[#363E4E] hover:border-[#EF4444]/60 text-[11px] font-medium text-[#FCA5A5] transition-colors"
+              >
+                Disconnect Sidechain
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Audio Clip Right-Click Popover (Gain dB, Transpose, Speed) */}
+      {audioClipMenu && (() => {
+        const track = tracks.find((t) => t.id === audioClipMenu.trackId);
+        const clip = track?.audioClips?.find((c) => c.id === audioClipMenu.clipId);
+        if (!track || !clip) return null;
+        const gainDb = clip.gainDb ?? 0;
+        const transpose = clip.transposeSemis ?? 0;
+        const speed = Math.max(0.25, Math.min(4, clip.playbackRate ?? 1));
+
+        return (
+          <div
+            data-floating-popover="true"
+            className="fixed z-50 w-64 rounded-lg bg-[#1A1E26] border border-[#323A49] shadow-2xl p-3 text-xs text-[#ECEEF2]"
+            style={{ left: audioClipMenu.x, top: audioClipMenu.y }}
+            onClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="min-w-0">
+                <div className="font-semibold text-[11px] truncate" style={{ color: track.color }}>
+                  {clip.name}
+                </div>
+                <div className="text-[10px] text-[#8E96A4]">Audio Clip Settings</div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const prevSpeed = Math.max(0.25, Math.min(4, clip.playbackRate ?? 1));
+                    onUpdateAudioClip?.(track.id, clip.id, {
+                      gainDb: 0,
+                      transposeSemis: 0,
+                      playbackRate: 1,
+                      lengthBeats: Math.max(0.25, clip.lengthBeats * prevSpeed),
+                    });
+                  }}
+                  className="text-[10px] px-1.5 py-0.5 rounded bg-[#252B36] text-[#C5CBD6] hover:text-[#ECEEF2]"
+                  title="Reset Gain, Transpose & Speed"
+                >
+                  Reset
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAudioClipMenu(null)}
+                  className="w-5 h-5 rounded flex items-center justify-center text-[#8E96A4] hover:text-[#ECEEF2] hover:bg-[#272D39]"
+                  aria-label="Close clip settings"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              {/* Gain (dB) */}
+              <div>
+                <div className="flex items-center justify-between text-[11px] mb-1">
+                  <button
+                    type="button"
+                    onClick={() => onUpdateAudioClip?.(track.id, clip.id, { gainDb: 0 })}
+                    className="text-[#C5CBD6] hover:text-[#E88D3F] transition-colors"
+                    title="Click to reset to 0.0 dB"
+                  >
+                    Gain (dB)
+                  </button>
+                  <span className="font-mono text-[#ECEEF2] tabular-nums">
+                    {gainDb > 0 ? `+${gainDb.toFixed(1)}` : gainDb.toFixed(1)} dB
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={-24}
+                  max={12}
+                  step={0.5}
+                  value={gainDb}
+                  onChange={(e) => onUpdateAudioClip?.(track.id, clip.id, { gainDb: Number(e.target.value) })}
+                  className="studio-slider w-full"
+                />
+              </div>
+
+              {/* Transpose (semitones) */}
+              <div>
+                <div className="flex items-center justify-between text-[11px] mb-1">
+                  <button
+                    type="button"
+                    onClick={() => onUpdateAudioClip?.(track.id, clip.id, { transposeSemis: 0 })}
+                    className="text-[#C5CBD6] hover:text-[#E88D3F] transition-colors"
+                    title="Click to reset to 0 st"
+                  >
+                    Transpose
+                  </button>
+                  <span className="font-mono text-[#ECEEF2] tabular-nums">
+                    {transpose > 0 ? `+${transpose}` : transpose} st
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={-24}
+                  max={24}
+                  step={1}
+                  value={transpose}
+                  onChange={(e) => onUpdateAudioClip?.(track.id, clip.id, { transposeSemis: Number(e.target.value) })}
+                  className="studio-slider w-full"
+                />
+              </div>
+
+              {/* Speed (playbackRate) */}
+              <div>
+                <div className="flex items-center justify-between text-[11px] mb-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateAudioClip?.(track.id, clip.id, {
+                        playbackRate: 1,
+                        lengthBeats: Math.max(0.25, clip.lengthBeats * speed),
+                      })
+                    }
+                    className="text-[#C5CBD6] hover:text-[#E88D3F] transition-colors"
+                    title="Click to reset to 1.00x"
+                  >
+                    Speed
+                  </button>
+                  <span className="font-mono text-[#ECEEF2] tabular-nums">{speed.toFixed(2)}×</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.25}
+                  max={4}
+                  step={0.05}
+                  value={speed}
+                  onChange={(e) => {
+                    const nextSpeed = Math.max(0.25, Math.min(4, Number(e.target.value)));
+                    const ratio = speed / nextSpeed;
+                    onUpdateAudioClip?.(track.id, clip.id, {
+                      playbackRate: nextSpeed,
+                      lengthBeats: Math.max(0.25, clip.lengthBeats * ratio),
+                    });
+                  }}
+                  className="studio-slider w-full"
+                />
+              </div>
+
+              <div className="pt-1 border-t border-[#282E3A]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeleteAudioClip(track.id, clip.id);
+                    setAudioClipMenu(null);
+                  }}
+                  className="w-full h-7 rounded bg-[#272D39] hover:bg-[#DC2626]/25 border border-[#363E4E] hover:border-[#EF4444]/60 text-[11px] font-medium text-[#FCA5A5] transition-colors"
+                >
+                  Delete Clip
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </section>
   );
 };

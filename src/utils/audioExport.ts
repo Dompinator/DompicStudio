@@ -14,6 +14,7 @@ import {
   getClipTotalBeats,
   getTrackDompicWaveParams,
   getTrackFxParams,
+  evaluateAudioFadeGain,
 } from '../types/daw';
 import { midiToFrequency } from './music';
 
@@ -322,10 +323,23 @@ export async function exportProjectToAudioFile(
   for (const track of activeTracks) {
     const trackFxParams = getTrackFxParams(track);
 
-    // Track output gain for volume automation and sidechain ducking
+    // Track output gain + stereo panner for volume/pan automation and sidechain ducking
     const trackOutputGain = offline.createGain();
     trackOutputGain.gain.setValueAtTime(Math.max(0, Math.min(1, track.volume)), 0);
-    trackOutputGain.connect(compressor);
+    const trackPanner = offline.createStereoPanner();
+    trackPanner.pan.setValueAtTime(Math.max(-1, Math.min(1, track.pan ?? 0)), 0);
+    trackOutputGain.connect(trackPanner);
+    trackPanner.connect(compressor);
+
+    const panPoints = track.automation?.lanes?.['pan'];
+    if (panPoints && panPoints.length > 0) {
+      const sortedPan = [...panPoints].sort((a, b) => a.beat - b.beat);
+      trackPanner.pan.setValueAtTime(Math.max(-1, Math.min(1, sortedPan[0].value * 2 - 1)), 0);
+      for (const pt of sortedPan) {
+        const ptTime = Math.max(0, Math.min(durationSec, pt.beat * secPerBeat));
+        trackPanner.pan.linearRampToValueAtTime(Math.max(-1, Math.min(1, pt.value * 2 - 1)), ptTime);
+      }
+    }
 
     // 1. Schedule Volume Automation
     const volPoints = track.automation?.lanes?.['volume'];
@@ -487,6 +501,12 @@ export async function exportProjectToAudioFile(
     if (track.kind === 'dompicwave') {
       const dwParams = getTrackDompicWaveParams(track);
       const fxBus = new DompicWaveFxBus(offline, trackFxBus.input, dwParams.fx, state.bpm, dwParams.masterGain, dwParams);
+      const spawnedVoices: Array<{
+        startTime: number;
+        endTime: number;
+        voice: ReturnType<typeof spawnDompicWaveVoice>;
+      }> = [];
+      const pendingSlides: Array<{ pitch: number; startTime: number; durSec: number }> = [];
       for (const clip of track.clips) {
         const totalClipBeats = getClipTotalBeats(clip);
         const patternLen = Math.max(0.25, clip.lengthBeats);
@@ -498,7 +518,11 @@ export async function exportProjectToAudioFile(
             const startTime = Math.max(0, (clip.startBeat + relStart) * secPerBeat);
             const maxDurBeats = Math.min(patternLen - note.startBeat, totalClipBeats - relStart);
             const durSec = Math.max(0.05, Math.min(note.durationBeats, maxDurBeats) * secPerBeat);
-            spawnDompicWaveVoice(
+            if (note.slide) {
+              pendingSlides.push({ pitch: note.pitch, startTime, durSec });
+              continue;
+            }
+            const voice = spawnDompicWaveVoice(
               offline,
               fxBus.input,
               dwParams,
@@ -509,6 +533,14 @@ export async function exportProjectToAudioFile(
               startTime,
               durSec
             );
+            spawnedVoices.push({ startTime, endTime: voice.endTime, voice });
+          }
+        }
+      }
+      for (const slide of pendingSlides.sort((a, b) => a.startTime - b.startTime)) {
+        for (const v of spawnedVoices) {
+          if (v.startTime <= slide.startTime + 0.02 && v.endTime > slide.startTime) {
+            v.voice.glideToPitch?.(slide.pitch, slide.startTime, slide.startTime + slide.durSec);
           }
         }
       }
@@ -516,6 +548,12 @@ export async function exportProjectToAudioFile(
     }
 
     if (track.kind === 'instrument') {
+      const spawnedVoices: Array<{
+        startTime: number;
+        endTime: number;
+        voice: ReturnType<typeof spawnInstrumentVoice>;
+      }> = [];
+      const pendingSlides: Array<{ pitch: number; startTime: number; durSec: number }> = [];
       for (const clip of track.clips) {
         const totalClipBeats = getClipTotalBeats(clip);
         const patternLen = Math.max(0.25, clip.lengthBeats);
@@ -527,7 +565,11 @@ export async function exportProjectToAudioFile(
             const startTime = Math.max(0, (clip.startBeat + relStart) * secPerBeat);
             const maxDurBeats = Math.min(patternLen - note.startBeat, totalClipBeats - relStart);
             const durSec = Math.max(0.05, Math.min(note.durationBeats, maxDurBeats) * secPerBeat);
-            scheduleOfflinePianoNote(
+            if (note.slide) {
+              pendingSlides.push({ pitch: note.pitch, startTime, durSec });
+              continue;
+            }
+            const voice = spawnInstrumentVoice(
               offline,
               trackFxBus.input,
               reverbNode,
@@ -538,6 +580,14 @@ export async function exportProjectToAudioFile(
               startTime,
               durSec
             );
+            spawnedVoices.push({ startTime, endTime: voice.endTime, voice });
+          }
+        }
+      }
+      for (const slide of pendingSlides.sort((a, b) => a.startTime - b.startTime)) {
+        for (const v of spawnedVoices) {
+          if (v.startTime <= slide.startTime + 0.02 && v.endTime > slide.startTime) {
+            v.voice.glideToPitch?.(slide.pitch, slide.startTime, slide.startTime + slide.durSec);
           }
         }
       }
@@ -546,17 +596,49 @@ export async function exportProjectToAudioFile(
     for (const aClip of track.audioClips ?? []) {
       const buffer = await getDecodedAudioBuffer(aClip.audioAssetId);
       if (!buffer) continue;
+      const speed = Math.max(0.25, Math.min(4, aClip.playbackRate ?? 1));
+      const transposeSemis = Math.max(-24, Math.min(24, aClip.transposeSemis ?? 0));
+      const clipGainLin = Math.pow(10, Math.max(-24, Math.min(12, aClip.gainDb ?? 0)) / 20);
       const startTime = Math.max(0, aClip.startBeat * secPerBeat);
       const safeOffset = Math.max(0, Math.min(buffer.duration - 0.01, aClip.offsetSec));
-      const remaining = Math.min(aClip.lengthBeats * secPerBeat, buffer.duration - safeOffset);
-      if (remaining <= 0.01) continue;
+      const totalClipDurSec = Math.max(0.05, aClip.lengthBeats * secPerBeat);
+      const playDurSec = Math.min(totalClipDurSec, (buffer.duration - safeOffset) / speed);
+      if (playDurSec <= 0.01) continue;
       const src = offline.createBufferSource();
       src.buffer = buffer;
+      src.playbackRate.value = speed;
+      if (transposeSemis !== 0) {
+        src.detune.value = transposeSemis * 100;
+      }
       const gain = offline.createGain();
-      gain.gain.value = Math.max(0, Math.min(1, track.volume));
+      const fadeInSec = Math.max(0, Math.min(totalClipDurSec, (aClip.fadeInBeats ?? 0) * secPerBeat));
+      const fadeOutSec = Math.max(0, Math.min(totalClipDurSec - fadeInSec, (aClip.fadeOutBeats ?? 0) * secPerBeat));
+      const baseGain = Math.max(0, Math.min(1, track.volume)) * clipGainLin;
+      if (fadeInSec > 0.005 || fadeOutSec > 0.005) {
+        const steps = 64;
+        const curve = new Float32Array(steps);
+        for (let i = 0; i < steps; i++) {
+          const t = (i / (steps - 1)) * playDurSec;
+          let f = 1;
+          if (fadeInSec > 0.005 && t < fadeInSec) {
+            f *= evaluateAudioFadeGain(t / fadeInSec, aClip.fadeInCurve ?? 0);
+          }
+          if (fadeOutSec > 0.005 && t > totalClipDurSec - fadeOutSec) {
+            f *= evaluateAudioFadeGain((totalClipDurSec - t) / fadeOutSec, aClip.fadeOutCurve ?? 0);
+          }
+          curve[i] = baseGain * Math.max(0, Math.min(1, f));
+        }
+        try {
+          gain.gain.setValueCurveAtTime(curve, startTime, playDurSec);
+        } catch {
+          gain.gain.setValueAtTime(baseGain, startTime);
+        }
+      } else {
+        gain.gain.setValueAtTime(baseGain, startTime);
+      }
       src.connect(gain);
       gain.connect(trackFxBus.input);
-      src.start(startTime, safeOffset, remaining);
+      src.start(startTime, safeOffset, playDurSec * speed);
     }
   }
 

@@ -7,6 +7,7 @@ import {
   VstPreviewParams,
   getTrackDompicWaveParams,
   getTrackFxParams,
+  evaluateAudioFadeGain,
 } from '../types/daw';
 import {
   applyAutomationValueToFxParams,
@@ -23,6 +24,14 @@ import { vstBridge, webMidiManager } from './vstBridge';
 interface ActiveVoice {
   stop: (immediate?: boolean) => void;
   endTime: number;
+  glideToPitch?: (targetPitch: number, slideStartTime: number, slideEndTime: number) => void;
+}
+
+interface ScheduledVoiceMeta {
+  trackId: string;
+  startTime: number;
+  endTime: number;
+  voice: ActiveVoice;
 }
 
 class StudioAudioEngine {
@@ -34,6 +43,7 @@ class StudioAudioEngine {
   private reverbMasterGain: GainNode | null = null;
   private activeVoices = new Map<string, ActiveVoice>();
   private scheduledVoices = new Set<ActiveVoice>();
+  private scheduledVoiceMeta: ScheduledVoiceMeta[] = [];
   private scheduledTimers = new Set<number>();
   private activeAudioSources = new Set<AudioBufferSourceNode>();
   private previewSource: AudioBufferSourceNode | null = null;
@@ -44,6 +54,7 @@ class StudioAudioEngine {
   private dompicBuses = new Map<string, DompicWaveFxBus>();
   private trackFxBuses = new Map<string, TrackFxBus>();
   private trackOutputGains = new Map<string, GainNode>();
+  private trackOutputPanners = new Map<string, StereoPannerNode>();
   private sidechainSmoothGain = new Map<string, number>();
   private trackModVolume = new Map<string, number>();
   private trackDuckFactor = new Map<string, number>();
@@ -66,14 +77,23 @@ class StudioAudioEngine {
     return this.currentBpm;
   }
 
-  private getOrCreateTrackOutputGain(trackId: string, initialVolume = 1): GainNode {
+  private getOrCreateTrackOutputGain(trackId: string, initialVolume = 1, initialPan = 0): GainNode {
     const ctx = this.ensureContext();
     let gain = this.trackOutputGains.get(trackId);
+    let panner = this.trackOutputPanners.get(trackId);
     if (!gain) {
       gain = ctx.createGain();
       gain.gain.value = Math.max(0, Math.min(1, initialVolume));
       const target = this.compressor ?? ctx.destination;
-      gain.connect(target);
+      if (typeof ctx.createStereoPanner === 'function') {
+        panner = ctx.createStereoPanner();
+        panner.pan.value = Math.max(-1, Math.min(1, initialPan));
+        gain.connect(panner);
+        panner.connect(target);
+        this.trackOutputPanners.set(trackId, panner);
+      } else {
+        gain.connect(target);
+      }
       this.trackOutputGains.set(trackId, gain);
     }
     return gain;
@@ -81,7 +101,12 @@ class StudioAudioEngine {
 
   private getOrUpdateTrackFxBus(track: Track): TrackFxBus {
     const ctx = this.ensureContext();
-    const trackOut = this.getOrCreateTrackOutputGain(track.id, track.muted ? 0 : track.volume);
+    const trackOut = this.getOrCreateTrackOutputGain(track.id, track.muted ? 0 : track.volume, track.pan ?? 0);
+    const panner = this.trackOutputPanners.get(track.id);
+    const hasPanAuto = (track.automation?.lanes?.['pan']?.length ?? 0) > 0;
+    if (panner && !hasPanAuto) {
+      panner.pan.setTargetAtTime(Math.max(-1, Math.min(1, track.pan ?? 0)), ctx.currentTime, 0.012);
+    }
     const hasVolAuto = (track.automation?.lanes?.['volume']?.length ?? 0) > 0;
     const hasSidechain = Boolean(track.sidechain?.sourceTrackId);
     if (!hasVolAuto && !hasSidechain) {
@@ -121,6 +146,15 @@ class StudioAudioEngine {
         // Ignore
       }
       this.trackOutputGains.delete(trackId);
+    }
+    const panner = this.trackOutputPanners.get(trackId);
+    if (panner) {
+      try {
+        panner.disconnect();
+      } catch {
+        // Ignore
+      }
+      this.trackOutputPanners.delete(trackId);
     }
     this.sidechainSmoothGain.delete(trackId);
     this.trackModVolume.delete(trackId);
@@ -189,7 +223,16 @@ class StudioAudioEngine {
     const hasSolo = tracks.some((t) => t.solo);
 
     for (const track of tracks) {
-      const outputGain = this.getOrCreateTrackOutputGain(track.id, track.muted ? 0 : track.volume);
+      const outputGain = this.getOrCreateTrackOutputGain(track.id, track.muted ? 0 : track.volume, track.pan ?? 0);
+      const panner = this.trackOutputPanners.get(track.id);
+      if (panner) {
+        const panCurve = track.automation?.lanes?.['pan'];
+        const effPan =
+          panCurve && panCurve.length > 0
+            ? evaluateAutomationCurve(panCurve, currentBeat, ((track.pan ?? 0) + 1) * 0.5) * 2 - 1
+            : track.pan ?? 0;
+        panner.pan.setTargetAtTime(Math.max(-1, Math.min(1, effPan)), now, 0.012);
+      }
 
       // 1. Calculate effective volume (from static slider or volume automation curve)
       let modVolume = track.volume;
@@ -205,11 +248,12 @@ class StudioAudioEngine {
         const srcLevel = this.getTrackLiveLevel(track.sidechain.sourceTrackId);
         this.trackSourceLevel.set(track.sidechain.sourceTrackId, srcLevel);
         const amount = Math.max(0, Math.min(1, track.sidechain.amount ?? 0.75));
-        const targetDuck = Math.max(0.04, 1 - Math.min(1, srcLevel * 1.7) * amount);
+        const releaseMs = Math.max(20, Math.min(800, track.sidechain.releaseMs ?? 180));
+        const targetDuck = Math.max(0.01, 1 - Math.min(1, srcLevel * 1.7) * amount);
         const prevDuck = this.sidechainSmoothGain.get(track.id) ?? 1;
-        // Fast attack when ducking, smooth release back up
-        const attackAlpha = 0.5;
-        const relAlpha = 0.085;
+        // Fast attack when ducking, release speed scaled directly by releaseMs
+        const attackAlpha = 0.55;
+        const relAlpha = Math.max(0.015, Math.min(0.35, 16 / releaseMs));
         duck = targetDuck < prevDuck
           ? prevDuck + (targetDuck - prevDuck) * attackAlpha
           : prevDuck + (targetDuck - prevDuck) * relAlpha;
@@ -376,7 +420,7 @@ class StudioAudioEngine {
     return impulse;
   }
 
-  private trackScheduledVoice(voice: ActiveVoice): void {
+  private trackScheduledVoice(voice: ActiveVoice, trackId?: string, startTime?: number): void {
     const now = this.ctx?.currentTime ?? 0;
     const nowMs = performance.now();
     // Lazily prune expired voices instead of creating one setTimeout per note
@@ -387,6 +431,7 @@ class StudioAudioEngine {
           this.scheduledVoices.delete(v);
         }
       }
+      this.scheduledVoiceMeta = this.scheduledVoiceMeta.filter((m) => m.endTime >= now - 0.1);
     }
     // Hard safety cap so tab wake-up or dense chords can never freeze the audio thread
     const MAX_SCHEDULED_VOICES = 48;
@@ -398,6 +443,26 @@ class StudioAudioEngine {
       }
     }
     this.scheduledVoices.add(voice);
+    if (trackId && startTime !== undefined && voice.glideToPitch) {
+      this.scheduledVoiceMeta.push({ trackId, startTime, endTime: voice.endTime, voice });
+    }
+  }
+
+  /**
+   * FL Studio-style Slide Note: glides pitch of all overlapping voices on the same track.
+   */
+  scheduleSlideNote(track: Track, targetPitch: number, startTime: number, durationSec: number): void {
+    const ctx = this.ensureContext();
+    if (startTime < ctx.currentTime - 0.25) return;
+    const safeStart = Math.max(ctx.currentTime + 0.002, startTime);
+    const safeDur = Math.max(0.01, durationSec);
+    const slideEnd = safeStart + safeDur;
+    for (const meta of this.scheduledVoiceMeta) {
+      if (meta.trackId !== track.id) continue;
+      if (meta.startTime <= safeStart + 0.02 && meta.endTime > safeStart) {
+        meta.voice.glideToPitch?.(targetPitch, safeStart, slideEnd);
+      }
+    }
   }
 
   /**
@@ -527,7 +592,7 @@ class StudioAudioEngine {
           safeStart,
           safeDur
         );
-        this.trackScheduledVoice(voice);
+        this.trackScheduledVoice(voice, track.id, safeStart);
       }
       return;
     }
@@ -557,7 +622,7 @@ class StudioAudioEngine {
         safeStart,
         safeDur
       );
-      this.trackScheduledVoice(voice);
+      this.trackScheduledVoice(voice, track.id, safeStart);
       return;
     }
 
@@ -571,7 +636,7 @@ class StudioAudioEngine {
       safeStart,
       safeDur
     );
-    this.trackScheduledVoice(voice);
+    this.trackScheduledVoice(voice, track.id, safeStart);
   }
 
   private triggerSamplerPad(
@@ -656,6 +721,7 @@ class StudioAudioEngine {
 
     this.scheduledVoices.forEach((voice) => voice.stop(true));
     this.scheduledVoices.clear();
+    this.scheduledVoiceMeta = [];
 
     this.activeAudioSources.forEach((src) => {
       try {
@@ -673,7 +739,8 @@ class StudioAudioEngine {
   }
 
   /**
-   * Schedules a Sound Track audio clip (.mp3, .wav, .ogg, or mic recording) synced to transport.
+   * Schedules a Sound Track audio clip (.mp3, .wav, .ogg, or mic recording) synced to transport,
+   * applying clip Gain (dB), Transpose (semitones), Speed (playbackRate), and curved Fade In/Out.
    */
   scheduleAudioClip(
     track: Track,
@@ -686,6 +753,15 @@ class StudioAudioEngine {
     const ctx = this.ensureContext();
     const expectedGen = this.playbackGeneration;
     const targetNode = this.getOrUpdateTrackFxBus(track).input;
+    const speed = Math.max(0.25, Math.min(4, clip.playbackRate ?? 1));
+    const transposeSemis = Math.max(-24, Math.min(24, clip.transposeSemis ?? 0));
+    const clipGainLin = Math.pow(10, Math.max(-24, Math.min(12, clip.gainDb ?? 0)) / 20);
+    const secPerBeat = 60 / Math.max(40, this.currentBpm);
+    const totalClipDurSec = Math.max(0.05, clip.lengthBeats * secPerBeat);
+    const fadeInSec = Math.max(0, Math.min(totalClipDurSec, (clip.fadeInBeats ?? 0) * secPerBeat));
+    const fadeOutSec = Math.max(0, Math.min(totalClipDurSec - fadeInSec, (clip.fadeOutBeats ?? 0) * secPerBeat));
+    const fadeInCurve = clip.fadeInCurve ?? 0;
+    const fadeOutCurve = clip.fadeOutCurve ?? 0;
 
     void getDecodedAudioBuffer(clip.audioAssetId).then((buffer) => {
       if (!buffer || expectedGen !== this.playbackGeneration) return;
@@ -693,15 +769,43 @@ class StudioAudioEngine {
       const safeStart = Math.max(now + 0.002, startTime);
       const lateSec = Math.max(0, now - startTime);
       if (lateSec >= playDurationSec - 0.02) return;
-      const safeOffset = Math.max(0, Math.min(buffer.duration - 0.01, offsetSec + lateSec));
-      const remaining = Math.min(playDurationSec - lateSec, buffer.duration - safeOffset);
-      if (remaining <= 0.01) return;
+      // Offset into clip timeline (seconds) from clip start
+      const seekIntoClipTimelineSec = Math.max(0, offsetSec - clip.offsetSec) / speed + lateSec;
+      const safeOffset = Math.max(0, Math.min(buffer.duration - 0.01, offsetSec + lateSec * speed));
+      const maxSourceRemaining = Math.max(0, buffer.duration - safeOffset);
+      const maxPlayDurSec = Math.min(playDurationSec - lateSec, maxSourceRemaining / speed);
+      if (maxPlayDurSec <= 0.01) return;
 
       const src = ctx.createBufferSource();
       src.buffer = buffer;
+      src.playbackRate.value = speed;
+      if (transposeSemis !== 0) {
+        src.detune.value = transposeSemis * 100;
+      }
 
       const gain = ctx.createGain();
-      gain.gain.value = 1;
+      if (fadeInSec > 0.005 || fadeOutSec > 0.005) {
+        const steps = 64;
+        const curve = new Float32Array(steps);
+        for (let i = 0; i < steps; i++) {
+          const t = seekIntoClipTimelineSec + (i / (steps - 1)) * maxPlayDurSec;
+          let f = 1;
+          if (fadeInSec > 0.005 && t < fadeInSec) {
+            f *= evaluateAudioFadeGain(t / fadeInSec, fadeInCurve);
+          }
+          if (fadeOutSec > 0.005 && t > totalClipDurSec - fadeOutSec) {
+            f *= evaluateAudioFadeGain((totalClipDurSec - t) / fadeOutSec, fadeOutCurve);
+          }
+          curve[i] = clipGainLin * Math.max(0, Math.min(1, f));
+        }
+        try {
+          gain.gain.setValueCurveAtTime(curve, safeStart, maxPlayDurSec);
+        } catch {
+          gain.gain.setValueAtTime(clipGainLin, safeStart);
+        }
+      } else {
+        gain.gain.setValueAtTime(clipGainLin, safeStart);
+      }
 
       src.connect(gain);
       gain.connect(targetNode);
@@ -717,7 +821,7 @@ class StudioAudioEngine {
         }
       };
 
-      src.start(safeStart, safeOffset, remaining);
+      src.start(safeStart, safeOffset, maxPlayDurSec * speed);
     });
   }
 

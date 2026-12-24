@@ -95,6 +95,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
   const [marquee, setMarquee] = useState<MarqueeRect | null>(null);
   const [isScrubbingRuler, setIsScrubbingRuler] = useState(false);
   const [lastDurationBeats, setLastDurationBeats] = useState(0.5);
+  const [slideMode, setSlideMode] = useState(false);
   const justDraggedRef = useRef(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const rulerRef = useRef<HTMLDivElement>(null);
@@ -437,6 +438,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
           startBeat: n.startBeat - minBeat,
           durationBeats: n.durationBeats,
           velocity: n.velocity,
+          ...(n.slide ? { slide: true } : {}),
         }));
         return;
       }
@@ -479,6 +481,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
             startBeat: n.startBeat + shift,
             durationBeats: n.durationBeats,
             velocity: n.velocity,
+            ...(n.slide ? { slide: true } : {}),
           }))
           .filter((n) => n.startBeat < clip.lengthBeats);
         if (payload.length === 0) return;
@@ -585,6 +588,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
       startBeat,
       durationBeats: Math.max(snapBeats, Math.min(lastDurationBeats, clip.lengthBeats - startBeat)),
       velocity: 100,
+      ...(slideMode && !isSampler ? { slide: true } : {}),
     });
     onAuditionNoteOn(track, pitch);
     window.setTimeout(() => onAuditionNoteOff(track, pitch), 180);
@@ -644,6 +648,29 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
               <Plus className="w-3 h-3" />
               <span>1 Bar</span>
             </button>
+
+            {!isSampler && (
+              <button
+                type="button"
+                onClick={() => setSlideMode((prev) => !prev)}
+                className={`h-6 w-7 ml-1 rounded border flex items-center justify-center transition-colors shrink-0 ${
+                  slideMode
+                    ? 'bg-[#E88D3F] border-[#E88D3F] text-[#111317] shadow-[0_0_8px_rgba(232,141,63,0.4)]'
+                    : 'bg-[#1E222A] border-[#2B303A] text-[#C5CBD6] hover:text-[#ECEEF2]'
+                }`}
+                title={
+                  slideMode
+                    ? 'Slide Note ON — new notes smoothly glide overlapping notes to their pitch'
+                    : 'Slide Note — click to place FL-style glide notes'
+                }
+                aria-label="Toggle Slide Note mode"
+                aria-pressed={slideMode}
+              >
+                <svg viewBox="0 0 12 12" className="w-3.5 h-3.5" aria-hidden="true">
+                  <polygon points="1,11 11,11 11,1" fill="currentColor" />
+                </svg>
+              </button>
+            )}
           </div>
         </div>
 
@@ -1024,6 +1051,16 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
                     />
 
                     <span className="truncate pointer-events-none select-none">{getNoteDisplayLabel(note.pitch)}</span>
+
+                    {note.slide && (
+                      <svg
+                        viewBox="0 0 12 12"
+                        className="ml-auto mr-2 w-2.5 h-2.5 shrink-0 text-[#111317]/85 pointer-events-none"
+                        aria-hidden="true"
+                      >
+                        <polygon points="1,11 11,11 11,1" fill="currentColor" />
+                      </svg>
+                    )}
 
                     {/* Right Resize Handle (clearly visible grip on hover) */}
                     <div

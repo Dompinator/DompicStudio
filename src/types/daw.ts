@@ -153,6 +153,7 @@ export interface MidiNote {
   startBeat: number; // Relative to clip start (0..clip.lengthBeats)
   durationBeats: number;
   velocity: number; // 1..127
+  slide?: boolean; // FL Studio-style slide/portamento note
 }
 
 export interface MidiClip {
@@ -183,6 +184,25 @@ export interface AudioClip {
   offsetSec: number; // Trim start offset inside source audio
   lengthBeats: number; // Displayed clip length on timeline (beats)
   peaks: number[]; // Compact normalized 0..1 waveform envelope
+  gainDb?: number; // -24..+12 dB clip gain (default 0)
+  transposeSemis?: number; // -24..+24 semitones pitch shift (default 0)
+  playbackRate?: number; // 0.25..4.0 speed multiplier (default 1)
+  fadeInBeats?: number; // 0..lengthBeats fade-in duration
+  fadeOutBeats?: number; // 0..lengthBeats fade-out duration
+  fadeInCurve?: number; // -1 (scoop) .. 0 (straight) .. +1 (arch/smooth)
+  fadeOutCurve?: number; // -1 (scoop) .. 0 (straight) .. +1 (arch/smooth)
+}
+
+/**
+ * Evaluates a normalized fade gain (0..1) where t is 0..1 from silence -> full gain,
+ * and tension is -1 (concave scoop) .. 0 (linear/straight) .. +1 (convex arch).
+ */
+export function evaluateAudioFadeGain(t01: number, tension = 0): number {
+  const t = Math.max(0, Math.min(1, t01));
+  const c = Math.max(-1, Math.min(1, tension));
+  if (Math.abs(c) < 0.01) return t;
+  const power = 1 + Math.abs(c) * 2.4;
+  return c > 0 ? 1 - Math.pow(1 - t, power) : Math.pow(t, power);
 }
 
 export const SAMPLER_PAD_LABELS = [
@@ -260,6 +280,7 @@ export interface Track {
   kind: TrackKind;
   color: string;
   volume: number; // 0..1
+  pan?: number; // -1 (Left) .. 0 (Center) .. +1 (Right)
   muted: boolean;
   solo: boolean;
   vstPluginId?: string;

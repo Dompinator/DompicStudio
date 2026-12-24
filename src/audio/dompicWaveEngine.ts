@@ -31,6 +31,7 @@ import { midiToFrequency } from '../utils/music';
 export interface ActiveDompicVoice {
   stop: (immediate?: boolean) => void;
   endTime: number;
+  glideToPitch?: (targetPitch: number, slideStartTime: number, slideEndTime: number) => void;
 }
 
 const HARMONICS = 64;
@@ -1210,6 +1211,7 @@ export function spawnDompicWaveVoice(
   ];
   const oscStoppers: OscillatorNode[] = [];
   const bufStoppers: AudioBufferSourceNode[] = [];
+  const glideEntries: Array<{ param: AudioParam; baseDetune: number }> = [];
 
   const oscDetuneParams: AudioParam[][] = params.oscillators.map(() => []);
   const oscGainParams: AudioParam[][] = params.oscillators.map(() => []);
@@ -1222,6 +1224,7 @@ export function spawnDompicWaveVoice(
     subOsc.type = params.subOsc.shape === 'triangle' ? 'triangle' : 'sine';
     const subFreq = midiToFrequency(pitch + (params.subOsc.octave === -2 ? -24 : -12));
     subOsc.frequency.setValueAtTime(subFreq, startTime);
+    glideEntries.push({ param: subOsc.detune, baseDetune: 0 });
     const subGain = ctx.createGain();
     subGain.gain.value = Math.max(0, Math.min(1, params.subOsc.level)) * 0.9;
     subOsc.connect(subGain);
@@ -1343,6 +1346,7 @@ export function spawnDompicWaveVoice(
       fmGain.gain.setValueAtTime(freq * effWarp * (isCrossFm ? 4.5 : 2.8), startTime);
       fmOsc.connect(fmGain);
       fmOsc.start(startTime);
+      glideEntries.push({ param: fmOsc.detune, baseDetune: 0 });
       oscStoppers.push(fmOsc);
       nodesToCleanup.push(fmOsc, fmGain);
       oscFmParams[oscIdx].push(fmGain.gain);
@@ -1366,6 +1370,7 @@ export function spawnDompicWaveVoice(
       rmDepth.connect(rmGain.gain);
       rmOsc.start(startTime);
       rmGain.connect(oscBus);
+      glideEntries.push({ param: rmOsc.detune, baseDetune: 0 });
       oscStoppers.push(rmOsc);
       nodesToCleanup.push(rmOsc, rmDepth, rmGain);
       oscFmParams[oscIdx].push(rmDepth.gain);
@@ -1378,8 +1383,10 @@ export function spawnDompicWaveVoice(
       const osc = ctx.createOscillator();
       osc.setPeriodicWave(wave);
       osc.frequency.setValueAtTime(freq, startTime);
-      osc.detune.setValueAtTime(normIdx * maxSpreadCents, startTime);
+      const baseDetune = normIdx * maxSpreadCents;
+      osc.detune.setValueAtTime(baseDetune, startTime);
       oscDetuneParams[oscIdx].push(osc.detune);
+      glideEntries.push({ param: osc.detune, baseDetune });
       if (fmGain) {
         fmGain.connect(osc.frequency);
       }
@@ -1575,8 +1582,24 @@ export function spawnDompicWaveVoice(
   }
 
   let stopped = false;
+  let currentGlideCents = 0;
   return {
     endTime,
+    glideToPitch: (targetPitch: number, slideStartTime: number, slideEndTime: number) => {
+      if (stopped) return;
+      const targetCents = (targetPitch - pitch) * 100;
+      const t0 = Math.max(startTime, slideStartTime);
+      const t1 = Math.max(t0 + 0.005, slideEndTime);
+      for (const entry of glideEntries) {
+        try {
+          entry.param.setValueAtTime(entry.baseDetune + currentGlideCents, t0);
+          entry.param.linearRampToValueAtTime(entry.baseDetune + targetCents, t1);
+        } catch {
+          // Ignore AudioParam edge cases
+        }
+      }
+      currentGlideCents = targetCents;
+    },
     stop: (immediate = false) => {
       if (stopped) return;
       stopped = true;
