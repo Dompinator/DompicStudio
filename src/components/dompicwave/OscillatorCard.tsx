@@ -12,6 +12,7 @@ import {
   evaluateOscSample,
   getOscWavetableLabel,
 } from '../../types/dompicWave';
+import { midiToNoteLabel } from '../../audio/pitchDetection';
 import { useDompicWaveUi } from './DompicWaveContext';
 import { ModSlider } from './ModSlider';
 import { RotaryKnob } from './RotaryKnob';
@@ -152,6 +153,8 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
     return opts;
   }, [userWavetables]);
 
+  const isAudioSample = osc.wavetableId === 'audioSample' && Boolean(osc.sampleAssetId);
+
   const cycleWavetable = (dir: -1 | 1) => {
     const curIdx = wavetableOptions.findIndex(
       (w) => w.id === osc.wavetableId || w.name === osc.wavetableName
@@ -163,6 +166,9 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
       wavetableName: next.name,
       customWave: next.samples ? [...next.samples] : undefined,
       audioFileName: undefined,
+      sampleAssetId: undefined,
+      sampleName: undefined,
+      samplePeaks: undefined,
     });
   };
 
@@ -206,7 +212,7 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
 
   const handleWaveScrub = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
-    if (osc.customWave && osc.customWave.length > 0) return;
+    if (isAudioSample || (osc.customWave && osc.customWave.length > 0)) return;
     e.preventDefault();
     const startY = e.clientY;
     const startPos = osc.wtPos;
@@ -493,38 +499,119 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
           </div>
 
           <div className="flex-1 relative flex items-center justify-center px-1">
-            <svg viewBox="0 0 220 76" preserveAspectRatio="none" className="w-full h-full">
-              <line x1={0} y1={38} x2={220} y2={38} stroke={theme.borderColor} strokeWidth={0.8} opacity={0.7} />
-              <line x1={110} y1={0} x2={110} y2={76} stroke={theme.borderColor} strokeWidth={0.7} opacity={0.5} />
-              <path
-                d={wavePath.fillPath}
-                fill={osc.enabled ? accent : '#475569'}
-                fillOpacity={osc.enabled ? 0.24 : 0.08}
-              />
-              <path
-                d={wavePath.linePath}
-                fill="none"
-                stroke={osc.enabled ? accent : '#475569'}
-                strokeWidth={1.8}
-              />
-            </svg>
-            <span className="absolute bottom-1 left-1.5 text-[9px] font-mono text-[#64748B]">
-              {isFileOver ? 'DROP AUDIO' : '2D · DROP WAV'}
-            </span>
-            <button
-              type="button"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenWaveEditor(index);
-              }}
-              className="absolute bottom-1 right-1 w-5 h-5 rounded border text-[#94A3B8] hover:text-white flex items-center justify-center transition-colors"
-              style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
-              title={`Draw custom wavetable for OSC ${oscNum}`}
-              aria-label={`Edit custom wavetable for OSC ${oscNum}`}
-            >
-              <Pencil className="w-3 h-3" />
-            </button>
+            {isAudioSample && osc.samplePeaks && osc.samplePeaks.length > 0 ? (
+              <svg viewBox="0 0 220 76" preserveAspectRatio="none" className="w-full h-full">
+                <line x1={0} y1={38} x2={220} y2={38} stroke={theme.borderColor} strokeWidth={0.8} opacity={0.7} />
+                {osc.samplePeaks.map((pk, pIdx) => {
+                  const barW = 220 / osc.samplePeaks!.length;
+                  const hVal = Math.max(2, pk * 56);
+                  return (
+                    <rect
+                      key={pIdx}
+                      x={pIdx * barW}
+                      y={38 - hVal * 0.5}
+                      width={Math.max(1, barW - 0.5)}
+                      height={hVal}
+                      rx={0.5}
+                      fill={osc.enabled ? accent : '#475569'}
+                      opacity={0.88}
+                    />
+                  );
+                })}
+              </svg>
+            ) : (
+              <svg viewBox="0 0 220 76" preserveAspectRatio="none" className="w-full h-full">
+                <line x1={0} y1={38} x2={220} y2={38} stroke={theme.borderColor} strokeWidth={0.8} opacity={0.7} />
+                <line x1={110} y1={0} x2={110} y2={76} stroke={theme.borderColor} strokeWidth={0.7} opacity={0.5} />
+                <path
+                  d={wavePath.fillPath}
+                  fill={osc.enabled ? accent : '#475569'}
+                  fillOpacity={osc.enabled ? 0.24 : 0.08}
+                />
+                <path
+                  d={wavePath.linePath}
+                  fill="none"
+                  stroke={osc.enabled ? accent : '#475569'}
+                  strokeWidth={1.8}
+                />
+              </svg>
+            )}
+            {isAudioSample ? (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="absolute bottom-1 left-1 flex items-center gap-0.5 px-1 py-0.5 rounded border text-[9px] font-mono text-[#E2E8F0]"
+                style={{ backgroundColor: `${theme.bgSurface}EB`, borderColor: theme.borderColor }}
+                title="Detected root note of the sample (click arrows to adjust tuning reference)"
+              >
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChange({
+                      sampleRootMidi: Math.max(12, (osc.sampleRootMidi ?? 60) - 1),
+                      sampleRootCents: 0,
+                    })
+                  }
+                  className="text-[#94A3B8] hover:text-white"
+                  aria-label="Shift root note down"
+                >
+                  <ChevronLeft className="w-2.5 h-2.5" />
+                </button>
+                <span className="px-0.5 font-bold" style={{ color: theme.modColor }}>
+                  ROOT {midiToNoteLabel(osc.sampleRootMidi ?? 60)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChange({
+                      sampleRootMidi: Math.min(108, (osc.sampleRootMidi ?? 60) + 1),
+                      sampleRootCents: 0,
+                    })
+                  }
+                  className="text-[#94A3B8] hover:text-white"
+                  aria-label="Shift root note up"
+                >
+                  <ChevronRight className="w-2.5 h-2.5" />
+                </button>
+              </div>
+            ) : (
+              <span className="absolute bottom-1 left-1.5 text-[9px] font-mono text-[#64748B]">
+                {isFileOver ? 'DROP AUDIO' : '2D · DROP WAV'}
+              </span>
+            )}
+            {isAudioSample ? (
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onChange({ sampleLoop: !osc.sampleLoop });
+                }}
+                className="absolute bottom-1 right-1 h-5 px-1.5 rounded border text-[9px] font-bold tracking-wider transition-colors"
+                style={{
+                  backgroundColor: osc.sampleLoop ? `${accent}30` : theme.bgSurface,
+                  borderColor: osc.sampleLoop ? accent : theme.borderColor,
+                  color: osc.sampleLoop ? '#FFFFFF' : '#94A3B8',
+                }}
+                title="Toggle sample loop while key is held"
+              >
+                LOOP
+              </button>
+            ) : (
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenWaveEditor(index);
+                }}
+                className="absolute bottom-1 right-1 w-5 h-5 rounded border text-[#94A3B8] hover:text-white flex items-center justify-center transition-colors"
+                style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
+                title={`Draw custom wavetable for OSC ${oscNum}`}
+                aria-label={`Edit custom wavetable for OSC ${oscNum}`}
+              >
+                <Pencil className="w-3 h-3" />
+              </button>
+            )}
           </div>
         </div>
 

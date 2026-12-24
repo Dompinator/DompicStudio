@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Download,
   FolderOpen,
+  Globe,
   GripVertical,
   Plus,
   RotateCcw,
@@ -40,6 +41,12 @@ import {
   getTrackDompicWaveParams,
 } from '../../types/daw';
 import { audioEngine } from '../../audio/audioEngine';
+import {
+  getDecodedAudioBuffer,
+  isSupportedAudioFile,
+  registerAudioBlob,
+} from '../../audio/audioStore';
+import { detectAudioRootPitch } from '../../audio/pitchDetection';
 import { createId } from '../../utils/music';
 import {
   DOMPICWAVE_VST3_DOWNLOAD_URL,
@@ -58,6 +65,18 @@ import {
   saveUserWavetable,
   setDompicLibraryRoot,
 } from '../../services/dompicWaveLibrary';
+import {
+  PublicInstrumentItem,
+  fetchPublicInstruments,
+  getCachedPublicInstruments,
+  publishDompicWaveInstrument,
+  signInWithGoogleForPublish,
+  signOutCreator,
+  subscribeAuthUser,
+  subscribePublicInstruments,
+} from '../../services/publicInstrumentService';
+import { INSTRUMENT_CATEGORIES } from '../../types/daw';
+import type { User } from 'firebase/auth';
 import { PlayablePiano } from '../PlayablePiano';
 import { DompicWaveUiProvider } from './DompicWaveContext';
 import { ModSlider } from './ModSlider';
@@ -111,6 +130,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
   const scopeCanvasRef = useRef<HTMLCanvasElement>(null);
   const meterLRef = useRef<HTMLDivElement>(null);
   const meterRRef = useRef<HTMLDivElement>(null);
+  const audioSampleInputRef = useRef<HTMLInputElement>(null);
 
   // Theme, Presets, Wavetables, Standalone & Desktop DompicStudio Folder State
   const [theme, setTheme] = useState<DompicWaveTheme>(DEFAULT_DOMPIC_THEME);
@@ -130,6 +150,31 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
     detail: string;
     isError?: boolean;
   } | null>(null);
+
+  // Public Community Publish Dialog State
+  const [showPublishDialog, setShowPublishDialog] = useState(false);
+  const [publishName, setPublishName] = useState('');
+  const [publishSectionChoice, setPublishSectionChoice] = useState('Synths');
+  const [publishNewSection, setPublishNewSection] = useState('');
+  const [publishDetail, setPublishDetail] = useState('');
+  const [publishError, setPublishError] = useState<string | null>(null);
+  const [isPublishing, setIsPublishing] = useState(false);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [publicItems, setPublicItems] = useState<PublicInstrumentItem[]>(() =>
+    getCachedPublicInstruments()
+  );
+
+  useEffect(() => {
+    const unsubAuth = subscribeAuthUser(setAuthUser);
+    const unsubPub = subscribePublicInstruments(() => {
+      setPublicItems(getCachedPublicInstruments());
+    });
+    return () => {
+      unsubAuth();
+      unsubPub();
+    };
+  }, []);
 
   const refreshLibrary = async () => {
     const [status, presets, wavetables, loadedTheme] = await Promise.all([
@@ -153,6 +198,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (editingWaveOscIdx !== null) setEditingWaveOscIdx(null);
+        else if (showPublishDialog) setShowPublishDialog(false);
         else if (showSettings) setShowSettings(false);
         else if (showFolderPrompt) setShowFolderPrompt(false);
         else if (showSavePreset) setShowSavePreset(false);
@@ -162,7 +208,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, onClose, editingWaveOscIdx, showSettings, showFolderPrompt, showSavePreset, exportNotice]);
+  }, [isOpen, onClose, editingWaveOscIdx, showPublishDialog, showSettings, showFolderPrompt, showSavePreset, exportNotice]);
 
   // Real-time top-right oscilloscope & stereo meter polling (live keys + song MIDI playback)
   useEffect(() => {
@@ -313,6 +359,54 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
       fresh.pitchSemis = 0;
       return { ...cur, oscillators: [...cur.oscillators, fresh] };
     });
+  };
+
+  const handleLoadAudioSampleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !isSupportedAudioFile(file)) return;
+    try {
+      const item = await registerAudioBlob(file, file.name, 'DompicWAVE Samples');
+      const decoded = await getDecodedAudioBuffer(item.id);
+      const detected = decoded
+        ? detectAudioRootPitch(decoded)
+        : { rootMidi: 60, centsOffset: 0, noteName: 'C4', confidence: 0 };
+      const cleanName = file.name.replace(/\.[^.]+$/, '').slice(0, 28) || 'Audio Sample';
+
+      commit((cur) => {
+        const baseOsc = cur.oscillators[0] ?? createDefaultOsc(0);
+        const sampleOsc: DompicOscParams = {
+          ...baseOsc,
+          enabled: true,
+          wavetableId: 'audioSample',
+          wavetableName: cleanName,
+          audioFileName: file.name,
+          customWave: undefined,
+          sampleAssetId: item.id,
+          sampleName: cleanName,
+          sampleRootMidi: detected.rootMidi,
+          sampleRootCents: detected.centsOffset,
+          samplePeaks: item.peaks,
+          sampleConfidence: detected.confidence,
+          sampleLoop: false,
+          pitchSemis: 0,
+          fineCents: 0,
+          level: Math.max(0.82, baseOsc.level),
+          unisonVoices: 1,
+          unisonDetune: 0,
+          warpMode: 'none',
+          warpAmount: 0,
+        };
+        const restOscs = cur.oscillators.slice(1).map((o) => ({ ...o, enabled: false }));
+        return {
+          ...cur,
+          oscillators: [sampleOsc, ...restOscs],
+          subOsc: cur.subOsc ? { ...cur.subOsc, enabled: false } : undefined,
+        };
+      });
+    } catch {
+      // Ignore undecodable files
+    }
   };
 
   const removeOsc = (idx: number) => {
@@ -537,6 +631,77 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
     await refreshLibrary();
   };
 
+  const handleOpenPublishDialog = () => {
+    setPublishName(params.presetName === 'Init' ? '' : params.presetName);
+    setPublishDetail('');
+    setPublishError(null);
+    setPublishNewSection('');
+    setShowPublishDialog(true);
+    void fetchPublicInstruments().catch(() => {});
+  };
+
+  const handleGoogleSignInForPublish = async () => {
+    setIsSigningIn(true);
+    setPublishError(null);
+    try {
+      await signInWithGoogleForPublish();
+    } catch (err) {
+      setPublishError(err instanceof Error ? err.message : 'Google sign-in failed.');
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const availableSectionLabels = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const c of INSTRUMENT_CATEGORIES) {
+      seen.add(c.label.toLowerCase());
+      list.push(c.label);
+    }
+    for (const pub of publicItems) {
+      const cat = pub.category.trim();
+      if (cat && !seen.has(cat.toLowerCase())) {
+        seen.add(cat.toLowerCase());
+        list.push(cat);
+      }
+    }
+    return list;
+  }, [publicItems]);
+
+  const handleConfirmPublish = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPublishError(null);
+    const chosenSection =
+      publishSectionChoice === '__new__' ? publishNewSection.trim() : publishSectionChoice;
+    if (!publishName.trim()) {
+      setPublishError('Please enter a name for your instrument.');
+      return;
+    }
+    if (!chosenSection) {
+      setPublishError('Please choose a section or type a new section name.');
+      return;
+    }
+    setIsPublishing(true);
+    try {
+      const published = await publishDompicWaveInstrument({
+        name: publishName,
+        category: chosenSection,
+        detail: publishDetail,
+        waveParams: params,
+      });
+      setShowPublishDialog(false);
+      setExportNotice({
+        title: 'Published to Instruments',
+        detail: `"${published.name}" is now live in the "${published.category}" section for all DompicSTUDIO users!`,
+      });
+    } catch (err) {
+      setPublishError(err instanceof Error ? err.message : 'Failed to publish instrument.');
+    } finally {
+      setIsPublishing(false);
+    }
+  };
+
   const isCurrentUserPreset = userPresets.some((p) => p.name === params.presetName);
 
   return (
@@ -661,7 +826,18 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                 <span>Save</span>
               </button>
 
-              {/* Settings Button directly to the right of SAVE */}
+              <button
+                type="button"
+                onClick={handleOpenPublishDialog}
+                className="h-7 px-2.5 rounded border text-[#F1F5F9] hover:text-white text-[11px] font-bold flex items-center gap-1 transition-colors"
+                style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
+                title="Publish this DompicWAVE instrument to the public Instruments browser"
+              >
+                <Globe className="w-3 h-3" style={{ color: theme.buttonAccent }} />
+                <span>Publish</span>
+              </button>
+
+              {/* Settings Button directly to the right of Publish */}
               <button
                 type="button"
                 onClick={() => setShowSettings(true)}
@@ -1015,19 +1191,43 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
               {/* Center-Left: + Oscillator Button + Scrollable OSC Stack + Sub Osc / Serial Bar + FILTER 1, 2 */}
               <div className="flex flex-col gap-1.5 min-h-0">
                 <div className="flex items-center justify-between gap-2 shrink-0 px-0.5">
-                  <button
-                    type="button"
-                    onClick={addOsc}
-                    className="h-6 px-2.5 rounded border text-[10px] font-bold tracking-wider text-[#F1F5F9] hover:text-white flex items-center gap-1 transition-colors"
-                    style={{
-                      backgroundColor: `${theme.buttonAccent}26`,
-                      borderColor: theme.buttonAccent,
-                    }}
-                    title="Add a new Oscillator (scroll below to view all)"
-                  >
-                    <Plus className="w-3 h-3" />
-                    <span>ADD OSCILLATOR</span>
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={addOsc}
+                      className="h-6 px-2.5 rounded border text-[10px] font-bold tracking-wider text-[#F1F5F9] hover:text-white flex items-center gap-1 transition-colors"
+                      style={{
+                        backgroundColor: `${theme.buttonAccent}26`,
+                        borderColor: theme.buttonAccent,
+                      }}
+                      title="Add a new Oscillator (scroll below to view all)"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>ADD OSCILLATOR</span>
+                    </button>
+
+                    <input
+                      ref={audioSampleInputRef}
+                      type="file"
+                      accept="audio/*,.wav,.mp3,.ogg,.flac,.m4a"
+                      className="hidden"
+                      onChange={(e) => void handleLoadAudioSampleFile(e)}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => audioSampleInputRef.current?.click()}
+                      className="h-6 px-2 rounded border text-[10px] font-bold tracking-wider text-[#E2E8F0] hover:text-white flex items-center gap-1 transition-colors"
+                      style={{
+                        backgroundColor: theme.bgDeep,
+                        borderColor: theme.borderColor,
+                      }}
+                      title="Load an audio file from PC — auto-detects its note & plays in-tune on 1 oscillator"
+                      aria-label="Load audio sample oscillator"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" style={{ color: theme.buttonAccent }} />
+                      <span>SAMPLE</span>
+                    </button>
+                  </div>
 
                   {/* Direct Sub Oscillator & Serial Filter Routing compact strip */}
                   <div className="flex items-center gap-1.5">
@@ -1718,6 +1918,175 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
               await refreshLibrary();
             }}
           />
+        )}
+
+        {/* Publish to Public Instruments Overlay */}
+        {showPublishDialog && (
+          <div
+            className="absolute inset-0 z-40 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) setShowPublishDialog(false);
+            }}
+          >
+            <form
+              onSubmit={(e) => void handleConfirmPublish(e)}
+              className="w-full max-w-md rounded-xl border shadow-2xl p-5 flex flex-col gap-3.5"
+              style={{ backgroundColor: theme.bgPrimary, borderColor: theme.borderColor }}
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <div
+                    className="w-8 h-8 rounded-lg border flex items-center justify-center"
+                    style={{ backgroundColor: theme.bgSurface, borderColor: theme.buttonAccent }}
+                  >
+                    <Globe className="w-4 h-4" style={{ color: theme.buttonAccent }} />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-[#F1F5F9]">Publish to Public Instruments</h3>
+                    <p className="text-[11px] text-[#94A3B8]">
+                      Anyone in DompicSTUDIO will be able to load &amp; play it.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowPublishDialog(false)}
+                  className="p-1.5 rounded text-[#94A3B8] hover:text-white"
+                  aria-label="Close publish dialog"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {!authUser ? (
+                <div
+                  className="rounded-lg border p-3.5 flex flex-col gap-2.5 text-center"
+                  style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
+                >
+                  <p className="text-xs text-[#CBD5E1]">
+                    Sign in with Google once so your published sound shows your creator name and can be managed by you.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={isSigningIn}
+                    onClick={() => void handleGoogleSignInForPublish()}
+                    className="h-9 px-4 rounded-md text-white text-xs font-bold hover:brightness-110 disabled:opacity-50"
+                    style={{ backgroundColor: theme.buttonAccent }}
+                  >
+                    {isSigningIn ? 'Signing in...' : 'Sign in with Google to Publish'}
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div
+                    className="rounded border px-3 py-1.5 flex items-center justify-between text-[11px]"
+                    style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+                  >
+                    <span className="text-[#94A3B8]">
+                      Creator: <span className="font-semibold text-[#F1F5F9]">{authUser.displayName || authUser.email}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void signOutCreator()}
+                      className="text-[#94A3B8] hover:text-white underline"
+                    >
+                      Switch account
+                    </button>
+                  </div>
+
+                  <label className="flex flex-col gap-1 text-xs">
+                    <span className="text-[11px] font-semibold text-[#CBD5E1]">Instrument Name</span>
+                    <input
+                      type="text"
+                      autoFocus
+                      maxLength={50}
+                      value={publishName}
+                      onChange={(e) => setPublishName(e.target.value)}
+                      placeholder="e.g. Crystal Pluck, Hyper Lead..."
+                      className="h-8 border rounded px-2.5 text-xs text-white focus:outline-none"
+                      style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-1 text-xs">
+                    <span className="text-[11px] font-semibold text-[#CBD5E1]">Section in Instruments Tab</span>
+                    <select
+                      value={publishSectionChoice}
+                      onChange={(e) => setPublishSectionChoice(e.target.value)}
+                      className="h-8 border rounded px-2 text-xs text-white focus:outline-none cursor-pointer"
+                      style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+                    >
+                      {availableSectionLabels.map((sec) => (
+                        <option key={sec} value={sec} className="bg-[#0B1220] text-[#F1F5F9]">
+                          {sec}
+                        </option>
+                      ))}
+                      <option value="__new__" className="bg-[#0B1220] text-[#F87171]">
+                        + Create New Section...
+                      </option>
+                    </select>
+                  </label>
+
+                  {publishSectionChoice === '__new__' && (
+                    <label className="flex flex-col gap-1 text-xs">
+                      <span className="text-[11px] font-semibold text-[#CBD5E1]">New Section Name</span>
+                      <input
+                        type="text"
+                        autoFocus
+                        maxLength={36}
+                        value={publishNewSection}
+                        onChange={(e) => setPublishNewSection(e.target.value)}
+                        placeholder="e.g. Hyperpop, Cinematic, Trap Bells..."
+                        className="h-8 border rounded px-2.5 text-xs text-white focus:outline-none"
+                        style={{ backgroundColor: theme.bgDeep, borderColor: theme.buttonAccent }}
+                      />
+                    </label>
+                  )}
+
+                  <label className="flex flex-col gap-1 text-xs">
+                    <span className="text-[11px] font-semibold text-[#CBD5E1]">Short Description (optional)</span>
+                    <input
+                      type="text"
+                      maxLength={80}
+                      value={publishDetail}
+                      onChange={(e) => setPublishDetail(e.target.value)}
+                      placeholder="e.g. Warm detuned FM keys with plate reverb"
+                      className="h-8 border rounded px-2.5 text-xs text-white focus:outline-none"
+                      style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+                    />
+                  </label>
+                </>
+              )}
+
+              {publishError && (
+                <div className="rounded border border-[#EF4444]/60 bg-[#2A181B] px-3 py-2 text-[11px] text-[#FCA5A5]">
+                  {publishError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowPublishDialog(false)}
+                  className="h-8 px-3 rounded border text-xs font-semibold text-[#CBD5E1] hover:text-white"
+                  style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
+                >
+                  Cancel
+                </button>
+                {authUser && (
+                  <button
+                    type="submit"
+                    disabled={isPublishing}
+                    className="h-8 px-4 rounded text-white text-xs font-bold hover:brightness-110 disabled:opacity-50 flex items-center gap-1.5"
+                    style={{ backgroundColor: theme.buttonAccent }}
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    <span>{isPublishing ? 'Publishing...' : 'Publish to Public'}</span>
+                  </button>
+                )}
+              </div>
+            </form>
+          </div>
         )}
         </div>
       </div>

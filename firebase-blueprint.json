@@ -151,6 +151,80 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PublicInstrument": {
+      "title": "PublicInstrument",
+      "description": "A user-published DompicWAVE synthesizer instrument shared publicly in the DAW Instruments browser.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Instrument document ID."
+        },
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Creator Firebase Auth UID."
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Non-PII creator display name shown in the public instrument browser."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50,
+          "description": "Published instrument name."
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 36,
+          "description": "Section name (e.g. Piano, Synths, or a creator-defined section)."
+        },
+        "detail": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional short description of the sound."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether the instrument is visible in the public library."
+        },
+        "waveParamsJson": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 65536,
+          "description": "Bounded serialized DompicWaveParams preset JSON."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when published."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "id",
+        "authorId",
+        "authorName",
+        "name",
+        "category",
+        "detail",
+        "isPublic",
+        "waveParamsJson",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -165,6 +239,10 @@
     "/projects/{projectId}": {
       "schema": { "$ref": "#/entities/DawProject" },
       "description": "Saved DompicSTUDIO projects scoped strictly to ownerId."
+    },
+    "/publicInstruments/{instrumentId}": {
+      "schema": { "$ref": "#/entities/PublicInstrument" },
+      "description": "Public DompicWAVE presets published by verified creators for all DAW users."
     }
   }
 }

@@ -17,6 +17,7 @@ import {
   evaluateLfoCurve,
   tempoToSeconds,
 } from '../types/dompicWave';
+import { getCachedAudioBufferForContext } from './audioStore';
 import { evaluateRandAtPhase } from './dompicModRuntime';
 import {
   DownsamplerHandle,
@@ -1298,6 +1299,43 @@ export function spawnDompicWaveVoice(
       oscBus.connect(directSum);
     }
 
+    // Pitched Audio Sample Oscillator (auto-synced to detected root MIDI note + cents)
+    if (oscCfg.wavetableId === 'audioSample' && oscCfg.sampleAssetId) {
+      const sampleBuf = getCachedAudioBufferForContext(oscCfg.sampleAssetId, ctx);
+      if (!sampleBuf) return;
+
+      const rootMidi = oscCfg.sampleRootMidi ?? 60;
+      const rootCents = oscCfg.sampleRootCents ?? 0;
+      const sampleBaseCents = (pitch + effSemis - rootMidi) * 100 + oscCfg.fineCents - rootCents;
+      const maxSpreadCents = effDetune * 48;
+
+      for (let v = 0; v < voicesCount; v++) {
+        const normIdx = voicesCount === 1 ? 0 : (v / (voicesCount - 1)) * 2 - 1;
+        const src = ctx.createBufferSource();
+        src.buffer = sampleBuf;
+        if (oscCfg.sampleLoop) {
+          src.loop = true;
+        }
+        const voiceBaseDetune = sampleBaseCents + normIdx * maxSpreadCents;
+        src.detune.setValueAtTime(voiceBaseDetune, startTime);
+        oscDetuneParams[oscIdx].push(src.detune);
+        glideEntries.push({ param: src.detune, baseDetune: voiceBaseDetune });
+
+        const panner = ctx.createStereoPanner();
+        const spreadPan = normIdx * params.spread * (voicesCount > 1 ? 0.85 : 0);
+        panner.pan.setValueAtTime(Math.max(-1, Math.min(1, effPan + spreadPan)), startTime);
+        oscPanParams[oscIdx].push(panner.pan);
+
+        src.connect(panner);
+        panner.connect(oscBus);
+        src.start(startTime);
+
+        bufStoppers.push(src);
+        nodesToCleanup.push(src, panner);
+      }
+      return;
+    }
+
     // White Noise / Pink Noise pre-installed wavetables use looping AudioBufferSourceNode
     if (oscCfg.wavetableId === 'whiteNoise' || oscCfg.wavetableId === 'pinkNoise') {
       const noiseBuf = getNoiseBuffer(ctx, oscCfg.wavetableId);
@@ -1566,8 +1604,9 @@ export function spawnDompicWaveVoice(
     }
   };
 
-  if (oscStoppers.length > 0) {
-    oscStoppers[0].onended = cleanupAll;
+  const primaryStopper = oscStoppers[0] ?? bufStoppers[0];
+  if (primaryStopper) {
+    primaryStopper.onended = cleanupAll;
   }
 
   let endTime = startTime + 14;

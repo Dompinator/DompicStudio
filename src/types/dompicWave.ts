@@ -12,10 +12,17 @@ export type DompicWarpMode =
 
 export interface DompicOscParams {
   enabled: boolean;
-  wavetableId: string; // 'basic' | 'init' | 'whiteNoise' | 'pinkNoise' | 'vowel' | 'monster' | 'metallic' | 'harmonic' | 'spectral' | 'custom' | custom file id
+  wavetableId: string; // 'basic' | 'init' | 'whiteNoise' | 'pinkNoise' | 'vowel' | 'monster' | 'metallic' | 'harmonic' | 'spectral' | 'audioSample' | 'custom' | custom file id
   wavetableName: string;
   customWave?: number[]; // 128..2048 normalized samples [-1..1] for pen-drawn / dropped audio wavetables
   audioFileName?: string;
+  sampleAssetId?: string; // IndexedDB asset id for full pitched audio-file oscillator playback
+  sampleName?: string;
+  sampleRootMidi?: number; // Auto-detected or manual root MIDI note (e.g. 60 = C4)
+  sampleRootCents?: number; // Auto-detected fine tuning offset (-50..+50 cents)
+  samplePeaks?: number[]; // Compact 96-bar waveform peaks for OscillatorCard display
+  sampleLoop?: boolean; // Loop loaded audio sample seamlessly while held
+  sampleConfidence?: number; // 0..1 pitch detector confidence
   pitchSemis: number; // -24..24
   fineCents: number; // -100..100
   level: number; // 0..1
@@ -693,6 +700,9 @@ export function getBasicShapesLabel(wtPos: number): string {
 }
 
 export function getOscWavetableLabel(osc: DompicOscParams): string {
+  if (osc.wavetableId === 'audioSample' && osc.sampleAssetId) {
+    return osc.sampleName || osc.wavetableName || osc.audioFileName || 'Audio Sample';
+  }
   if (osc.customWave && osc.customWave.length >= 16) {
     return osc.wavetableName || osc.audioFileName || 'Custom Wave';
   }

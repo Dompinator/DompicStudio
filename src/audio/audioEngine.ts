@@ -7,6 +7,7 @@ import {
   VstPreviewParams,
   getTrackDompicWaveParams,
   getTrackFxParams,
+  applyPianoShapeToDompicWaveParams,
   evaluateAudioFadeGain,
 } from '../types/daw';
 import {
@@ -14,10 +15,11 @@ import {
   evaluateAutomationCurve,
 } from '../types/automation';
 import { midiToFrequency } from '../utils/music';
-import { getDecodedAudioBuffer } from './audioStore';
+import { getDecodedAudioBuffer, preloadAudioAssetForContext } from './audioStore';
 import { dompicModRuntime } from './dompicModRuntime';
 import { DompicWaveFxBus, spawnDompicWaveVoice } from './dompicWaveEngine';
 import { spawnInstrumentVoice } from './instruments';
+import { preloadInstrumentSamples } from './realSamples';
 import { TrackFxBus } from './trackFxEngine';
 import { vstBridge, webMidiManager } from './vstBridge';
 
@@ -302,7 +304,15 @@ class StudioAudioEngine {
   private getOrUpdateDompicBus(track: Track): DompicWaveFxBus {
     const ctx = this.ensureContext();
     const trackFxBus = this.getOrUpdateTrackFxBus(track);
-    const params = getTrackDompicWaveParams(track);
+    const params =
+      track.kind === 'instrument' && track.pianoParams.dompicWaveParams
+        ? applyPianoShapeToDompicWaveParams(track.pianoParams.dompicWaveParams, track.pianoParams)
+        : getTrackDompicWaveParams(track);
+    for (const osc of params.oscillators) {
+      if (osc.sampleAssetId) {
+        void preloadAudioAssetForContext(osc.sampleAssetId, ctx);
+      }
+    }
     let bus = this.dompicBuses.get(track.id);
     if (!bus) {
       bus = new DompicWaveFxBus(ctx, trackFxBus.input, params.fx, this.currentBpm, params.masterGain, params);
@@ -311,6 +321,29 @@ class StudioAudioEngine {
       bus.update(params.fx, this.currentBpm, params.masterGain, false, params);
     }
     return bus;
+  }
+
+  prepareInstrumentTrack(preset: PianoParams['preset']): void {
+    const ctx = this.ctx;
+    void preloadInstrumentSamples(preset, ctx ?? undefined);
+  }
+
+  syncInstrumentTrack(track: Track, bpm: number): void {
+    this.currentBpm = Math.max(40, Math.min(240, bpm || 120));
+    if (!this.ctx || track.kind !== 'instrument') return;
+    if (track.pianoParams.dompicWaveParams) {
+      const bus = this.dompicBuses.get(track.id);
+      if (bus) {
+        const shaped = applyPianoShapeToDompicWaveParams(track.pianoParams.dompicWaveParams, track.pianoParams);
+        bus.update(shaped.fx, this.currentBpm, shaped.masterGain, false, shaped);
+      }
+    } else {
+      const staleBus = this.dompicBuses.get(track.id);
+      if (staleBus) {
+        staleBus.disconnect();
+        this.dompicBuses.delete(track.id);
+      }
+    }
   }
 
   syncDompicWaveTrack(track: Track, bpm: number): void {
@@ -521,6 +554,16 @@ class StudioAudioEngine {
     }
 
     if (track.muted) return;
+    if (track.pianoParams.dompicWaveParams) {
+      const ctx = this.ensureContext();
+      const bus = this.getOrUpdateDompicBus(track);
+      const shaped = applyPianoShapeToDompicWaveParams(track.pianoParams.dompicWaveParams, track.pianoParams);
+      const voice = spawnDompicWaveVoice(ctx, bus.input, shaped, this.currentBpm, pitch, velocity, 1.05);
+      this.activeVoices.set(voiceKey, voice);
+      return;
+    }
+    const ctx = this.ensureContext();
+    void preloadInstrumentSamples(track.pianoParams.preset, ctx);
     const fxBus = this.getOrUpdateTrackFxBus(track);
     const voice = this.spawnPianoVoice(track.pianoParams, pitch, velocity, 1, fxBus.input);
     this.activeVoices.set(voiceKey, voice);
@@ -626,6 +669,25 @@ class StudioAudioEngine {
       return;
     }
 
+    if (track.pianoParams.dompicWaveParams) {
+      const bus = this.getOrUpdateDompicBus(track);
+      const shaped = applyPianoShapeToDompicWaveParams(track.pianoParams.dompicWaveParams, track.pianoParams);
+      const voice = spawnDompicWaveVoice(
+        ctx,
+        bus.input,
+        shaped,
+        this.currentBpm,
+        pitch,
+        velocity,
+        1.05,
+        safeStart,
+        safeDur
+      );
+      this.trackScheduledVoice(voice, track.id, safeStart);
+      return;
+    }
+
+    void preloadInstrumentSamples(track.pianoParams.preset, ctx);
     const fxBus = this.getOrUpdateTrackFxBus(track);
     const voice = this.spawnPianoVoice(
       track.pianoParams,

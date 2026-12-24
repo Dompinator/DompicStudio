@@ -2637,9 +2637,12 @@ export default function App() {
   const handleUpdatePianoParams = useCallback((trackId: string, patch: Partial<PianoParams>) => {
     setState((prev) => ({
       ...prev,
-      tracks: prev.tracks.map((t) =>
-        t.id === trackId ? { ...t, pianoParams: { ...t.pianoParams, ...patch } } : t
-      ),
+      tracks: prev.tracks.map((t) => {
+        if (t.id !== trackId) return t;
+        const updated = { ...t, pianoParams: { ...t.pianoParams, ...patch } };
+        audioEngine.syncInstrumentTrack(updated, prev.bpm);
+        return updated;
+      }),
     }));
   }, []);
 

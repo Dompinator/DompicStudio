@@ -45,7 +45,9 @@ export type PianoPresetId =
   | 'wind-pan'
   | 'wind-clarinet'
   | 'wind-sax'
+  | 'wind-trumpet'
   | 'str-ensemble'
+  | 'str-violin'
   | 'str-pluck'
   | 'str-harp'
   | 'str-bell'
@@ -56,6 +58,7 @@ export type PianoPresetId =
   | 'synth-triangle'
   | 'bass-reese'
   | 'bass-organ'
+  | 'bass-upright'
   | 'bass-808'
   | 'bass-acid';
 
@@ -77,11 +80,11 @@ export const INSTRUMENT_CATEGORIES: InstrumentCategoryMeta[] = [
     id: 'piano',
     label: 'Piano',
     items: [
-      { id: 'grand', label: 'Grand Piano', category: 'piano', detail: 'Concert felt hammer & body' },
-      { id: 'studio', label: 'Studio Upright', category: 'piano', detail: 'Intimate wooden midrange' },
-      { id: 'rhodes', label: 'Warm Rhodes', category: 'piano', detail: 'Electric tine with tremolo' },
-      { id: 'bright', label: 'Concert Bright', category: 'piano', detail: 'Sparkling steel strings' },
-      { id: 'electric', label: 'DX FM Bell Keys', category: 'piano', detail: 'Glassy 80s electric piano' },
+      { id: 'grand', label: 'Grand Piano', category: 'piano', detail: 'Concert felt hammer & soundboard' },
+      { id: 'studio', label: 'Studio Upright', category: 'piano', detail: 'Intimate wooden cabinet tone' },
+      { id: 'rhodes', label: 'Warm Rhodes', category: 'piano', detail: 'Electric tine with magnetic bark' },
+      { id: 'bright', label: 'Concert Bright', category: 'piano', detail: 'Crisp studio steel strings' },
+      { id: 'electric', label: 'DX FM Bell Keys', category: 'piano', detail: 'Layered 80s electric piano' },
     ],
   },
   {
@@ -89,7 +92,7 @@ export const INSTRUMENT_CATEGORIES: InstrumentCategoryMeta[] = [
     label: 'Pads',
     items: [
       { id: 'pad-warm', label: 'Warm Analog Pad', category: 'pads', detail: 'Lush detuned stereo swell' },
-      { id: 'pad-shimmer', label: 'Shimmer Choir', category: 'pads', detail: 'Airy formant vocal texture' },
+      { id: 'pad-shimmer', label: 'Shimmer Choir', category: 'pads', detail: 'Airy vocal formant choir' },
       { id: 'pad-glass', label: 'Glass Cloud', category: 'pads', detail: 'Ethereal crystalline drift' },
       { id: 'pad-dark', label: 'Midnight Sub Pad', category: 'pads', detail: 'Deep moody low-end wash' },
     ],
@@ -98,27 +101,29 @@ export const INSTRUMENT_CATEGORIES: InstrumentCategoryMeta[] = [
     id: 'winds',
     label: 'Winds',
     items: [
-      { id: 'wind-flute', label: 'Concert Flute', category: 'winds', detail: 'Breathy pipe with vibrato' },
-      { id: 'wind-pan', label: 'Pan Flute', category: 'winds', detail: 'Warm airy bamboo tone' },
-      { id: 'wind-clarinet', label: 'Clarinet', category: 'winds', detail: 'Hollow woody reed voice' },
-      { id: 'wind-sax', label: 'Warm Sax', category: 'winds', detail: 'Smooth expressive reed' },
+      { id: 'wind-flute', label: 'Concert Flute', category: 'winds', detail: 'Breathy jet pipe with vibrato' },
+      { id: 'wind-pan', label: 'Pan Flute', category: 'winds', detail: 'Warm airy bamboo chiff' },
+      { id: 'wind-clarinet', label: 'Clarinet', category: 'winds', detail: 'Hollow woody chalumeau reed' },
+      { id: 'wind-sax', label: 'Warm Sax', category: 'winds', detail: 'Expressive brass reed & growl' },
+      { id: 'wind-trumpet', label: 'Brass / Trumpet', category: 'winds', detail: 'Lip-reed horn flare & bell' },
     ],
   },
   {
     id: 'strings',
     label: 'Strings',
     items: [
-      { id: 'str-ensemble', label: 'String Ensemble', category: 'strings', detail: 'Wide bowed stereo section' },
-      { id: 'str-pluck', label: 'Acoustic Pluck', category: 'strings', detail: 'Crisp woody string attack' },
-      { id: 'str-harp', label: 'Concert Harp', category: 'strings', detail: 'Delicate shimmering tail' },
-      { id: 'str-bell', label: 'Celesta / Bell', category: 'strings', detail: 'Glassy music-box sparkle' },
+      { id: 'str-ensemble', label: 'String Ensemble', category: 'strings', detail: 'Bowed acoustic orchestral section' },
+      { id: 'str-violin', label: 'Solo Violin', category: 'strings', detail: 'Expressive bowed rosin & wood' },
+      { id: 'str-pluck', label: 'Acoustic Guitar', category: 'strings', detail: 'Physical plucked wood body' },
+      { id: 'str-harp', label: 'Concert Harp', category: 'strings', detail: 'Warm fingerpicked orchestral strings' },
+      { id: 'str-bell', label: 'Celesta / Bell', category: 'strings', detail: 'Felt-struck steel bar & chamber' },
     ],
   },
   {
     id: 'synths',
     label: 'Synths',
     items: [
-      { id: 'synth-supersaw', label: 'Supersaw Lead', category: 'synths', detail: '5-voice wide stereo stack' },
+      { id: 'synth-supersaw', label: 'Supersaw Lead', category: 'synths', detail: 'Wide detuned stereo stack' },
       { id: 'synth-square', label: 'Square Wave', category: 'synths', detail: 'Hollow analog pulse' },
       { id: 'synth-sine', label: 'Sine Wave', category: 'synths', detail: 'Pure smooth tone' },
       { id: 'synth-saw', label: 'Saw Wave', category: 'synths', detail: 'Rich bright harmonics' },
@@ -129,8 +134,9 @@ export const INSTRUMENT_CATEGORIES: InstrumentCategoryMeta[] = [
     id: 'basses',
     label: 'Basses',
     items: [
+      { id: 'bass-upright', label: 'Acoustic Finger Bass', category: 'basses', detail: 'Deep plucked wood & finger warmth' },
       { id: 'bass-reese', label: 'DompicReese', category: 'basses', detail: 'Thick detuned sub bass' },
-      { id: 'bass-organ', label: 'Organ Bass', category: 'basses', detail: 'Classic house organ' },
+      { id: 'bass-organ', label: 'Organ Bass', category: 'basses', detail: 'Classic house drawbar organ' },
       { id: 'bass-808', label: 'Punchy 808 Sub', category: 'basses', detail: 'Saturated pitch-drop sub' },
       { id: 'bass-acid', label: 'Acid 303 Bass', category: 'basses', detail: 'Resonant squelchy filter' },
     ],
@@ -143,6 +149,78 @@ export function getInstrumentMeta(id: string): InstrumentPresetMeta {
     if (found) return found;
   }
   return INSTRUMENT_CATEGORIES[0].items[0];
+}
+
+export function getTrackInstrumentDisplay(params: PianoParams): {
+  label: string;
+  categoryLabel: string;
+  categoryKey: string;
+  isPublicDompic: boolean;
+} {
+  if (params.dompicWaveParams && params.publishedName) {
+    const cat = (params.publishedCategory || 'Community').trim();
+    return {
+      label: params.publishedName,
+      categoryLabel: cat,
+      categoryKey: cat.toLowerCase(),
+      isPublicDompic: true,
+    };
+  }
+  const meta = getInstrumentMeta(params.preset);
+  return {
+    label: meta.label,
+    categoryLabel: meta.category,
+    categoryKey: meta.category,
+    isPublicDompic: false,
+  };
+}
+
+/**
+ * Applies the Instrument dock Tone, Attack, Release, and Reverb sliders intuitively onto a
+ * published DompicWAVE patch. At default slider values, the published sound plays 100% faithfully.
+ */
+export function applyPianoShapeToDompicWaveParams(
+  baseWave: DompicWaveParams,
+  piano: PianoParams
+): DompicWaveParams {
+  const normalized = normalizeDompicWaveParams(baseWave);
+  const brightRatio = Math.pow(2, (piano.brightness - 0.48) * 3.2);
+  const atkDelta = piano.attack - 0.008;
+  const relScale = Math.max(0.25, piano.release / 0.22);
+  const revDelta = piano.reverb - 0.12;
+
+  const filters = normalized.filters.map((f) => ({
+    ...f,
+    cutoffHz: Math.max(30, Math.min(20000, f.cutoffHz * brightRatio)),
+  })) as DompicWaveParams['filters'];
+
+  const envelopes = normalized.envelopes.map((env, idx) =>
+    idx === 0
+      ? {
+          ...env,
+          attack: Math.max(0.002, Math.min(4, env.attack + atkDelta)),
+          release: Math.max(0.015, Math.min(5, env.release * relScale)),
+        }
+      : env
+  );
+
+  const curRev = normalized.fx.reverb;
+  const nextMix = Math.max(0, Math.min(0.85, curRev.mix + revDelta * 0.65));
+
+  return {
+    ...normalized,
+    filters,
+    env1: envelopes[0] ?? normalized.env1,
+    envelopes,
+    fx: {
+      ...normalized.fx,
+      reverb: {
+        ...curRev,
+        enabled: curRev.enabled || nextMix > 0.02,
+        mix: nextMix,
+      },
+    },
+  };
 }
 
 export type BottomDockTab = 'instrument' | 'midi' | 'effects';
@@ -259,6 +337,11 @@ export interface PianoParams {
   brightness: number; // 0..1 filter openness
   reverb: number; // 0..1 wet send
   octave: number; // base display octave for keyboard (default 3 => C3..C5)
+  publishedInstrumentId?: string;
+  publishedName?: string;
+  publishedCategory?: string;
+  publishedAuthor?: string;
+  dompicWaveParams?: DompicWaveParams;
 }
 
 export interface VstPreviewParams {

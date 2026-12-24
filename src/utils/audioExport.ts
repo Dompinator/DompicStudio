@@ -1,7 +1,8 @@
 import { Mp3Encoder } from '@breezystack/lamejs';
-import { getDecodedAudioBuffer } from '../audio/audioStore';
+import { getDecodedAudioBuffer, preloadAudioAssetForContext } from '../audio/audioStore';
 import { DompicWaveFxBus, spawnDompicWaveVoice } from '../audio/dompicWaveEngine';
 import { spawnInstrumentVoice } from '../audio/instruments';
+import { preloadProjectInstrumentSamples } from '../audio/realSamples';
 import { TrackFxBus } from '../audio/trackFxEngine';
 import { OfflineRenderNoteEvent, vstBridge } from '../audio/vstBridge';
 import {
@@ -14,6 +15,7 @@ import {
   getClipTotalBeats,
   getTrackDompicWaveParams,
   getTrackFxParams,
+  applyPianoShapeToDompicWaveParams,
   evaluateAudioFadeGain,
 } from '../types/daw';
 import { midiToFrequency } from './music';
@@ -292,6 +294,18 @@ export async function exportProjectToAudioFile(
 
   const offline = new OfflineAudioContext(2, totalFrames, sampleRate);
 
+  await preloadProjectInstrumentSamples(activeTracks, offline);
+  for (const t of activeTracks) {
+    if (t.kind === 'dompicwave') {
+      const dw = getTrackDompicWaveParams(t);
+      for (const osc of dw.oscillators) {
+        if (osc.sampleAssetId) {
+          await preloadAudioAssetForContext(osc.sampleAssetId, offline);
+        }
+      }
+    }
+  }
+
   const compressor = offline.createDynamicsCompressor();
   compressor.threshold.value = -8;
   compressor.knee.value = 18;
@@ -548,6 +562,13 @@ export async function exportProjectToAudioFile(
     }
 
     if (track.kind === 'instrument') {
+      const shapedDw = track.pianoParams.dompicWaveParams
+        ? applyPianoShapeToDompicWaveParams(track.pianoParams.dompicWaveParams, track.pianoParams)
+        : null;
+      const dwBus = shapedDw
+        ? new DompicWaveFxBus(offline, trackFxBus.input, shapedDw.fx, state.bpm, shapedDw.masterGain, shapedDw)
+        : null;
+
       const spawnedVoices: Array<{
         startTime: number;
         endTime: number;
@@ -569,17 +590,30 @@ export async function exportProjectToAudioFile(
               pendingSlides.push({ pitch: note.pitch, startTime, durSec });
               continue;
             }
-            const voice = spawnInstrumentVoice(
-              offline,
-              trackFxBus.input,
-              reverbNode,
-              track.pianoParams,
-              note.pitch,
-              note.velocity,
-              track.volume,
-              startTime,
-              durSec
-            );
+            const voice =
+              shapedDw && dwBus
+                ? spawnDompicWaveVoice(
+                    offline,
+                    dwBus.input,
+                    shapedDw,
+                    state.bpm,
+                    note.pitch,
+                    note.velocity,
+                    track.volume * 1.05,
+                    startTime,
+                    durSec
+                  )
+                : spawnInstrumentVoice(
+                    offline,
+                    trackFxBus.input,
+                    reverbNode,
+                    track.pianoParams,
+                    note.pitch,
+                    note.velocity,
+                    track.volume,
+                    startTime,
+                    durSec
+                  );
             spawnedVoices.push({ startTime, endTime: voice.endTime, voice });
           }
         }

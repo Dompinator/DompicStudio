@@ -111,6 +111,40 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPublicInstrument(data, instrumentId) {
+      return data.keys().hasAll([
+          'id', 'authorId', 'authorName', 'name', 'category',
+          'detail', 'isPublic', 'waveParamsJson', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'authorId', 'authorName', 'name', 'category',
+          'detail', 'isPublic', 'waveParamsJson', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == instrumentId
+        && isValidId(data.id)
+        && data.authorId is string
+        && data.authorId == request.auth.uid
+        && isValidId(data.authorId)
+        && data.authorName is string
+        && data.authorName.size() >= 1
+        && data.authorName.size() <= 60
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 50
+        && data.category is string
+        && data.category.size() >= 1
+        && data.category.size() <= 36
+        && data.detail is string
+        && data.detail.size() <= 80
+        && data.isPublic is bool
+        && data.waveParamsJson is string
+        && data.waveParamsJson.size() >= 20
+        && data.waveParamsJson.size() <= 65536
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Non-PII user profile (owner only)
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
@@ -184,6 +218,34 @@ service cloud.firestore {
       allow delete: if isValidId(projectId)
         && isVerified()
         && existing().ownerId == request.auth.uid;
+    }
+
+    // Public community DompicWAVE instruments (public read when isPublic == true; author-only writes)
+    match /publicInstruments/{instrumentId} {
+      allow get: if isValidId(instrumentId)
+        && (existing().isPublic == true || (isVerified() && existing().authorId == request.auth.uid));
+      allow list: if existing().isPublic == true
+        || (isVerified() && existing().authorId == request.auth.uid);
+      allow create: if isValidId(instrumentId)
+        && isVerified()
+        && isValidPublicInstrument(incoming(), instrumentId)
+        && incoming().isPublic == true
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(instrumentId)
+        && isVerified()
+        && isValidPublicInstrument(incoming(), instrumentId)
+        && existing().authorId == request.auth.uid
+        && incoming().authorId == existing().authorId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'authorName', 'name', 'category', 'detail', 'isPublic', 'waveParamsJson', 'updatedAt'
+        ]);
+      allow delete: if isValidId(instrumentId)
+        && isVerified()
+        && existing().authorId == request.auth.uid;
     }
   }
 }

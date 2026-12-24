@@ -12,21 +12,39 @@ import {
   OctagonAlert,
   Loader2,
   AlertCircle,
+  Globe,
+  Trash2,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import {
   INSTRUMENT_CATEGORIES,
-  InstrumentCategoryId,
+  InstrumentPresetMeta,
   PianoParams,
   PianoPresetId,
   Track,
   VstPreviewParams,
-  getInstrumentMeta,
+  cloneDompicWaveParams,
+  getTrackInstrumentDisplay,
 } from '../types/daw';
 import {
   HostHealthStatus,
   MidiOutputInfo,
   webMidiManager,
 } from '../audio/vstBridge';
+import { audioEngine } from '../audio/audioEngine';
+import {
+  PresetSampleLoadState,
+  getPresetSampleLoadState,
+  subscribeSampleLoadStatus,
+} from '../audio/realSamples';
+import {
+  PublicInstrumentItem,
+  deletePublicInstrument,
+  fetchPublicInstruments,
+  getCachedPublicInstruments,
+  subscribeAuthUser,
+  subscribePublicInstruments,
+} from '../services/publicInstrumentService';
 import { PlayablePiano } from './PlayablePiano';
 
 export interface VstTrackLoadState {
@@ -68,8 +86,13 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
   const [midiOutputs, setMidiOutputs] = useState<MidiOutputInfo[]>([]);
   const [midiChecked, setMidiChecked] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(false);
-  const [hoveredCategory, setHoveredCategory] = useState<InstrumentCategoryId>('piano');
+  const [hoveredCategory, setHoveredCategory] = useState<string>('piano');
   const [popupPos, setPopupPos] = useState<{ left: number; bottom: number } | null>(null);
+  const [sampleState, setSampleState] = useState<PresetSampleLoadState | null>(null);
+  const [publicInstruments, setPublicInstruments] = useState<PublicInstrumentItem[]>(() =>
+    getCachedPublicInstruments()
+  );
+  const [authUser, setAuthUser] = useState<User | null>(null);
   const browserRef = useRef<HTMLDivElement>(null);
   const triggerBtnRef = useRef<HTMLButtonElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
@@ -81,11 +104,39 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
   };
 
   useEffect(() => {
+    const unsubPub = subscribePublicInstruments(() => {
+      setPublicInstruments(getCachedPublicInstruments());
+    });
+    const unsubAuth = subscribeAuthUser(setAuthUser);
+    void fetchPublicInstruments().catch(() => {});
+    return () => {
+      unsubPub();
+      unsubAuth();
+    };
+  }, []);
+
+  useEffect(() => {
     if (track?.kind === 'vst' && !midiChecked) {
       void refreshMidiOutputs();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [track?.id, track?.kind]);
+
+  const activePreset =
+    track?.kind === 'instrument' && !track.pianoParams.dompicWaveParams
+      ? track.pianoParams.preset
+      : null;
+  useEffect(() => {
+    if (!activePreset) {
+      setSampleState(null);
+      return;
+    }
+    audioEngine.prepareInstrumentTrack(activePreset);
+    setSampleState(getPresetSampleLoadState(activePreset));
+    return subscribeSampleLoadStatus(() => {
+      setSampleState(getPresetSampleLoadState(activePreset));
+    });
+  }, [activePreset]);
 
 
 
@@ -143,12 +194,82 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
 
   if (track.kind === 'instrument') {
     const p = track.pianoParams;
-    const activeMeta = getInstrumentMeta(p.preset);
+    const display = getTrackInstrumentDisplay(p);
+
+    type MergedCategory = {
+      id: string;
+      label: string;
+      isCustomSection: boolean;
+      builtins: InstrumentPresetMeta[];
+      community: PublicInstrumentItem[];
+    };
+
+    const mergedCategories: MergedCategory[] = INSTRUMENT_CATEGORIES.map((cat) => ({
+      id: cat.id,
+      label: cat.label,
+      isCustomSection: false,
+      builtins: cat.items,
+      community: [],
+    }));
+    const customMap = new Map<string, MergedCategory>();
+
+    for (const pub of publicInstruments) {
+      const catClean = pub.category.trim() || 'Synths';
+      const catKey = catClean.toLowerCase();
+      const builtinTarget = mergedCategories.find(
+        (c) => c.id === catKey || c.label.toLowerCase() === catKey
+      );
+      if (builtinTarget) {
+        builtinTarget.community.push(pub);
+      } else {
+        let customCat = customMap.get(catKey);
+        if (!customCat) {
+          customCat = {
+            id: `custom:${catKey}`,
+            label: catClean,
+            isCustomSection: true,
+            builtins: [],
+            community: [],
+          };
+          customMap.set(catKey, customCat);
+          mergedCategories.push(customCat);
+        }
+        customCat.community.push(pub);
+      }
+    }
+
+    const activeCatKey = display.isPublicDompic
+      ? mergedCategories.find(
+          (c) =>
+            c.id === display.categoryKey ||
+            c.label.toLowerCase() === display.categoryKey ||
+            c.id === `custom:${display.categoryKey}`
+        )?.id ?? mergedCategories[0].id
+      : display.categoryKey;
+
     const activeCategoryObj =
-      INSTRUMENT_CATEGORIES.find((c) => c.id === hoveredCategory) ?? INSTRUMENT_CATEGORIES[0];
+      mergedCategories.find((c) => c.id === hoveredCategory) ?? mergedCategories[0];
 
     const handlePickPreset = (presetId: PianoPresetId) => {
-      onUpdatePianoParams(track.id, { preset: presetId });
+      onUpdatePianoParams(track.id, {
+        preset: presetId,
+        publishedInstrumentId: undefined,
+        publishedName: undefined,
+        publishedCategory: undefined,
+        publishedAuthor: undefined,
+        dompicWaveParams: undefined,
+      });
+      setBrowserOpen(false);
+    };
+
+    const handlePickPublicInstrument = (item: PublicInstrumentItem) => {
+      onUpdatePianoParams(track.id, {
+        publishedInstrumentId: item.id,
+        publishedName: item.name,
+        publishedCategory: item.category,
+        publishedAuthor: item.authorName,
+        dompicWaveParams: cloneDompicWaveParams(item.waveParams),
+      });
       setBrowserOpen(false);
     };
 
@@ -161,13 +282,14 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
               ref={triggerBtnRef}
               type="button"
               onClick={() => {
-                setHoveredCategory(activeMeta.category);
+                setHoveredCategory(activeCatKey);
                 if (!browserOpen && triggerBtnRef.current) {
                   const rect = triggerBtnRef.current.getBoundingClientRect();
-                  const left = Math.max(12, Math.min(rect.left, window.innerWidth - 384));
+                  const left = Math.max(12, Math.min(rect.left, window.innerWidth - 416));
                   const bottom = Math.max(12, window.innerHeight - rect.top + 8);
                   setPopupPos({ left, bottom });
                   setBrowserOpen(true);
+                  void fetchPublicInstruments().catch(() => {});
                 } else {
                   setBrowserOpen(false);
                 }
@@ -177,29 +299,39 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                   ? 'bg-[#252A35] border-[#D96BC9] text-[#ECEEF2]'
                   : 'bg-[#111317] border-[#2B303A] hover:border-[#41495A] text-[#ECEEF2]'
               }`}
-              title="Open built-in instrument library"
+              title="Open built-in & public instrument library"
             >
-              <Folder className="w-4 h-4 text-[#D96BC9] shrink-0" />
+              {display.isPublicDompic ? (
+                <Globe className="w-4 h-4 text-[#D96BC9] shrink-0" />
+              ) : (
+                <Folder className="w-4 h-4 text-[#D96BC9] shrink-0" />
+              )}
               <div className="flex items-center gap-1.5 whitespace-nowrap">
-                <span className="font-semibold text-[#ECEEF2]">{activeMeta.label}</span>
+                <span className="font-semibold text-[#ECEEF2]">{display.label}</span>
                 <span className="text-[#565F70]">/</span>
-                <span className="text-[#8E96A4] capitalize">{activeMeta.category}</span>
+                <span className="text-[#8E96A4] capitalize">{display.categoryLabel}</span>
+                {sampleState?.supported && sampleState.status === 'loading' && (
+                  <span className="ml-1 inline-flex items-center gap-1 text-[10px] text-[#E88D3F]">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    <span>{sampleState.loaded}/{sampleState.total}</span>
+                  </span>
+                )}
               </div>
               <ChevronDown className="w-3.5 h-3.5 text-[#8E96A4] shrink-0" />
             </button>
 
-            {/* Hover-Expanding Two-Column Instrument Folder Popup (fixed height so buttons never jump) */}
+            {/* Hover-Expanding Two-Column Instrument Folder Popup (supports built-in + public sections) */}
             {browserOpen && popupPos && (
               <div
                 ref={popupRef}
-                className="fixed z-50 flex items-stretch h-[272px] rounded-lg bg-[#1E222A] border border-[#343A47] shadow-2xl overflow-hidden"
+                className="fixed z-50 flex items-stretch h-[288px] rounded-lg bg-[#1E222A] border border-[#343A47] shadow-2xl overflow-hidden"
                 style={{ left: popupPos.left, bottom: popupPos.bottom }}
               >
-                {/* Categories column — locked height & top-aligned */}
-                <div className="w-40 h-full py-1.5 border-r border-[#2B303A] bg-[#181B21] flex flex-col">
-                  {INSTRUMENT_CATEGORIES.map((cat) => {
+                {/* Categories column — scrollable when creators add custom sections */}
+                <div className="w-44 h-full py-1.5 border-r border-[#2B303A] bg-[#181B21] flex flex-col overflow-y-auto daw-scroll">
+                  {mergedCategories.map((cat) => {
                     const isHovered = cat.id === hoveredCategory;
-                    const containsActive = cat.id === activeMeta.category;
+                    const containsActive = cat.id === activeCatKey;
                     return (
                       <button
                         key={cat.id}
@@ -207,7 +339,7 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                         onMouseEnter={() => setHoveredCategory(cat.id)}
                         onFocus={() => setHoveredCategory(cat.id)}
                         onClick={() => setHoveredCategory(cat.id)}
-                        className={`w-full px-3 py-2 flex items-center justify-between text-xs font-medium transition-colors shrink-0 ${
+                        className={`w-full px-3 py-2 flex items-center justify-between gap-1.5 text-xs font-medium transition-colors shrink-0 ${
                           isHovered
                             ? 'bg-[#282D38] text-[#ECEEF2]'
                             : containsActive
@@ -215,20 +347,28 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                             : 'text-[#9AA2B1] hover:text-[#ECEEF2]'
                         }`}
                       >
-                        <span>{cat.label}</span>
-                        <ChevronRight className={`w-3.5 h-3.5 ${isHovered ? 'text-[#D96BC9]' : 'text-[#6B7382]'}`} />
+                        <span className="flex items-center gap-1.5 truncate">
+                          {cat.isCustomSection && (
+                            <Globe className="w-3 h-3 text-[#D96BC9] shrink-0" />
+                          )}
+                          <span className="truncate">{cat.label}</span>
+                        </span>
+                        <ChevronRight className={`w-3.5 h-3.5 shrink-0 ${isHovered ? 'text-[#D96BC9]' : 'text-[#6B7382]'}`} />
                       </button>
                     );
                   })}
                 </div>
 
-                {/* Hovered category instruments submenu — matching fixed height */}
-                <div className="w-56 h-full py-1.5 bg-[#1E222A] overflow-y-auto daw-scroll flex flex-col">
-                  <div className="px-3 pb-1 pt-0.5 text-[11px] font-medium text-[#8E96A4] shrink-0">
-                    {activeCategoryObj.label}
+                {/* Hovered category instruments submenu */}
+                <div className="w-60 h-full py-1.5 bg-[#1E222A] overflow-y-auto daw-scroll flex flex-col">
+                  <div className="px-3 pb-1 pt-0.5 text-[11px] font-medium text-[#8E96A4] shrink-0 flex items-center justify-between">
+                    <span className="truncate">{activeCategoryObj.label}</span>
+                    {activeCategoryObj.isCustomSection && (
+                      <span className="text-[10px] text-[#D96BC9]">Public</span>
+                    )}
                   </div>
-                  {activeCategoryObj.items.map((item) => {
-                    const isSelected = p.preset === item.id;
+                  {activeCategoryObj.builtins.map((item) => {
+                    const isSelected = !p.dompicWaveParams && p.preset === item.id;
                     return (
                       <button
                         key={item.id}
@@ -248,6 +388,61 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                       </button>
                     );
                   })}
+
+                  {activeCategoryObj.community.length > 0 && (
+                    <>
+                      {activeCategoryObj.builtins.length > 0 && (
+                        <div className="mx-3 my-1 pt-1 border-t border-[#2B303A] text-[10px] font-semibold uppercase tracking-wider text-[#8E96A4] flex items-center gap-1">
+                          <Globe className="w-3 h-3 text-[#D96BC9]" />
+                          <span>Public Uploads</span>
+                        </div>
+                      )}
+                      {activeCategoryObj.community.map((pub) => {
+                        const isSelected =
+                          Boolean(p.dompicWaveParams) && p.publishedInstrumentId === pub.id;
+                        const isAuthor = Boolean(authUser && authUser.uid === pub.authorId);
+                        return (
+                          <div
+                            key={pub.id}
+                            className={`w-full px-3 py-2 flex items-center justify-between gap-1.5 transition-colors shrink-0 group ${
+                              isSelected
+                                ? 'bg-[#D96BC9]/15 text-[#ECEEF2]'
+                                : 'text-[#C5CBD6] hover:bg-[#282D38] hover:text-[#ECEEF2]'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handlePickPublicInstrument(pub)}
+                              className="min-w-0 flex-1 text-left"
+                            >
+                              <div className="text-xs font-medium truncate flex items-center gap-1">
+                                <span className="truncate">{pub.name}</span>
+                              </div>
+                              <div className="text-[11px] text-[#8E96A4] truncate">
+                                by {pub.authorName} · {pub.detail}
+                              </div>
+                            </button>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {isSelected && <Check className="w-3.5 h-3.5 text-[#D96BC9]" />}
+                              {isAuthor && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void deletePublicInstrument(pub.id);
+                                  }}
+                                  className="opacity-0 group-hover:opacity-100 p-1 text-[#8E96A4] hover:text-[#FCA5A5] transition-opacity"
+                                  title={`Delete your published instrument "${pub.name}"`}
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </>
+                  )}
                 </div>
               </div>
             )}

@@ -1,5 +1,16 @@
 import { PianoParams } from '../types/daw';
 import { midiToFrequency } from '../utils/music';
+import {
+  BodyIrKind,
+  getBellSampleBuffer,
+  getInstrumentPeriodicWaves,
+  getPianoSampleBuffer,
+  getPickupBarkCurve,
+  getPluckSampleBuffer,
+  getReedCurve,
+  getSharedBodyConvolverInput,
+} from './physicalModels';
+import { findNearestLoadedSample } from './realSamples';
 
 export interface InstrumentVoiceHandle {
   stop: (immediate?: boolean) => void;
@@ -13,7 +24,7 @@ const softClipCurveCache = new WeakMap<BaseAudioContext, Float32Array<ArrayBuffe
 function getWhiteNoiseBuffer(ctx: BaseAudioContext): AudioBuffer {
   const cached = noiseBufferCache.get(ctx);
   if (cached) return cached;
-  const duration = 2;
+  const duration = 2.5;
   const length = Math.floor(ctx.sampleRate * duration);
   const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
   const data = buffer.getChannelData(0);
@@ -50,8 +61,8 @@ function safePan(ctx: BaseAudioContext, pan: number): AudioNode {
 }
 
 /**
- * Shared high-quality multi-layer instrument synthesizer used identically by both
- * live playback (AudioContext) and offline export (OfflineAudioContext).
+ * Shared high-quality multi-layer & physical-modeling instrument synthesizer
+ * used identically by live playback (AudioContext) and offline export (OfflineAudioContext).
  */
 export function spawnInstrumentVoice(
   ctx: BaseAudioContext,
@@ -69,18 +80,17 @@ export function spawnInstrumentVoice(
   const velNorm = Math.max(0.08, Math.min(1, velocity / 127));
   const preset = params.preset;
 
-  // Higher piano notes decay faster and pan subtly right; lower notes decay slower and pan left.
   const keyNorm = Math.max(0, Math.min(1, (pitch - 24) / 72));
   const keyPan = (keyNorm - 0.5) * 0.34;
-  const pianoDecayScale = Math.pow(0.28, keyNorm); // ~1.0 at C1, ~0.28 at C7
+  const pianoDecayScale = Math.pow(0.28, keyNorm);
 
-  const isPiano =
-    preset === 'grand' || preset === 'studio' || preset === 'bright';
+  const isPiano = preset === 'grand' || preset === 'studio' || preset === 'bright';
   const isEPiano = preset === 'rhodes' || preset === 'electric';
   const isPad = preset.startsWith('pad-');
   const isWind = preset.startsWith('wind-');
-  const isStrings = preset === 'str-ensemble';
+  const isStrings = preset === 'str-ensemble' || preset === 'str-violin';
   const isPluck = preset === 'str-pluck' || preset === 'str-harp' || preset === 'str-bell';
+  const isUprightBass = preset === 'bass-upright';
   const isSynth = preset.startsWith('synth-');
   const isBass = preset.startsWith('bass-');
 
@@ -89,22 +99,65 @@ export function spawnInstrumentVoice(
   const is808 = preset === 'bass-808';
   const isAcid = preset === 'bass-acid';
 
-  // Per-family balanced headroom so every preset sits cleanly together in a mix
-  const familyGain = isPad
-    ? 0.16
-    : isStrings
-    ? 0.17
-    : isWind
-    ? 0.24
-    : isBass
-    ? 0.26
-    : isPiano
-    ? 0.3
-    : isEPiano
-    ? 0.24
-    : isPluck
-    ? 0.26
-    : 0.2;
+  const sampledHit = findNearestLoadedSample(ctx, preset, pitch);
+  const usingRealSample = sampledHit !== null;
+
+  // Physical-modeled buffer instruments handle their own string decay internally
+  const isBufferPiano = isPiano;
+  const isBufferPluck = isPluck || isUprightBass;
+
+  const SYNTH_PRESET_GAIN: Partial<Record<PianoParams['preset'], number>> = {
+    grand: 0.40,
+    studio: 0.41,
+    bright: 0.39,
+    rhodes: 0.35,
+    electric: 0.33,
+    'pad-warm': 0.35,
+    'pad-shimmer': 0.35,
+    'pad-glass': 0.32,
+    'pad-dark': 0.37,
+    'wind-flute': 0.32,
+    'wind-pan': 0.32,
+    'wind-clarinet': 0.31,
+    'wind-sax': 0.30,
+    'wind-trumpet': 0.29,
+    'str-ensemble': 0.32,
+    'str-violin': 0.33,
+    'str-pluck': 0.40,
+    'str-harp': 0.40,
+    'str-bell': 0.38,
+    'synth-supersaw': 0.27,
+    'synth-square': 0.25,
+    'synth-sine': 0.22,
+    'synth-saw': 0.28,
+    'synth-triangle': 0.26,
+    'bass-upright': 0.44,
+    'bass-reese': 0.33,
+    'bass-organ': 0.28,
+    'bass-808': 0.28,
+    'bass-acid': 0.38,
+  };
+
+  const familyGain = usingRealSample
+    ? 0.44 * sampledHit.gainScale * sampledHit.autoNormGain
+    : SYNTH_PRESET_GAIN[preset] ??
+      (isPad
+        ? 0.34
+        : isStrings
+        ? 0.32
+        : isWind
+        ? 0.31
+        : isBass
+        ? 0.32
+        : isPiano
+        ? 0.40
+        : isEPiano
+        ? 0.34
+        : isPluck
+        ? 0.40
+        : isSynth
+        ? 0.27
+        : 0.34);
   const amp = velNorm * Math.max(0, Math.min(1, trackVolume)) * familyGain;
 
   const stoppableSources: AudioScheduledSourceNode[] = [];
@@ -116,14 +169,20 @@ export function spawnInstrumentVoice(
     return node;
   };
 
+  const waves = getInstrumentPeriodicWaves(ctx);
+
   // Master voice output chain
   const env = trackNode(ctx.createGain());
   const voiceFilter = trackNode(ctx.createBiquadFilter());
   voiceFilter.type = 'lowpass';
   voiceFilter.Q.value = 0.6;
 
-  // Optional body resonance EQ for acoustic realism (piano soundboard, woodwind tube, strings)
   let bodyEq: BiquadFilterNode | null = null;
+  let bodyEq2: BiquadFilterNode | null = null;
+  let customRouted = false;
+  let bodyConvolverKind: BodyIrKind | null = null;
+  let bodyConvolverMix = 0;
+
   const voiceSum = trackNode(ctx.createGain());
   voiceSum.gain.value = 1;
 
@@ -133,41 +192,70 @@ export function spawnInstrumentVoice(
 
   let attack = userAttack;
   let release = userRelease;
-  if (isPiano) {
-    attack = Math.max(0.002, Math.min(0.028, userAttack * 0.65));
-    release = scheduledDuration !== undefined
-      ? Math.max(0.08, Math.min(0.45, userRelease * 1.15))
-      : Math.max(0.12, Math.min(0.9, userRelease * 1.4));
+  if (usingRealSample) {
+    if (sampledHit.sustainLoop) {
+      attack = Math.max(0.018, Math.min(0.55, userAttack * 1.4));
+      release =
+        scheduledDuration !== undefined
+          ? Math.max(0.14, Math.min(0.75, userRelease * 1.5))
+          : Math.max(0.22, Math.min(1.25, userRelease * 1.6));
+    } else {
+      // Preserve crisp real recorded attack unless user explicitly dials pad-like attack
+      attack = userAttack > 0.045 ? Math.min(0.45, userAttack) : 0.0015;
+      release =
+        scheduledDuration !== undefined
+          ? Math.max(0.11, Math.min(0.65, userRelease * 1.3))
+          : Math.max(0.16, Math.min(1.1, userRelease * 1.45));
+    }
+  } else if (isPiano) {
+    // Allow instant acoustic hammer transient unless user explicitly dials pad-like attack
+    attack = userAttack > 0.04 ? Math.min(0.5, userAttack) : 0.0015;
+    release =
+      scheduledDuration !== undefined
+        ? Math.max(0.09, Math.min(0.55, userRelease * 1.25))
+        : Math.max(0.14, Math.min(0.95, userRelease * 1.45));
   } else if (isEPiano) {
-    attack = Math.max(0.003, Math.min(0.03, userAttack));
-    release = scheduledDuration !== undefined
-      ? Math.max(0.08, Math.min(0.42, userRelease))
-      : Math.max(0.12, Math.min(0.9, userRelease * 1.3));
+    attack = Math.max(0.002, Math.min(0.04, userAttack));
+    release =
+      scheduledDuration !== undefined
+        ? Math.max(0.09, Math.min(0.45, userRelease))
+        : Math.max(0.14, Math.min(0.95, userRelease * 1.3));
   } else if (isPad) {
     attack = Math.max(0.18, Math.min(0.95, 0.24 + userAttack * 1.8));
-    release = scheduledDuration !== undefined
-      ? Math.max(0.28, Math.min(1.1, userRelease * 2.2))
-      : Math.max(0.45, Math.min(1.8, userRelease * 2.4));
+    release =
+      scheduledDuration !== undefined
+        ? Math.max(0.28, Math.min(1.1, userRelease * 2.2))
+        : Math.max(0.45, Math.min(1.8, userRelease * 2.4));
   } else if (isStrings) {
-    attack = Math.max(0.09, Math.min(0.6, 0.14 + userAttack * 1.2));
-    release = scheduledDuration !== undefined
-      ? Math.max(0.18, Math.min(0.75, userRelease * 1.6))
-      : Math.max(0.26, Math.min(1.2, userRelease * 1.8));
+    attack =
+      preset === 'str-violin'
+        ? Math.max(0.045, Math.min(0.45, 0.065 + userAttack * 0.9))
+        : Math.max(0.09, Math.min(0.6, 0.14 + userAttack * 1.2));
+    release =
+      scheduledDuration !== undefined
+        ? Math.max(0.18, Math.min(0.75, userRelease * 1.6))
+        : Math.max(0.26, Math.min(1.2, userRelease * 1.8));
   } else if (isWind) {
-    attack = Math.max(0.035, Math.min(0.26, 0.045 + userAttack * 0.6));
-    release = scheduledDuration !== undefined
-      ? Math.max(0.08, Math.min(0.32, userRelease))
-      : Math.max(0.1, Math.min(0.55, userRelease));
-  } else if (isPluck) {
-    attack = 0.002;
-    release = scheduledDuration !== undefined
-      ? Math.max(0.1, Math.min(0.5, userRelease * 1.2))
-      : Math.max(0.18, Math.min(1.1, userRelease * 1.6));
+    attack =
+      preset === 'wind-trumpet'
+        ? Math.max(0.022, Math.min(0.2, 0.028 + userAttack * 0.45))
+        : Math.max(0.032, Math.min(0.26, 0.042 + userAttack * 0.55));
+    release =
+      scheduledDuration !== undefined
+        ? Math.max(0.075, Math.min(0.32, userRelease))
+        : Math.max(0.09, Math.min(0.5, userRelease));
+  } else if (isPluck || isUprightBass) {
+    attack = userAttack > 0.04 ? Math.min(0.35, userAttack) : 0.0015;
+    release =
+      scheduledDuration !== undefined
+        ? Math.max(0.12, Math.min(0.55, userRelease * 1.25))
+        : Math.max(0.18, Math.min(1.2, userRelease * 1.6));
   } else if (is808 || isOrganBass) {
     attack = 0.003;
-    release = scheduledDuration !== undefined
-      ? Math.max(0.06, Math.min(0.28, userRelease))
-      : Math.max(0.08, Math.min(0.45, userRelease));
+    release =
+      scheduledDuration !== undefined
+        ? Math.max(0.06, Math.min(0.28, userRelease))
+        : Math.max(0.08, Math.min(0.45, userRelease));
   }
 
   const peakTime = startTime + attack;
@@ -175,20 +263,26 @@ export function spawnInstrumentVoice(
   env.gain.linearRampToValueAtTime(Math.max(0.0002, amp), peakTime);
 
   const addOsc = (
-    type: OscillatorType,
+    type: OscillatorType | 'custom',
     hz: number,
     gainAmt: number,
     options?: {
+      wave?: PeriodicWave;
       detune?: number;
       pan?: number;
       decaySec?: number;
       startOffset?: number;
       target?: AudioNode;
+      swellInSec?: number;
     }
   ): OscillatorNode => {
     const t0 = startTime + (options?.startOffset ?? 0);
     const osc = ctx.createOscillator();
-    osc.type = type;
+    if (options?.wave) {
+      osc.setPeriodicWave(options.wave);
+    } else if (type !== 'custom') {
+      osc.type = type;
+    }
     osc.frequency.setValueAtTime(Math.max(20, Math.min(18000, hz)), t0);
     const baseDetune = options?.detune ?? 0;
     if (options?.detune) {
@@ -197,9 +291,15 @@ export function spawnInstrumentVoice(
     glideEntries.push({ param: osc.detune, baseDetune });
 
     const g = trackNode(ctx.createGain());
-    g.gain.setValueAtTime(Math.max(0.0001, gainAmt), t0);
+    if (options?.swellInSec) {
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(Math.max(0.0001, gainAmt), t0 + options.swellInSec);
+    } else {
+      g.gain.setValueAtTime(Math.max(0.0001, gainAmt), t0);
+    }
     if (options?.decaySec) {
-      g.gain.exponentialRampToValueAtTime(0.0001, t0 + options.decaySec);
+      const decayAnchor = options?.swellInSec ? t0 + options.swellInSec : t0;
+      g.gain.exponentialRampToValueAtTime(0.0001, decayAnchor + options.decaySec);
     }
 
     osc.connect(g);
@@ -216,6 +316,37 @@ export function spawnInstrumentVoice(
     stoppableSources.push(osc);
     allNodes.push(osc);
     return osc;
+  };
+
+  const addBufferVoice = (
+    buffer: AudioBuffer,
+    gainAmt: number,
+    options?: { pan?: number; target?: AudioNode; playbackRate?: number }
+  ): AudioBufferSourceNode => {
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    if (options?.playbackRate && Math.abs(options.playbackRate - 1) > 0.0001) {
+      src.playbackRate.setValueAtTime(options.playbackRate, startTime);
+    }
+    glideEntries.push({ param: src.detune, baseDetune: 0 });
+
+    const g = trackNode(ctx.createGain());
+    g.gain.setValueAtTime(gainAmt, startTime);
+    src.connect(g);
+
+    const destNode = options?.target ?? voiceSum;
+    if (options?.pan && Math.abs(options.pan) > 0.01) {
+      const p = trackNode(safePan(ctx, options.pan));
+      g.connect(p);
+      p.connect(destNode);
+    } else {
+      g.connect(destNode);
+    }
+
+    src.start(startTime);
+    stoppableSources.push(src);
+    allNodes.push(src);
+    return src;
   };
 
   const addNoiseBurst = (
@@ -245,18 +376,60 @@ export function spawnInstrumentVoice(
     nf.connect(ng);
     ng.connect(target ?? voiceSum);
 
-    // Randomize start offset so chords never phase-lock identical hammer clicks
     const offset = Math.random() * 1.4;
     noise.start(startTime, offset);
     stoppableSources.push(noise);
     allNodes.push(noise);
   };
 
+  /**
+   * Sustained physical breath / bow-rosin airflow layer that breathes throughout the held note
+   * rather than cutting off after 40ms.
+   */
+  const addSustainedAir = (
+    filterType: BiquadFilterType,
+    centerHz: number,
+    q: number,
+    gainAmt: number,
+    swellSec: number,
+    pan = 0
+  ) => {
+    const noise = ctx.createBufferSource();
+    noise.buffer = getWhiteNoiseBuffer(ctx);
+    noise.loop = true;
+
+    const nf = trackNode(ctx.createBiquadFilter());
+    nf.type = filterType;
+    nf.frequency.setValueAtTime(Math.max(150, Math.min(14000, centerHz)), startTime);
+    nf.Q.value = q;
+
+    const ng = trackNode(ctx.createGain());
+    ng.gain.setValueAtTime(0.0001, startTime);
+    ng.gain.linearRampToValueAtTime(Math.max(0.0002, gainAmt), startTime + Math.max(0.012, swellSec));
+
+    noise.connect(nf);
+    nf.connect(ng);
+    if (Math.abs(pan) > 0.01) {
+      const p = trackNode(safePan(ctx, pan));
+      ng.connect(p);
+      p.connect(voiceSum);
+    } else {
+      ng.connect(voiceSum);
+    }
+
+    noise.start(startTime, Math.random() * 1.6);
+    stoppableSources.push(noise);
+    allNodes.push(noise);
+    return ng;
+  };
+
   const addVibrato = (
     targets: OscillatorNode[],
     rateHz: number,
     depthCents: number,
-    delaySec: number
+    delaySec: number,
+    tremTargetGain?: GainNode,
+    tremDepth = 0
   ) => {
     const lfo = ctx.createOscillator();
     lfo.type = 'sine';
@@ -265,12 +438,22 @@ export function spawnInstrumentVoice(
     const lfoGain = trackNode(ctx.createGain());
     lfoGain.gain.setValueAtTime(0.0001, startTime);
     lfoGain.gain.setValueAtTime(0.0001, startTime + delaySec);
-    lfoGain.gain.linearRampToValueAtTime(depthCents, startTime + delaySec + 0.22);
+    lfoGain.gain.linearRampToValueAtTime(depthCents, startTime + delaySec + 0.24);
 
     lfo.connect(lfoGain);
     for (const osc of targets) {
       lfoGain.connect(osc.detune);
     }
+
+    if (tremTargetGain && tremDepth > 0) {
+      const tGain = trackNode(ctx.createGain());
+      tGain.gain.setValueAtTime(0.0001, startTime);
+      tGain.gain.setValueAtTime(0.0001, startTime + delaySec);
+      tGain.gain.linearRampToValueAtTime(tremDepth, startTime + delaySec + 0.24);
+      lfo.connect(tGain);
+      tGain.connect(tremTargetGain.gain);
+    }
+
     lfo.start(startTime);
     stoppableSources.push(lfo);
     allNodes.push(lfo);
@@ -289,133 +472,114 @@ export function spawnInstrumentVoice(
     allNodes.push(lfo);
   };
 
-  // Build synthesis graph per preset
-  switch (preset) {
-    case 'grand': {
-      // Acoustic Concert Grand Piano:
-      // 1. Inharmonic steel string partials with stereo unison detuned pairs
-      // 2. Velocity-sensitive felt hammer noise transient
-      // 3. Woody soundboard resonance bump around 230 Hz
-      // 4. Key-scaled partial decay (bass rings warm & long, treble sparkles & tightens)
-      const unisonSpread = 1.6 + velNorm * 0.9;
-      const baseDecay = 2.6 * pianoDecayScale + 0.5;
-      addOsc('triangle', freq, 0.34, { detune: -unisonSpread, pan: keyPan - 0.14, decaySec: baseDecay });
-      addOsc('triangle', freq, 0.34, { detune: unisonSpread, pan: keyPan + 0.14, decaySec: baseDecay * 0.96 });
-      addOsc('sine', freq * 1.0002, 0.28, { pan: keyPan, decaySec: baseDecay * 1.1 });
-      // Slightly stretched inharmonic upper partials (real steel string stiffness!)
-      addOsc('sawtooth', freq * 2.0012, 0.11 + velNorm * 0.08, {
-        detune: -1.1,
-        pan: keyPan - 0.08,
-        decaySec: baseDecay * 0.52,
-      });
-      addOsc('sine', freq * 3.0045, 0.075 + velNorm * 0.06, {
-        pan: keyPan + 0.06,
-        decaySec: baseDecay * 0.34,
-      });
-      addOsc('sine', freq * 4.011, 0.045 + velNorm * 0.055, {
-        pan: keyPan,
-        decaySec: baseDecay * 0.22,
-      });
-      if (freq < 950) {
-        addOsc('sine', freq * 5.022, 0.022 + velNorm * 0.03, {
-          decaySec: baseDecay * 0.14,
-        });
-      }
+  const applyPitchScoop = (targets: Array<{ osc: OscillatorNode; base?: number }>, startOffsetCents: number, scoopSec: number) => {
+    for (const item of targets) {
+      const base = item.base ?? 0;
+      item.osc.detune.setValueAtTime(base + startOffsetCents, startTime);
+      item.osc.detune.linearRampToValueAtTime(base, startTime + scoopSec);
+    }
+  };
 
-      // Soft felt hammer thump + crisp wood knock
-      addNoiseBurst('bandpass', 650 + keyNorm * 2600 + velNorm * 900, 1.4, 0.24 * velNorm, 0.0015, 0.028);
-      addNoiseBurst('highpass', 1800 + keyNorm * 1400, 0.7, 0.085 * velNorm, 0.001, 0.015);
+  // Use real studio multi-sample recordings when cached/loaded; seamlessly fall back to physical modeling if offline/loading
+  if (sampledHit) {
+    const src = ctx.createBufferSource();
+    src.buffer = sampledHit.buffer;
+    const baseDetune = (pitch - sampledHit.rootMidi) * 100;
+    src.detune.setValueAtTime(baseDetune, startTime);
+    glideEntries.push({ param: src.detune, baseDetune });
+    if (sampledHit.sustainLoop && sampledHit.loopEndSec > sampledHit.loopStartSec + 0.1) {
+      src.loop = true;
+      src.loopStart = sampledHit.loopStartSec;
+      src.loopEnd = sampledHit.loopEndSec;
+    }
 
+    const p = trackNode(safePan(ctx, keyPan * 0.65));
+    src.connect(p);
+    p.connect(voiceSum);
+    src.start(startTime);
+    stoppableSources.push(src);
+    allNodes.push(src);
+
+    if (preset === 'studio') {
       bodyEq = trackNode(ctx.createBiquadFilter());
       bodyEq.type = 'peaking';
-      bodyEq.frequency.value = 235;
+      bodyEq.frequency.value = 330;
       bodyEq.Q.value = 1.1;
-      bodyEq.gain.value = 3.5;
+      bodyEq.gain.value = 2.8;
+    }
 
-      const peakCut = Math.min(9200, 950 + params.brightness * 4200 + velNorm * 3200 + keyNorm * 1200);
-      const settleCut = Math.max(360, 420 + params.brightness * 1500 + keyNorm * 520);
+    const maxSampleCut = Math.min(18500, 1400 + params.brightness * 15500 + velNorm * 2200);
+    voiceFilter.frequency.setValueAtTime(maxSampleCut, startTime);
+    voiceFilter.Q.value = 0.5;
+  } else switch (preset) {
+    case 'grand':
+    case 'studio':
+    case 'bright': {
+      // Coupled 3-string Stiff Steel-Wire Waveguide + Felt Hammer Contact + Acoustic Soundboard IR
+      const pianoBuf = getPianoSampleBuffer(ctx, preset, pitch, velNorm);
+      addBufferVoice(pianoBuf, 1.0);
+
+      bodyConvolverKind = preset === 'studio' ? 'piano-upright' : 'piano-grand';
+      bodyConvolverMix = preset === 'studio' ? 0.34 : 0.44;
+
+      if (preset === 'studio') {
+        bodyEq = trackNode(ctx.createBiquadFilter());
+        bodyEq.type = 'peaking';
+        bodyEq.frequency.value = 340;
+        bodyEq.Q.value = 1.25;
+        bodyEq.gain.value = 2.6;
+      } else if (preset === 'bright') {
+        bodyEq = trackNode(ctx.createBiquadFilter());
+        bodyEq.type = 'peaking';
+        bodyEq.frequency.value = 2600;
+        bodyEq.Q.value = 0.85;
+        bodyEq.gain.value = 2.2;
+      }
+
+      const maxCut = preset === 'bright' ? 14000 : preset === 'studio' ? 10500 : 12500;
+      const peakCut = Math.min(maxCut, 900 + params.brightness * 6800 + velNorm * 3200 + keyNorm * 1400);
+      const settleCut = Math.max(480, 600 + params.brightness * 4200 + keyNorm * 700);
       voiceFilter.frequency.setValueAtTime(peakCut, startTime);
-      voiceFilter.frequency.exponentialRampToValueAtTime(settleCut, startTime + 0.28 + pianoDecayScale * 0.65);
+      voiceFilter.frequency.exponentialRampToValueAtTime(settleCut, startTime + 0.35 + pianoDecayScale * 0.7);
       voiceFilter.Q.value = 0.55;
       break;
     }
 
-    case 'studio': {
-      // Studio Upright Piano: closer mic, tighter woody decay, punchy midrange
-      const baseDecay = 1.9 * pianoDecayScale + 0.35;
-      addOsc('triangle', freq, 0.38, { detune: -2.4, pan: keyPan - 0.1, decaySec: baseDecay });
-      addOsc('sawtooth', freq * 1.0005, 0.14, { detune: 2.2, pan: keyPan + 0.1, decaySec: baseDecay * 0.72 });
-      addOsc('sine', freq * 2.002, 0.13 + velNorm * 0.07, { decaySec: baseDecay * 0.45 });
-      addOsc('sine', freq * 3.006, 0.08 + velNorm * 0.05, { decaySec: baseDecay * 0.26 });
-      addOsc('sine', freq * 4.014, 0.04 + velNorm * 0.04, { decaySec: baseDecay * 0.16 });
-
-      addNoiseBurst('bandpass', 920 + keyNorm * 2200, 1.8, 0.28 * velNorm, 0.001, 0.022);
-
-      bodyEq = trackNode(ctx.createBiquadFilter());
-      bodyEq.type = 'peaking';
-      bodyEq.frequency.value = 390;
-      bodyEq.Q.value = 1.4;
-      bodyEq.gain.value = 4.0;
-
-      const peakCut = Math.min(8800, 1200 + params.brightness * 3800 + velNorm * 2800);
-      voiceFilter.frequency.setValueAtTime(peakCut, startTime);
-      voiceFilter.frequency.exponentialRampToValueAtTime(Math.max(420, 560 + params.brightness * 1500), startTime + 0.22 + pianoDecayScale * 0.45);
-      voiceFilter.Q.value = 0.7;
-      break;
-    }
-
-    case 'bright': {
-      // Concert Bright Piano: sharper hammer, lively stereo unison, extended high sparkle
-      const baseDecay = 2.9 * pianoDecayScale + 0.45;
-      addOsc('sawtooth', freq, 0.18, { detune: -3.0, pan: keyPan - 0.18, decaySec: baseDecay * 0.8 });
-      addOsc('triangle', freq, 0.36, { detune: 2.6, pan: keyPan + 0.18, decaySec: baseDecay });
-      addOsc('sine', freq * 2.0015, 0.18 + velNorm * 0.09, { pan: keyPan - 0.1, decaySec: baseDecay * 0.6 });
-      addOsc('sine', freq * 3.005, 0.11 + velNorm * 0.07, { pan: keyPan + 0.1, decaySec: baseDecay * 0.38 });
-      addOsc('sine', freq * 4.012, 0.07 + velNorm * 0.05, { decaySec: baseDecay * 0.26 });
-      if (freq < 1100) {
-        addOsc('sine', freq * 6.028, 0.032 + velNorm * 0.03, { decaySec: baseDecay * 0.16 });
-      }
-
-      addNoiseBurst('bandpass', 1800 + keyNorm * 2600, 1.3, 0.3 * velNorm, 0.001, 0.02);
-
-      bodyEq = trackNode(ctx.createBiquadFilter());
-      bodyEq.type = 'peaking';
-      bodyEq.frequency.value = 2800;
-      bodyEq.Q.value = 0.9;
-      bodyEq.gain.value = 2.5;
-
-      const peakCut = Math.min(12500, 1800 + params.brightness * 5500 + velNorm * 3500);
-      voiceFilter.frequency.setValueAtTime(peakCut, startTime);
-      voiceFilter.frequency.exponentialRampToValueAtTime(Math.max(600, 820 + params.brightness * 2200), startTime + 0.4 + pianoDecayScale * 0.6);
-      voiceFilter.Q.value = 0.65;
-      break;
-    }
-
     case 'rhodes': {
-      // Warm Fender Rhodes Electric Tine Piano: sine body + FM metallic bell bark + gentle tremolo
+      // Authentic Fender Rhodes Electro-Mechanical Tine:
+      // 1. Sine tine core + asymmetric magnetic pickup bark WaveShaper
+      // 2. Struck metallic tine overtone ping + soft neoprene hammer tap
+      // 3. Classic warm stereo tremolo
+      const barkBus = trackNode(ctx.createGain());
+      barkBus.gain.value = 1;
+
       const carrier = ctx.createOscillator();
       carrier.type = 'sine';
       carrier.frequency.setValueAtTime(freq, startTime);
 
       const mod = ctx.createOscillator();
       mod.type = 'sine';
-      const tineRatio = freq > 1000 ? 3 : freq > 550 ? 7 : 14;
-      mod.frequency.setValueAtTime(Math.min(ctx.sampleRate * 0.4, freq * tineRatio), startTime); // Classic bell tine ratio without Nyquist aliasing
+      const tineRatio = freq > 1000 ? 3 : freq > 550 ? 7 : 11;
+      mod.frequency.setValueAtTime(Math.min(ctx.sampleRate * 0.4, freq * tineRatio), startTime);
       const modGain = trackNode(ctx.createGain());
-      const tineAmt = freq * (0.45 + velNorm * 1.15);
-      modGain.gain.setValueAtTime(tineAmt, startTime);
-      modGain.gain.exponentialRampToValueAtTime(0.01, startTime + 0.18 + (1 - keyNorm) * 0.16);
-
+      modGain.gain.setValueAtTime(freq * (0.25 + velNorm * 0.85), startTime);
+      modGain.gain.exponentialRampToValueAtTime(0.01, startTime + 0.14 + (1 - keyNorm) * 0.12);
       mod.connect(modGain);
       modGain.connect(carrier.frequency);
 
-      const bodyGain = trackNode(ctx.createGain());
-      bodyGain.gain.setValueAtTime(0.68, startTime);
-      // Gentle classic tremolo
+      const driveGain = trackNode(ctx.createGain());
+      driveGain.gain.setValueAtTime(0.45 + velNorm * 0.72, startTime);
+      driveGain.gain.exponentialRampToValueAtTime(0.42, startTime + 0.32);
+
+      const pickupShaper = trackNode(ctx.createWaveShaper());
+      pickupShaper.curve = getPickupBarkCurve(ctx);
+
       const trem = trackNode(ctx.createGain());
       trem.gain.value = 0.88;
-      carrier.connect(bodyGain);
-      bodyGain.connect(trem);
+
+      carrier.connect(driveGain);
+      driveGain.connect(pickupShaper);
+      pickupShaper.connect(trem);
       trem.connect(voiceSum);
 
       carrier.start(startTime);
@@ -425,37 +589,46 @@ export function spawnInstrumentVoice(
       stoppableSources.push(carrier, mod);
       allNodes.push(carrier, mod);
 
-      // Warm sub-tine harmonic
-      addOsc('triangle', freq, 0.2, { detune: 1.5, decaySec: 2.2 });
-      addOsc('sine', freq * 2, 0.14 * velNorm, { decaySec: 0.9 });
+      // Pure warm fundamental reinforcement + metallic tine shimmer
+      addOsc('triangle', freq, 0.24, { detune: 1.4, decaySec: 2.4 });
+      if (freq * 2 < ctx.sampleRate * 0.42) {
+        addOsc('sine', freq * 2, 0.12 * velNorm, { decaySec: 0.75 });
+      }
+      // Neoprene hammer felt tap
+      addNoiseBurst('bandpass', 720 + keyNorm * 1400, 1.8, 0.13 * velNorm, 0.001, 0.016);
+      addTremolo(trem, 4.3, 0.11);
 
-      addTremolo(trem, 4.4, 0.12);
+      bodyEq = trackNode(ctx.createBiquadFilter());
+      bodyEq.type = 'peaking';
+      bodyEq.frequency.value = 320;
+      bodyEq.Q.value = 0.9;
+      bodyEq.gain.value = 2.8;
 
-      const cut = Math.min(7200, 900 + params.brightness * 3600 + velNorm * 1800);
+      const cut = Math.min(7800, 950 + params.brightness * 3800 + velNorm * 1800);
       voiceFilter.frequency.setValueAtTime(cut, startTime);
-      voiceFilter.frequency.exponentialRampToValueAtTime(Math.max(480, cut * 0.45), startTime + 0.65);
-      voiceFilter.Q.value = 0.8;
+      voiceFilter.frequency.exponentialRampToValueAtTime(Math.max(520, cut * 0.48), startTime + 0.65);
+      voiceFilter.Q.value = 0.75;
       break;
     }
 
     case 'electric': {
-      // Glassy 80s DX7 FM Electric Piano
+      // Multi-operator 80s DX Bell Electric Piano + Stereo Chorus Body
       const carrier = ctx.createOscillator();
       carrier.type = 'sine';
       carrier.frequency.setValueAtTime(freq, startTime);
 
       const mod = ctx.createOscillator();
       mod.type = 'sine';
-      mod.frequency.setValueAtTime(freq * 7, startTime);
+      mod.frequency.setValueAtTime(Math.min(ctx.sampleRate * 0.4, freq * 7), startTime);
       const modGain = trackNode(ctx.createGain());
-      modGain.gain.setValueAtTime(freq * (1.2 + velNorm * 1.4), startTime);
-      modGain.gain.exponentialRampToValueAtTime(freq * 0.08, startTime + 0.6);
+      modGain.gain.setValueAtTime(freq * (1.05 + velNorm * 1.35), startTime);
+      modGain.gain.exponentialRampToValueAtTime(freq * 0.06, startTime + 0.55);
 
       mod.connect(modGain);
       modGain.connect(carrier.frequency);
 
       const cg = trackNode(ctx.createGain());
-      cg.gain.value = 0.56;
+      cg.gain.value = 0.54;
       carrier.connect(cg);
       cg.connect(voiceSum);
 
@@ -466,21 +639,317 @@ export function spawnInstrumentVoice(
       stoppableSources.push(carrier, mod);
       allNodes.push(carrier, mod);
 
-      // Stereo glassy chorus layer
-      addOsc('sine', freq * 2, 0.16, { detune: -5, pan: -0.25, decaySec: 1.5 });
-      addOsc('sine', freq * 3, 0.08, { detune: 5, pan: 0.25, decaySec: 0.7 });
+      addOsc('triangle', freq, 0.18, { detune: -5.5, pan: -0.35, decaySec: 1.9 });
+      addOsc('triangle', freq, 0.18, { detune: 5.5, pan: 0.35, decaySec: 1.9 });
+      addOsc('sine', freq * 2, 0.15, { detune: -4, pan: -0.25, decaySec: 1.4 });
+      addOsc('sine', freq * 3, 0.075, { detune: 4, pan: 0.25, decaySec: 0.65 });
 
-      voiceFilter.frequency.setValueAtTime(Math.min(11000, 2200 + params.brightness * 6500), startTime);
+      voiceFilter.frequency.setValueAtTime(Math.min(11500, 2200 + params.brightness * 6800), startTime);
       voiceFilter.Q.value = 0.6;
       break;
     }
 
+    case 'str-pluck':
+    case 'str-harp':
+    case 'bass-upright': {
+      // True Karplus-Strong Digital Waveguide Plucked String + Wood Cavity Convolver IR
+      const targetPluckPitch = preset === 'bass-upright' ? Math.max(24, pitch - 12) : pitch;
+      const pluckBuf = getPluckSampleBuffer(ctx, preset, targetPluckPitch, velNorm);
+      addBufferVoice(pluckBuf, 1.0);
+
+      bodyConvolverKind = 'guitar-wood';
+      bodyConvolverMix = preset === 'str-pluck' ? 0.5 : preset === 'str-harp' ? 0.38 : 0.28;
+
+      if (preset === 'bass-upright') {
+        bodyEq = trackNode(ctx.createBiquadFilter());
+        bodyEq.type = 'peaking';
+        bodyEq.frequency.value = 105;
+        bodyEq.Q.value = 1.2;
+        bodyEq.gain.value = 3.5;
+
+        bodyEq2 = trackNode(ctx.createBiquadFilter());
+        bodyEq2.type = 'peaking';
+        bodyEq2.frequency.value = 440;
+        bodyEq2.Q.value = 1.4;
+        bodyEq2.gain.value = 2.0;
+
+        voiceFilter.frequency.setValueAtTime(Math.min(4800, 620 + params.brightness * 2400 + velNorm * 900), startTime);
+      } else {
+        const peakCut = Math.min(12500, 1800 + params.brightness * 6800 + velNorm * 2600);
+        voiceFilter.frequency.setValueAtTime(peakCut, startTime);
+        voiceFilter.frequency.exponentialRampToValueAtTime(
+          Math.max(480, 640 + params.brightness * 3600),
+          startTime + 0.55
+        );
+      }
+      voiceFilter.Q.value = 0.6;
+      break;
+    }
+
+    case 'str-bell': {
+      // Modal Celesta / Glockenspiel Bar + Wooden Chamber Resonance
+      const bellBuf = getBellSampleBuffer(ctx, pitch, velNorm);
+      addBufferVoice(bellBuf, 1.0);
+
+      bodyConvolverKind = 'piano-upright';
+      bodyConvolverMix = 0.24;
+
+      voiceFilter.frequency.setValueAtTime(Math.min(14000, 3200 + params.brightness * 7500), startTime);
+      voiceFilter.Q.value = 0.5;
+      break;
+    }
+
+    case 'str-ensemble': {
+      // Orchestral Bowed String Section:
+      // 6 Helmholtz bowed voices with unsynchronized human vibratos + rosin bow friction + Violin Wood Body IR
+      const players = [
+        { detune: -13, pan: -0.78, rate: 4.85, depth: 7.5, delay: 0.26, gain: 0.17 },
+        { detune: -6.5, pan: -0.45, rate: 5.35, depth: 8.5, delay: 0.22, gain: 0.18 },
+        { detune: -1.8, pan: -0.15, rate: 5.75, depth: 7.0, delay: 0.3, gain: 0.19 },
+        { detune: 2.4, pan: 0.18, rate: 5.15, depth: 8.0, delay: 0.24, gain: 0.19 },
+        { detune: 7.2, pan: 0.48, rate: 5.95, depth: 8.5, delay: 0.28, gain: 0.18 },
+        { detune: 13.5, pan: 0.78, rate: 4.65, depth: 7.5, delay: 0.2, gain: 0.17 },
+      ];
+      for (const pl of players) {
+        const osc = addOsc('custom', freq, pl.gain, {
+          wave: waves.bowedString,
+          detune: pl.detune,
+          pan: pl.pan,
+        });
+        addVibrato([osc], pl.rate, pl.depth, pl.delay);
+      }
+      // Cello octave foundation
+      addOsc('custom', freq * 0.5, 0.2, { wave: waves.bowedString, pan: 0 });
+      // Subtle bow rosin hair friction (attack + sustained friction air)
+      addNoiseBurst('bandpass', 2600, 1.9, 0.055 * velNorm, 0.05, 0.14);
+      addSustainedAir('bandpass', 2900, 2.2, 0.022 * velNorm, attack + 0.08);
+
+      bodyConvolverKind = 'violin-wood';
+      bodyConvolverMix = 0.58;
+
+      bodyEq = trackNode(ctx.createBiquadFilter());
+      bodyEq.type = 'peaking';
+      bodyEq.frequency.value = 490;
+      bodyEq.Q.value = 1.1;
+      bodyEq.gain.value = 3.2;
+
+      bodyEq2 = trackNode(ctx.createBiquadFilter());
+      bodyEq2.type = 'peaking';
+      bodyEq2.frequency.value = 2350;
+      bodyEq2.Q.value = 1.3;
+      bodyEq2.gain.value = 2.0;
+
+      const cut = Math.min(7600, 1100 + params.brightness * 3600 + velNorm * 900);
+      voiceFilter.frequency.setValueAtTime(Math.max(420, cut * 0.55), startTime);
+      voiceFilter.frequency.linearRampToValueAtTime(cut, startTime + attack + 0.18);
+      voiceFilter.Q.value = 0.65;
+      break;
+    }
+
+    case 'str-violin': {
+      // Expressive Solo Violin: Helmholtz bowed core + rosin bite + subtle pitch slide-in + Violin Body IR
+      const solo = addOsc('custom', freq, 0.56, { wave: waves.bowedString });
+      const bowDouble = addOsc('custom', freq, 0.2, { wave: waves.bowedString, detune: 1.9, pan: 0.12 });
+      applyPitchScoop([{ osc: solo }], -16, 0.045);
+      addVibrato([solo, bowDouble], 5.65, 13, 0.2);
+
+      // Rosin bow scratch onset + gentle bow friction whisper
+      addNoiseBurst('bandpass', Math.min(4800, 1900 + freq * 1.4), 2.1, 0.07 * velNorm, 0.015, 0.085);
+      addSustainedAir('bandpass', 3200, 2.0, 0.025 * velNorm, attack + 0.05);
+
+      bodyConvolverKind = 'violin-wood';
+      bodyConvolverMix = 0.55;
+
+      bodyEq = trackNode(ctx.createBiquadFilter());
+      bodyEq.type = 'peaking';
+      bodyEq.frequency.value = 515;
+      bodyEq.Q.value = 1.5;
+      bodyEq.gain.value = 4.2;
+
+      bodyEq2 = trackNode(ctx.createBiquadFilter());
+      bodyEq2.type = 'peaking';
+      bodyEq2.frequency.value = 2400;
+      bodyEq2.Q.value = 1.6;
+      bodyEq2.gain.value = 3.2;
+
+      const cut = Math.min(8200, 1350 + params.brightness * 4000 + velNorm * 1200);
+      voiceFilter.frequency.setValueAtTime(Math.max(480, cut * 0.52), startTime);
+      voiceFilter.frequency.linearRampToValueAtTime(cut, startTime + attack + 0.09);
+      voiceFilter.Q.value = 0.7;
+      break;
+    }
+
+    case 'wind-flute': {
+      // Physical Edge-Tone Flute:
+      // 1. Jet harmonic pipe + temporary 2*freq octave overblow chiff on attack
+      // 2. Continuous harmonic-tracked breath noise + high airy stream
+      // 3. Coupled pitch & breath vibrato
+      const fMain = addOsc('custom', freq, 0.62, { wave: waves.fluteJet });
+      // Overblow octave transient blooms for 35ms then settles down like real flutist tongue attack
+      const fOver = addOsc('sine', Math.min(ctx.sampleRate * 0.4, freq * 2), 0.16 * velNorm, {
+        decaySec: 0.07,
+      });
+
+      const fluteGain = trackNode(ctx.createGain());
+      fluteGain.gain.value = 1;
+      // Continuous embouchure air turbulence (narrow tracked + open breath shimmer)
+      addNoiseBurst('bandpass', Math.min(6200, freq * 2.1 + 700), 2.5, 0.11 * velNorm, 0.015, 0.07);
+      addSustainedAir('bandpass', Math.min(7200, freq * 1.95 + 650), 2.2, 0.048 * velNorm, attack + 0.04);
+      addSustainedAir('highpass', 2600, 0.7, 0.022 * velNorm, attack + 0.08);
+
+      addVibrato([fMain, fOver], 5.2, 11, 0.24, voiceSum, 0.045);
+
+      const cut = Math.min(9200, 1500 + params.brightness * 4200 + velNorm * 1100);
+      voiceFilter.frequency.setValueAtTime(cut, startTime);
+      voiceFilter.Q.value = 0.65;
+      void fluteGain;
+      break;
+    }
+
+    case 'wind-pan': {
+      // Closed Bamboo Pan Flute: odd-harmonic hollow pipe + breath chiff + initial pitch scoop
+      const p1 = addOsc('custom', freq, 0.56, { wave: waves.fluteJet });
+      const p3 = addOsc('sine', Math.min(ctx.sampleRate * 0.4, freq * 3), 0.09, { decaySec: 0.28 });
+      applyPitchScoop([{ osc: p1 }], -22, 0.048);
+
+      // Strong woody bamboo blow chiff + sustained soft breath
+      addNoiseBurst('bandpass', Math.min(5200, freq * 2.3 + 650), 1.9, 0.22 * velNorm, 0.01, 0.09);
+      addSustainedAir('bandpass', Math.min(4800, freq * 1.7 + 750), 1.8, 0.055 * velNorm, attack + 0.05);
+      addVibrato([p1, p3], 4.85, 8.5, 0.28);
+
+      bodyEq = trackNode(ctx.createBiquadFilter());
+      bodyEq.type = 'peaking';
+      bodyEq.frequency.value = Math.min(2800, Math.max(380, freq * 1.5));
+      bodyEq.Q.value = 1.4;
+      bodyEq.gain.value = 2.8;
+
+      voiceFilter.frequency.setValueAtTime(Math.min(7200, 1100 + params.brightness * 3600), startTime);
+      voiceFilter.Q.value = 0.8;
+      break;
+    }
+
+    case 'wind-clarinet': {
+      // Cylindrical Single-Reed Clarinet:
+      // Hollow odd-harmonic wave -> asymmetric reed saturation -> wood bore formants + tongue click
+      const reedShaper = trackNode(ctx.createWaveShaper());
+      reedShaper.curve = getReedCurve(ctx);
+
+      const c1 = addOsc('custom', freq, 0.52, { wave: waves.clarinetReed, target: reedShaper });
+      const c3 = addOsc('sine', Math.min(ctx.sampleRate * 0.4, freq * 3), 0.12, { target: reedShaper });
+      reedShaper.connect(voiceSum);
+
+      // Tongue/reed click + subtle sustained breath
+      addNoiseBurst('bandpass', Math.min(4200, freq * 1.7 + 700), 2.8, 0.08 * velNorm, 0.004, 0.032);
+      addSustainedAir('bandpass', 2100, 1.8, 0.018 * velNorm, attack + 0.04);
+      addVibrato([c1, c3], 5.0, 6.5, 0.34);
+
+      bodyEq = trackNode(ctx.createBiquadFilter());
+      bodyEq.type = 'peaking';
+      bodyEq.frequency.value = 1150;
+      bodyEq.Q.value = 1.7;
+      bodyEq.gain.value = 3.8;
+
+      bodyEq2 = trackNode(ctx.createBiquadFilter());
+      bodyEq2.type = 'peaking';
+      bodyEq2.frequency.value = 2850;
+      bodyEq2.Q.value = 1.5;
+      bodyEq2.gain.value = 2.2;
+
+      voiceFilter.frequency.setValueAtTime(
+        Math.min(6400, 950 + params.brightness * 3000 + velNorm * 950),
+        startTime
+      );
+      voiceFilter.Q.value = 1.05;
+      break;
+    }
+
+    case 'wind-sax': {
+      // Conical Brass Reed Saxophone:
+      // Velocity-sensitive reed saturation -> brass horn body formants -> lip scoop + breathy vibrato
+      const reedShaper = trackNode(ctx.createWaveShaper());
+      reedShaper.curve = getReedCurve(ctx);
+
+      const drive = trackNode(ctx.createGain());
+      drive.gain.setValueAtTime(0.32 + velNorm * 0.62, startTime);
+
+      const s1 = addOsc('custom', freq, 0.65, { wave: waves.saxReed, target: drive });
+      const sSub = addOsc('sine', Math.max(28, freq * 0.5), 0.16, { target: voiceSum });
+      drive.connect(reedShaper);
+      reedShaper.connect(voiceSum);
+
+      applyPitchScoop([{ osc: s1 }], -28, 0.055);
+
+      // Sub-tone breath air (especially audible on softer notes like real tenor sax) + reed slap transient
+      addNoiseBurst('bandpass', 1650, 2.0, 0.095 * velNorm, 0.008, 0.045);
+      addSustainedAir('bandpass', 2400, 1.4, 0.028 * (0.4 + velNorm * 0.6), attack + 0.04);
+      addVibrato([s1, sSub], 5.35, 13, 0.26, voiceSum, 0.04);
+
+      bodyEq = trackNode(ctx.createBiquadFilter());
+      bodyEq.type = 'peaking';
+      bodyEq.frequency.value = 430;
+      bodyEq.Q.value = 1.4;
+      bodyEq.gain.value = 3.8;
+
+      bodyEq2 = trackNode(ctx.createBiquadFilter());
+      bodyEq2.type = 'peaking';
+      bodyEq2.frequency.value = 1320;
+      bodyEq2.Q.value = 1.5;
+      bodyEq2.gain.value = 3.4;
+
+      const peakCut = Math.min(6200, 820 + params.brightness * 2800 + velNorm * 1800);
+      voiceFilter.frequency.setValueAtTime(Math.max(300, peakCut * 0.42), startTime);
+      voiceFilter.frequency.linearRampToValueAtTime(peakCut, startTime + attack + 0.08);
+      voiceFilter.frequency.exponentialRampToValueAtTime(Math.max(380, peakCut * 0.68), startTime + 0.55);
+      voiceFilter.Q.value = 1.45;
+      break;
+    }
+
+    case 'wind-trumpet': {
+      // Physical Lip-Reed Trumpet / Brass Horn:
+      // Brassy harmonic core -> flared bell lowpass bloom + lip attack + concert hall brass body
+      const brassShaper = trackNode(ctx.createWaveShaper());
+      brassShaper.curve = getReedCurve(ctx);
+
+      const drive = trackNode(ctx.createGain());
+      drive.gain.setValueAtTime(0.42 + velNorm * 0.72, startTime);
+
+      const b1 = addOsc('custom', freq, 0.64, { wave: waves.brassHorn, target: drive });
+      const b2 = addOsc('custom', freq, 0.24, {
+        wave: waves.brassHorn,
+        detune: 2.5,
+        target: drive,
+      });
+      drive.connect(brassShaper);
+      brassShaper.connect(voiceSum);
+
+      applyPitchScoop([{ osc: b1 }, { osc: b2, base: 2.5 }], -20, 0.032);
+      // Lip buzz burst at attack
+      addNoiseBurst('bandpass', 1200 + velNorm * 900, 1.8, 0.11 * velNorm, 0.004, 0.032);
+      addVibrato([b1, b2], 5.4, 9.5, 0.34);
+
+      bodyConvolverKind = 'brass-hall';
+      bodyConvolverMix = 0.42;
+
+      bodyEq = trackNode(ctx.createBiquadFilter());
+      bodyEq.type = 'peaking';
+      bodyEq.frequency.value = 1150;
+      bodyEq.Q.value = 1.4;
+      bodyEq.gain.value = 3.5;
+
+      const brassStart = Math.max(320, 380 + params.brightness * 650);
+      const brassFlare = Math.min(8200, 1400 + params.brightness * 4200 + velNorm * 2400);
+      voiceFilter.frequency.setValueAtTime(brassStart, startTime);
+      voiceFilter.frequency.exponentialRampToValueAtTime(brassFlare, startTime + Math.max(0.035, attack + 0.04));
+      voiceFilter.Q.value = 1.8;
+      break;
+    }
+
     case 'pad-warm': {
-      // Lush 4-voice stereo detuned analog pad
-      addOsc('sawtooth', freq, 0.22, { detune: -11, pan: -0.65 });
-      addOsc('sawtooth', freq, 0.22, { detune: 11, pan: 0.65 });
-      addOsc('triangle', freq * 0.5, 0.34, { pan: 0 });
-      addOsc('sawtooth', freq * 2, 0.1, { detune: -6, pan: 0.3 });
+      addOsc('sawtooth', freq, 0.2, { detune: -12, pan: -0.68 });
+      addOsc('sawtooth', freq, 0.2, { detune: 12, pan: 0.68 });
+      addOsc('custom', freq, 0.22, { wave: waves.bowedString, detune: -3, pan: -0.25 });
+      addOsc('triangle', freq * 0.5, 0.32, { pan: 0 });
+      addOsc('sawtooth', freq * 2, 0.08, { detune: -6, pan: 0.3 });
 
       const baseCut = 340 + params.brightness * 2200;
       voiceFilter.frequency.setValueAtTime(Math.max(180, baseCut * 0.65), startTime);
@@ -490,27 +959,57 @@ export function spawnInstrumentVoice(
     }
 
     case 'pad-shimmer': {
-      // Airy choir/vocal formant pad
-      addOsc('sawtooth', freq, 0.2, { detune: -9, pan: -0.55 });
-      addOsc('sawtooth', freq, 0.2, { detune: 9, pan: 0.55 });
-      addOsc('sine', freq * 2, 0.18, { detune: -4, pan: -0.35 });
-      addOsc('sine', freq * 2, 0.18, { detune: 4, pan: 0.35 });
-      addNoiseBurst('bandpass', 2400, 2.2, 0.04, attack * 0.8, 1.4);
+      // Real Dual-Formant Vocal Choir ("Ooh -> Aah" vowel resonance + breathy air + human vibrato)
+      const choirMix = trackNode(ctx.createGain());
+      choirMix.gain.value = 1;
 
-      bodyEq = trackNode(ctx.createBiquadFilter());
-      bodyEq.type = 'peaking';
-      bodyEq.frequency.value = 780; // Open "ah" vocal formant
-      bodyEq.Q.value = 2.4;
-      bodyEq.gain.value = 5.5;
+      const v1 = addOsc('custom', freq, 0.24, { wave: waves.choirVocal, detune: -10, pan: -0.58, target: choirMix });
+      const v2 = addOsc('custom', freq, 0.24, { wave: waves.choirVocal, detune: -3, pan: -0.2, target: choirMix });
+      const v3 = addOsc('custom', freq, 0.24, { wave: waves.choirVocal, detune: 4, pan: 0.22, target: choirMix });
+      const v4 = addOsc('custom', freq, 0.24, { wave: waves.choirVocal, detune: 11, pan: 0.58, target: choirMix });
+      addVibrato([v1, v2], 4.9, 9, 0.3);
+      addVibrato([v3, v4], 5.4, 8.5, 0.34);
 
-      voiceFilter.frequency.setValueAtTime(520 + params.brightness * 2600, startTime);
-      voiceFilter.frequency.linearRampToValueAtTime(Math.min(7200, 1200 + params.brightness * 4200), startTime + attack + 0.6);
-      voiceFilter.Q.value = 1.2;
+      // Parallel F1 + F2 vocal formants shifting gently from "Ooh" to "Aah"
+      const f1 = trackNode(ctx.createBiquadFilter());
+      f1.type = 'bandpass';
+      f1.Q.value = 3.8;
+      f1.frequency.setValueAtTime(340, startTime);
+      f1.frequency.linearRampToValueAtTime(640, startTime + attack + 0.65);
+
+      const f2 = trackNode(ctx.createBiquadFilter());
+      f2.type = 'bandpass';
+      f2.Q.value = 4.2;
+      f2.frequency.setValueAtTime(820, startTime);
+      f2.frequency.linearRampToValueAtTime(1180, startTime + attack + 0.65);
+
+      const f1Gain = trackNode(ctx.createGain());
+      f1Gain.gain.value = 1.45;
+      const f2Gain = trackNode(ctx.createGain());
+      f2Gain.gain.value = 0.85;
+      const warmDry = trackNode(ctx.createGain());
+      warmDry.gain.value = 0.28;
+
+      choirMix.connect(f1);
+      f1.connect(f1Gain);
+      f1Gain.connect(voiceSum);
+
+      choirMix.connect(f2);
+      f2.connect(f2Gain);
+      f2Gain.connect(voiceSum);
+
+      choirMix.connect(warmDry);
+      warmDry.connect(voiceSum);
+
+      addSustainedAir('bandpass', 2500, 1.8, 0.032, attack + 0.2);
+
+      voiceFilter.frequency.setValueAtTime(700 + params.brightness * 3600, startTime);
+      voiceFilter.frequency.linearRampToValueAtTime(Math.min(7200, 1400 + params.brightness * 4200), startTime + attack + 0.6);
+      voiceFilter.Q.value = 0.9;
       break;
     }
 
     case 'pad-glass': {
-      // Ethereal crystalline glass cloud
       const v1 = addOsc('triangle', freq, 0.32, { detune: -6, pan: -0.5 });
       const v2 = addOsc('triangle', freq, 0.32, { detune: 6, pan: 0.5 });
       addOsc('sine', freq * 2.002, 0.16, { detune: -8, pan: 0.4 });
@@ -523,11 +1022,10 @@ export function spawnInstrumentVoice(
     }
 
     case 'pad-dark': {
-      // Deep moody midnight sub pad
       addOsc('sine', freq * 0.5, 0.48, { pan: 0 });
       addOsc('sawtooth', freq * 0.5, 0.18, { detune: -13, pan: -0.6 });
       addOsc('sawtooth', freq * 0.5, 0.18, { detune: 13, pan: 0.6 });
-      addOsc('triangle', freq, 0.16, { detune: 5, pan: 0.2 });
+      addOsc('custom', freq, 0.18, { wave: waves.bowedString, detune: 5, pan: 0.2 });
 
       const cut = 200 + params.brightness * 1250;
       voiceFilter.frequency.setValueAtTime(Math.max(120, cut * 0.7), startTime);
@@ -536,146 +1034,7 @@ export function spawnInstrumentVoice(
       break;
     }
 
-    case 'wind-flute': {
-      // Concert Flute: airy breath chiff + pure hollow pipe + delayed vibrato
-      const f1 = addOsc('sine', freq, 0.62);
-      const f2 = addOsc('triangle', freq * 2, 0.12);
-      addOsc('sine', freq * 3, 0.03);
-      addNoiseBurst('bandpass', Math.min(6000, freq * 2.2 + 900), 2.8, 0.11 * velNorm, 0.025, 0.09);
-      addNoiseBurst('highpass', 2400, 0.8, 0.028 * velNorm, 0.06, 0.85);
-      addVibrato([f1, f2], 5.3, 10, 0.26);
-
-      voiceFilter.frequency.setValueAtTime(Math.min(9000, 1400 + params.brightness * 4200 + velNorm * 1200), startTime);
-      voiceFilter.Q.value = 0.6;
-      break;
-    }
-
-    case 'wind-pan': {
-      // Pan Flute: warmer bamboo breath puff + soft woody triangle body
-      const p1 = addOsc('triangle', freq, 0.52);
-      const p2 = addOsc('sine', freq, 0.3);
-      addOsc('sine', freq * 3, 0.045, { decaySec: 0.18 });
-      addNoiseBurst('bandpass', Math.min(5200, freq * 1.9 + 700), 2.0, 0.22 * velNorm, 0.015, 0.11);
-      addNoiseBurst('bandpass', 1800, 1.5, 0.045 * velNorm, 0.05, 0.7);
-      addVibrato([p1, p2], 4.8, 8, 0.3);
-
-      voiceFilter.frequency.setValueAtTime(Math.min(7200, 1100 + params.brightness * 3600), startTime);
-      voiceFilter.Q.value = 0.8;
-      break;
-    }
-
-    case 'wind-clarinet': {
-      // Clarinet: distinctive odd-harmonic hollow square/triangle blend + soft reed attack
-      const c1 = addOsc('square', freq, 0.26);
-      const c2 = addOsc('triangle', freq, 0.38);
-      addOsc('sine', freq * 3, 0.12);
-      addNoiseBurst('bandpass', Math.min(4800, freq * 1.6 + 600), 2.4, 0.08 * velNorm, 0.02, 0.06);
-      addVibrato([c1, c2], 5.0, 7, 0.32);
-
-      bodyEq = trackNode(ctx.createBiquadFilter());
-      bodyEq.type = 'peaking';
-      bodyEq.frequency.value = Math.min(2600, Math.max(400, freq * 3));
-      bodyEq.Q.value = 1.6;
-      bodyEq.gain.value = 3.5;
-
-      voiceFilter.frequency.setValueAtTime(Math.min(6200, 950 + params.brightness * 3000 + velNorm * 900), startTime);
-      voiceFilter.Q.value = 1.0;
-      break;
-    }
-
-    case 'wind-sax': {
-      // Warm Saxophone: expressive brassy saw reed + resonant filter swell + gentle vibrato
-      const s1 = addOsc('sawtooth', freq, 0.36, { detune: -2 });
-      const s2 = addOsc('triangle', freq, 0.3, { detune: 2 });
-      addOsc('sine', freq * 0.5, 0.16);
-      addNoiseBurst('bandpass', 1500, 1.8, 0.09 * velNorm, 0.015, 0.06);
-      addVibrato([s1, s2], 5.4, 12, 0.28);
-
-      const peakCut = Math.min(5800, 820 + params.brightness * 2600 + velNorm * 1400);
-      voiceFilter.frequency.setValueAtTime(Math.max(320, peakCut * 0.5), startTime);
-      voiceFilter.frequency.linearRampToValueAtTime(peakCut, startTime + attack + 0.08);
-      voiceFilter.frequency.exponentialRampToValueAtTime(Math.max(360, peakCut * 0.7), startTime + 0.5);
-      voiceFilter.Q.value = 1.65;
-      break;
-    }
-
-    case 'str-ensemble': {
-      // Bowed String Ensemble: 4-voice wide stereo saw/triangle + warm wood body + gentle vibrato
-      const o1 = addOsc('sawtooth', freq, 0.2, { detune: -13, pan: -0.68 });
-      const o2 = addOsc('sawtooth', freq, 0.2, { detune: -4, pan: -0.22 });
-      const o3 = addOsc('sawtooth', freq, 0.2, { detune: 5, pan: 0.22 });
-      const o4 = addOsc('sawtooth', freq, 0.2, { detune: 13, pan: 0.68 });
-      addOsc('triangle', freq * 0.5, 0.18, { pan: 0 });
-      addVibrato([o1, o2, o3, o4], 5.6, 8, 0.28);
-
-      bodyEq = trackNode(ctx.createBiquadFilter());
-      bodyEq.type = 'peaking';
-      bodyEq.frequency.value = 520;
-      bodyEq.Q.value = 0.9;
-      bodyEq.gain.value = 3.0;
-
-      const cut = Math.min(7200, 1200 + params.brightness * 3600);
-      voiceFilter.frequency.setValueAtTime(Math.max(400, cut * 0.6), startTime);
-      voiceFilter.frequency.linearRampToValueAtTime(cut, startTime + attack + 0.2);
-      voiceFilter.Q.value = 0.65;
-      break;
-    }
-
-    case 'str-pluck': {
-      // Acoustic Guitar / Plucked String
-      const decay = 1.05 * pianoDecayScale + 0.22;
-      addOsc('sawtooth', freq, 0.34, { detune: -1.8, decaySec: decay * 0.85 });
-      addOsc('triangle', freq, 0.42, { detune: 1.8, decaySec: decay });
-      addOsc('sine', freq * 2.002, 0.14, { decaySec: decay * 0.4 });
-      addNoiseBurst('bandpass', 1400 + keyNorm * 2200, 1.8, 0.22 * velNorm, 0.001, 0.018);
-
-      bodyEq = trackNode(ctx.createBiquadFilter());
-      bodyEq.type = 'peaking';
-      bodyEq.frequency.value = 210;
-      bodyEq.Q.value = 1.5;
-      bodyEq.gain.value = 4.0;
-
-      const peakCut = Math.min(8200, 1500 + params.brightness * 4200 + velNorm * 2000);
-      voiceFilter.frequency.setValueAtTime(peakCut, startTime);
-      voiceFilter.frequency.exponentialRampToValueAtTime(Math.max(320, 420 + params.brightness * 900), startTime + 0.22 + decay * 0.4);
-      voiceFilter.Q.value = 0.85;
-      break;
-    }
-
-    case 'str-harp': {
-      // Concert Harp: delicate shimmering pluck with graceful decay
-      const decay = 2.4 * pianoDecayScale + 0.45;
-      addOsc('triangle', freq, 0.46, { pan: keyPan - 0.1, decaySec: decay });
-      addOsc('sine', freq, 0.32, { pan: keyPan + 0.1, decaySec: decay * 1.15 });
-      addOsc('sine', freq * 2.001, 0.22, { decaySec: decay * 0.65 });
-      addOsc('sine', freq * 3.003, 0.1, { decaySec: decay * 0.4 });
-      addNoiseBurst('highpass', 2200, 0.8, 0.09 * velNorm, 0.001, 0.014);
-
-      voiceFilter.frequency.setValueAtTime(Math.min(10000, 2200 + params.brightness * 5000), startTime);
-      voiceFilter.frequency.exponentialRampToValueAtTime(Math.max(600, 900 + params.brightness * 1800), startTime + 0.6);
-      voiceFilter.Q.value = 0.55;
-      break;
-    }
-
-    case 'str-bell': {
-      // Celesta / Music Box metallic bell partials (inharmonic ratios 1, 2.756, 5.404)
-      addOsc('sine', freq, 0.56, { pan: keyPan, decaySec: 2.1 });
-      addOsc('sine', freq * 2.0, 0.22, { pan: keyPan - 0.15, decaySec: 1.4 });
-      if (freq * 2.756 < ctx.sampleRate * 0.42) {
-        addOsc('sine', freq * 2.756, 0.16, { pan: keyPan + 0.15, decaySec: 0.95 });
-      }
-      if (freq * 5.404 < ctx.sampleRate * 0.42) {
-        addOsc('sine', freq * 5.404, 0.075, { decaySec: 0.42 });
-      }
-      addNoiseBurst('highpass', 3200, 1.0, 0.08 * velNorm, 0.001, 0.012);
-
-      voiceFilter.frequency.setValueAtTime(Math.min(13000, 3400 + params.brightness * 6500), startTime);
-      voiceFilter.Q.value = 0.5;
-      break;
-    }
-
     case 'synth-supersaw': {
-      // Wide 5-voice stereo Supersaw lead/chord stack
       addOsc('sawtooth', freq, 0.22, { detune: -20, pan: -0.75 });
       addOsc('sawtooth', freq, 0.24, { detune: -9, pan: -0.35 });
       addOsc('sawtooth', freq, 0.28, { detune: 0, pan: 0 });
@@ -735,7 +1094,6 @@ export function spawnInstrumentVoice(
     }
 
     case 'bass-organ': {
-      // Classic 90s House Organ Bass (Korg M1 Organ 2 inspired percussive drawbars)
       addOsc('sine', freq * 0.5, 0.58);
       addOsc('sine', freq, 0.54);
       addOsc('triangle', freq * 2, 0.38, { decaySec: 0.18 });
@@ -750,7 +1108,6 @@ export function spawnInstrumentVoice(
     }
 
     case 'bass-808': {
-      // Deep saturated 808 sub with snappy pitch-drop punch transient
       const subOsc = ctx.createOscillator();
       subOsc.type = 'sine';
       const baseHz = Math.max(28, freq * 0.5);
@@ -770,7 +1127,7 @@ export function spawnInstrumentVoice(
 
       const shaper = trackNode(ctx.createWaveShaper());
       shaper.curve = getSoftClipCurve(ctx);
-      bodyEq = null;
+      customRouted = true;
       voiceSum.connect(shaper);
       shaper.connect(voiceFilter);
 
@@ -781,12 +1138,12 @@ export function spawnInstrumentVoice(
     }
 
     case 'bass-acid': {
-      // Resonant squelchy 303-style acid bass
       addOsc('sawtooth', freq * 0.5, 0.58);
       addOsc('square', freq * 0.5, 0.18, { detune: -3 });
 
       const shaper = trackNode(ctx.createWaveShaper());
       shaper.curve = getSoftClipCurve(ctx);
+      customRouted = true;
       voiceSum.connect(shaper);
       shaper.connect(voiceFilter);
 
@@ -800,40 +1157,53 @@ export function spawnInstrumentVoice(
     }
 
     default: {
-      addOsc('triangle', freq, 0.55);
-      addOsc('sine', freq * 2, 0.16, { decaySec: 0.5 });
-      voiceFilter.frequency.setValueAtTime(1400 + params.brightness * 3600, startTime);
+      const pianoBuf = getPianoSampleBuffer(ctx, 'grand', pitch, velNorm);
+      addBufferVoice(pianoBuf, 1.0);
+      bodyConvolverKind = 'piano-grand';
+      bodyConvolverMix = 0.4;
+      voiceFilter.frequency.setValueAtTime(1400 + params.brightness * 4600, startTime);
       voiceFilter.Q.value = 0.6;
       break;
     }
   }
 
-  // Wire voiceSum -> (optional bodyEq) -> voiceFilter -> env -> dest
-  // (808 & Acid already wired voiceSum -> WaveShaper -> voiceFilter)
-  if (!is808 && !isAcid) {
+  // Wire voiceSum -> (optional bodyEq -> bodyEq2) -> voiceFilter -> env -> dest (+ shared acoustic body Convolver)
+  if (!customRouted) {
+    let cur: AudioNode = voiceSum;
     if (bodyEq) {
-      voiceSum.connect(bodyEq);
-      bodyEq.connect(voiceFilter);
-    } else {
-      voiceSum.connect(voiceFilter);
+      cur.connect(bodyEq);
+      cur = bodyEq;
     }
+    if (bodyEq2) {
+      cur.connect(bodyEq2);
+      cur = bodyEq2;
+    }
+    cur.connect(voiceFilter);
   }
 
   voiceFilter.connect(env);
   env.connect(dest);
 
-  // Subtle tuned reverb send per family
-  const reverbScale = isReese || is808 || isAcid
-    ? 0.08
-    : isOrganBass
-    ? 0.2
-    : isPad || isStrings
-    ? 0.68
-    : isWind
-    ? 0.54
-    : preset === 'str-harp' || preset === 'str-bell'
-    ? 0.62
-    : 0.48;
+  if (bodyConvolverKind && bodyConvolverMix > 0.01) {
+    const bodyIn = getSharedBodyConvolverInput(ctx, dest, bodyConvolverKind);
+    const bodySend = trackNode(ctx.createGain());
+    bodySend.gain.value = bodyConvolverMix;
+    env.connect(bodySend);
+    bodySend.connect(bodyIn);
+  }
+
+  const reverbScale =
+    isReese || is808 || isAcid || isUprightBass
+      ? 0.08
+      : isOrganBass
+      ? 0.2
+      : isPad || isStrings
+      ? 0.68
+      : isWind
+      ? 0.56
+      : preset === 'str-harp' || preset === 'str-bell'
+      ? 0.62
+      : 0.48;
 
   if (reverbDest && params.reverb > 0.02) {
     const reverbSend = trackNode(ctx.createGain());
@@ -842,6 +1212,7 @@ export function spawnInstrumentVoice(
     reverbSend.connect(reverbDest);
   }
 
+  // Only disconnect nodes after every source in this voice has completed
   const cleanupNodes = () => {
     for (const node of allNodes) {
       try {
@@ -851,16 +1222,28 @@ export function spawnInstrumentVoice(
       }
     }
   };
-  const primaryOsc = stoppableSources[0];
-  if (primaryOsc && typeof OfflineAudioContext !== 'undefined' && !(ctx instanceof OfflineAudioContext)) {
-    primaryOsc.onended = cleanupNodes;
+
+  if (typeof OfflineAudioContext === 'undefined' || !(ctx instanceof OfflineAudioContext)) {
+    let remaining = stoppableSources.length;
+    if (remaining > 0) {
+      for (const src of stoppableSources) {
+        src.onended = () => {
+          remaining -= 1;
+          if (remaining <= 0) {
+            cleanupNodes();
+          }
+        };
+      }
+    }
   }
 
   let endTime = startTime + 12;
 
   if (scheduledDuration !== undefined) {
     const noteOffTime = Math.max(peakTime + 0.01, startTime + scheduledDuration);
-    const decayTarget = isPad || isStrings || isWind || isReese || isSynth
+    const decayTarget = usingRealSample
+      ? amp * 0.94
+      : isPad || isStrings || isWind || isReese || isSynth
       ? amp * 0.88
       : isOrganBass
       ? amp * 0.36
@@ -868,8 +1251,8 @@ export function spawnInstrumentVoice(
       ? amp * 0.62
       : isAcid
       ? amp * 0.55
-      : isPiano
-      ? amp * 0.34
+      : isBufferPiano || isBufferPluck
+      ? amp * 0.92 // Waveguide/modal buffers already decay naturally inside the buffer
       : amp * 0.46;
 
     if (noteOffTime > peakTime + 0.02) {
@@ -883,16 +1266,18 @@ export function spawnInstrumentVoice(
       src.stop(endTime);
     }
   } else {
-    const sustainTarget = isPad || isStrings || isWind || isReese || isSynth
+    const sustainTarget = usingRealSample
+      ? amp * 0.92
+      : isPad || isStrings || isWind || isReese || isSynth
       ? amp * 0.88
       : isOrganBass
       ? amp * 0.32
       : is808
       ? amp * 0.58
-      : isPiano
-      ? amp * 0.3
+      : isBufferPiano || isBufferPluck
+      ? amp * 0.9
       : amp * 0.42;
-    const decayTime = isOrganBass ? 0.26 : isPiano ? 0.45 + pianoDecayScale * 0.9 : 0.65;
+    const decayTime = usingRealSample ? 1.2 : isOrganBass ? 0.26 : isPiano ? 0.6 + pianoDecayScale * 0.9 : 0.7;
     env.gain.exponentialRampToValueAtTime(Math.max(0.0005, sustainTarget), peakTime + decayTime);
   }
 

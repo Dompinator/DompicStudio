@@ -24,6 +24,9 @@ interface StoredAssetRecord {
 }
 
 const decodedCache = new Map<string, AudioBuffer>();
+const rawBufferCache = new Map<string, ArrayBuffer>();
+const contextDecodedCache = new WeakMap<BaseAudioContext, Map<string, AudioBuffer>>();
+const pendingContextDecodes = new WeakMap<BaseAudioContext, Map<string, Promise<AudioBuffer | null>>>();
 let sharedDecodeCtx: AudioContext | null = null;
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -35,6 +38,15 @@ function getDecodeContext(): AudioContext {
     sharedDecodeCtx = new AudioCtx();
   }
   return sharedDecodeCtx;
+}
+
+function getContextDecodeMap(ctx: BaseAudioContext): Map<string, AudioBuffer> {
+  let map = contextDecodedCache.get(ctx);
+  if (!map) {
+    map = new Map();
+    contextDecodedCache.set(ctx, map);
+  }
+  return map;
 }
 
 function openAudioDb(): Promise<IDBDatabase> {
@@ -75,6 +87,7 @@ async function getStoredAsset(id: string): Promise<StoredAssetRecord | null> {
 
 export async function deleteStoredAsset(id: string): Promise<void> {
   decodedCache.delete(id);
+  rawBufferCache.delete(id);
   try {
     const db = await openAudioDb();
     await new Promise<void>((resolve, reject) => {
@@ -90,17 +103,18 @@ export async function deleteStoredAsset(id: string): Promise<void> {
 
 export function isSupportedAudioFile(file: File): boolean {
   const lower = file.name.toLowerCase();
-  if (lower.endsWith('.mp3') || lower.endsWith('.wav') || lower.endsWith('.ogg')) {
+  if (
+    lower.endsWith('.mp3') ||
+    lower.endsWith('.wav') ||
+    lower.endsWith('.ogg') ||
+    lower.endsWith('.flac') ||
+    lower.endsWith('.m4a') ||
+    lower.endsWith('.aac') ||
+    lower.endsWith('.webm')
+  ) {
     return true;
   }
-  return (
-    file.type === 'audio/mpeg' ||
-    file.type === 'audio/mp3' ||
-    file.type === 'audio/wav' ||
-    file.type === 'audio/x-wav' ||
-    file.type === 'audio/ogg' ||
-    file.type === 'audio/webm'
-  );
+  return file.type.startsWith('audio/');
 }
 
 export function extractWaveformPeaks(buffer: AudioBuffer, bucketCount = 96): number[] {
@@ -140,6 +154,7 @@ export async function registerAudioBlob(
 ): Promise<ExplorerAudioItem> {
   const id = existingId ?? createId('aud');
   const rawBuffer = await blob.arrayBuffer();
+  rawBufferCache.set(id, rawBuffer);
   const decodeCopy = rawBuffer.slice(0);
   const ctx = getDecodeContext();
   const audioBuffer = await ctx.decodeAudioData(decodeCopy);
@@ -168,15 +183,80 @@ export async function getDecodedAudioBuffer(assetId: string): Promise<AudioBuffe
   const cached = decodedCache.get(assetId);
   if (cached) return cached;
   try {
-    const record = await getStoredAsset(assetId);
-    if (!record) return null;
+    let raw = rawBufferCache.get(assetId);
+    if (!raw) {
+      const record = await getStoredAsset(assetId);
+      if (!record) return null;
+      raw = record.buffer;
+      rawBufferCache.set(assetId, raw);
+    }
     const ctx = getDecodeContext();
-    const audioBuffer = await ctx.decodeAudioData(record.buffer.slice(0));
+    const audioBuffer = await ctx.decodeAudioData(raw.slice(0));
     decodedCache.set(assetId, audioBuffer);
     return audioBuffer;
   } catch {
     return null;
   }
+}
+
+export async function preloadAudioAssetForContext(
+  assetId: string,
+  ctx: BaseAudioContext
+): Promise<AudioBuffer | null> {
+  if (!assetId) return null;
+  const map = getContextDecodeMap(ctx);
+  const hit = map.get(assetId);
+  if (hit) return hit;
+
+  let pendingMap = pendingContextDecodes.get(ctx);
+  if (!pendingMap) {
+    pendingMap = new Map();
+    pendingContextDecodes.set(ctx, pendingMap);
+  }
+  const inflight = pendingMap.get(assetId);
+  if (inflight) return inflight;
+
+  const p = (async () => {
+    try {
+      let raw = rawBufferCache.get(assetId);
+      if (!raw) {
+        const record = await getStoredAsset(assetId);
+        if (!record) return null;
+        raw = record.buffer;
+        rawBufferCache.set(assetId, raw);
+      }
+      const decoded = await ctx.decodeAudioData(raw.slice(0));
+      map.set(assetId, decoded);
+      if (!(typeof OfflineAudioContext !== 'undefined' && ctx instanceof OfflineAudioContext) && !decodedCache.has(assetId)) {
+        decodedCache.set(assetId, decoded);
+      }
+      return decoded;
+    } catch {
+      return null;
+    } finally {
+      pendingMap?.delete(assetId);
+    }
+  })();
+
+  pendingMap.set(assetId, p);
+  return p;
+}
+
+export function getCachedAudioBufferForContext(
+  assetId: string,
+  ctx: BaseAudioContext
+): AudioBuffer | null {
+  if (!assetId) return null;
+  const perCtx = contextDecodedCache.get(ctx)?.get(assetId);
+  if (perCtx) return perCtx;
+
+  const isOffline = typeof OfflineAudioContext !== 'undefined' && ctx instanceof OfflineAudioContext;
+  if (!isOffline) {
+    const shared = decodedCache.get(assetId);
+    if (shared) return shared;
+    void preloadAudioAssetForContext(assetId, ctx);
+  }
+  return null;
 }
 
 export function loadExplorerItems(): ExplorerAudioItem[] {
