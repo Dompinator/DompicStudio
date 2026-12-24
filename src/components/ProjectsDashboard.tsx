@@ -1,5 +1,4 @@
-import React, { useState } from 'react';
-import { User } from 'firebase/auth';
+import React, { useRef, useState } from 'react';
 import {
   Plus,
   Music2,
@@ -9,48 +8,52 @@ import {
   X,
   Clock,
   FolderOpen,
-  Import,
+  Folder,
+  FileUp,
 } from 'lucide-react';
-import { CloudProjectRecord } from '../services/projectService';
+import { ProjectRecord } from '../services/projectService';
+import { DompicLibraryStatus } from '../services/dompicWaveLibrary';
 import { SettingsLogoMenu } from './SettingsLogoMenu';
 
 interface ProjectsDashboardProps {
-  user: User;
-  projects: CloudProjectRecord[];
+  projects: ProjectRecord[];
   loading: boolean;
   error: string | null;
-  hasLocalDraft: boolean;
+  libraryStatus: DompicLibraryStatus | null;
+  onConfigureFolder: () => Promise<void>;
   onCreateProject: (name: string) => Promise<void>;
-  onImportLocalDraft: () => Promise<void>;
-  onOpenProject: (project: CloudProjectRecord) => void;
-  onRenameProject: (projectId: string, name: string) => Promise<void>;
-  onDeleteProject: (projectId: string) => Promise<void>;
-  onSignOut: () => void;
+  onImportDspFile: (file: File) => Promise<void>;
+  onOpenProject: (project: ProjectRecord) => void;
+  onRenameProject: (project: ProjectRecord, name: string) => Promise<void>;
+  onDeleteProject: (project: ProjectRecord) => Promise<void>;
   onCheckForUpdates?: () => Promise<'found' | 'up-to-date' | 'web'>;
 }
 
-function formatRelativeTime(ts?: { toMillis?: () => number } | null): string {
-  const ms = ts?.toMillis?.();
-  if (!ms) return 'Just now';
+function formatLastEdited(ms?: number): string {
+  if (!ms || !Number.isFinite(ms)) return 'Just now';
   const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
   if (diffSec < 60) return 'Just now';
   if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
   if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
-  return new Date(ms).toLocaleDateString();
+  const d = new Date(ms);
+  return d.toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: d.getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined,
+  });
 }
 
 export const ProjectsDashboard: React.FC<ProjectsDashboardProps> = ({
-  user,
   projects,
   loading,
   error,
-  hasLocalDraft,
+  libraryStatus,
+  onConfigureFolder,
   onCreateProject,
-  onImportLocalDraft,
+  onImportDspFile,
   onOpenProject,
   onRenameProject,
   onDeleteProject,
-  onSignOut,
   onCheckForUpdates,
 }) => {
   const [creating, setCreating] = useState(false);
@@ -59,6 +62,8 @@ export const ProjectsDashboard: React.FC<ProjectsDashboardProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [configuringFolder, setConfiguringFolder] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -73,71 +78,90 @@ export const ProjectsDashboard: React.FC<ProjectsDashboardProps> = ({
     }
   };
 
-  const handleRenameSubmit = async (projectId: string) => {
+  const handleRenameSubmit = async (project: ProjectRecord) => {
     const clean = editDraft.trim();
-    if (!clean) {
+    if (!clean || clean === project.name) {
       setEditingId(null);
       return;
     }
-    await onRenameProject(projectId, clean);
+    await onRenameProject(project, clean);
     setEditingId(null);
   };
 
+  const handleFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await onImportDspFile(file);
+  };
+
+  const handleChooseFolder = async () => {
+    setConfiguringFolder(true);
+    try {
+      await onConfigureFolder();
+    } finally {
+      setConfiguringFolder(false);
+    }
+  };
+
+  const needsDesktopFolderSetup = Boolean(libraryStatus?.isDesktop && !libraryStatus.configured);
+  const folderLabel = libraryStatus?.projectsDir
+    ? libraryStatus.projectsDir
+    : 'DompicStudio > Projects';
+
   return (
     <div className="min-h-screen w-screen bg-[#111317] text-[#ECEEF2] flex flex-col">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".dsp,application/json"
+        className="hidden"
+        onChange={(e) => void handleFilePicked(e)}
+      />
+
       {/* Top Bar */}
       <header className="h-14 px-6 bg-[#181B21] border-b border-[#2B303A] flex items-center justify-between gap-4 select-none shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <SettingsLogoMenu
-            user={user}
-            onSignOut={onSignOut}
             align="left"
-            showAvatar={false}
             onCheckForUpdates={onCheckForUpdates}
           />
           <span className="text-[#3E4554]">/</span>
           <span className="text-xs font-medium text-[#8E96A4] truncate">Projects</span>
         </div>
 
-        {/* User profile avatar & name live on the Dashboard */}
-        <div className="flex items-center gap-2.5 min-w-0">
-          <span className="hidden sm:inline text-xs font-medium text-[#C5CBD6] truncate max-w-[180px]">
-            {user.displayName || user.email}
-          </span>
-          {user.photoURL ? (
-            <img
-              src={user.photoURL}
-              alt={user.displayName || 'Account'}
-              className="w-8 h-8 rounded-full object-cover border border-[#3E4554] shrink-0"
-              referrerPolicy="no-referrer"
-            />
-          ) : (
-            <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#E86BB8] to-[#A76FF0] text-white text-xs font-bold flex items-center justify-center shrink-0">
-              {(user.displayName || user.email || 'U').charAt(0).toUpperCase()}
-            </div>
-          )}
-        </div>
+        <button
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          className="h-8 px-3 rounded-md border border-[#2B303A] bg-[#111317] text-xs font-medium text-[#C5CBD6] hover:text-[#ECEEF2] hover:border-[#3E4554] flex items-center gap-1.5 transition-colors shrink-0"
+          title="Open an existing .dsp project file"
+        >
+          <FileUp className="w-3.5 h-3.5 text-[#A76FF0]" />
+          <span>Open .dsp</span>
+        </button>
       </header>
 
       {/* Main Dashboard */}
       <main className="flex-1 w-full max-w-5xl mx-auto px-6 py-8 space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight text-[#ECEEF2]">Your Projects</h1>
-            <p className="text-xs text-[#8E96A4] mt-1">
-              Signed in as <span className="text-[#C5CBD6]">{user.displayName || user.email}</span>
+          <div className="min-w-0">
+            <h1 className="text-2xl font-bold tracking-tight text-[#ECEEF2]">Projects</h1>
+            <p className="text-xs text-[#8E96A4] mt-1 flex items-center gap-1.5 truncate">
+              <Folder className="w-3.5 h-3.5 text-[#A76FF0] shrink-0" />
+              <span className="truncate" title={folderLabel}>{folderLabel}</span>
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
-            {hasLocalDraft && (
+          <div className="flex items-center gap-2 shrink-0">
+            {needsDesktopFolderSetup && (
               <button
                 type="button"
-                onClick={() => void onImportLocalDraft()}
-                className="h-9 px-3.5 rounded-md border border-[#2B303A] bg-[#181B21] text-xs font-medium text-[#C5CBD6] hover:text-white hover:border-[#3E4554] flex items-center gap-1.5 transition-colors"
+                disabled={configuringFolder}
+                onClick={() => void handleChooseFolder()}
+                className="h-9 px-3.5 rounded-md border border-[#E88D3F]/50 bg-[#E88D3F]/10 text-xs font-medium text-[#F5B97F] hover:bg-[#E88D3F]/20 disabled:opacity-50 flex items-center gap-1.5 transition-colors"
               >
-                <Import className="w-3.5 h-3.5 text-[#E88D3F]" />
-                <span>Import Local Session</span>
+                <Folder className="w-3.5 h-3.5" />
+                <span>{configuringFolder ? 'Selecting...' : 'Set DompicStudio Folder'}</span>
               </button>
             )}
 
@@ -198,7 +222,7 @@ export const ProjectsDashboard: React.FC<ProjectsDashboardProps> = ({
             {[0, 1, 2].map((i) => (
               <div
                 key={i}
-                className="h-36 rounded-lg bg-[#181B21] border border-[#2B303A] animate-pulse"
+                className="h-28 rounded-lg bg-[#181B21] border border-[#2B303A] animate-pulse"
               />
             ))}
           </div>
@@ -210,7 +234,7 @@ export const ProjectsDashboard: React.FC<ProjectsDashboardProps> = ({
             <div className="space-y-1">
               <h2 className="text-base font-semibold text-[#ECEEF2]">No projects yet</h2>
               <p className="text-xs text-[#8E96A4]">
-                Create your first project to open DompicSTUDIO and save your tracks to the cloud.
+                Create a new project or open a <span className="font-mono text-[#C5CBD6]">.dsp</span> file to save inside DompicStudio &gt; Projects.
               </p>
             </div>
             <button
@@ -236,88 +260,79 @@ export const ProjectsDashboard: React.FC<ProjectsDashboardProps> = ({
                   key={proj.id}
                   className="rounded-lg bg-[#181B21] border border-[#2B303A] hover:border-[#3E4554] p-4 flex flex-col justify-between gap-4 transition-colors"
                 >
-                  <div className="space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      {isEditing ? (
-                        <div className="flex items-center gap-1.5 flex-1 min-w-0">
-                          <input
-                            type="text"
-                            value={editDraft}
-                            onChange={(e) => setEditDraft(e.target.value)}
-                            maxLength={80}
-                            autoFocus
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') void handleRenameSubmit(proj.id);
-                              if (e.key === 'Escape') setEditingId(null);
-                            }}
-                            className="flex-1 min-w-0 h-7 px-2 rounded bg-[#111317] border border-[#E86BB8] text-sm text-[#ECEEF2] focus:outline-none"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => void handleRenameSubmit(proj.id)}
-                            className="w-7 h-7 flex items-center justify-center rounded text-[#7BD4B3] hover:bg-[#232832]"
-                            aria-label="Save name"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingId(null)}
-                            className="w-7 h-7 flex items-center justify-center rounded text-[#8E96A4] hover:bg-[#232832]"
-                            aria-label="Cancel rename"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ) : (
+                  <div className="flex items-start justify-between gap-2">
+                    {isEditing ? (
+                      <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                        <input
+                          type="text"
+                          value={editDraft}
+                          onChange={(e) => setEditDraft(e.target.value)}
+                          maxLength={80}
+                          autoFocus
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') void handleRenameSubmit(proj);
+                            if (e.key === 'Escape') setEditingId(null);
+                          }}
+                          className="flex-1 min-w-0 h-7 px-2 rounded bg-[#111317] border border-[#E86BB8] text-sm text-[#ECEEF2] focus:outline-none"
+                        />
                         <button
                           type="button"
-                          onClick={() => onOpenProject(proj)}
-                          className="text-left text-sm font-semibold text-[#ECEEF2] hover:text-[#E86BB8] truncate flex-1 transition-colors"
+                          onClick={() => void handleRenameSubmit(proj)}
+                          className="w-7 h-7 flex items-center justify-center rounded text-[#7BD4B3] hover:bg-[#232832]"
+                          aria-label="Save name"
                         >
-                          {proj.name}
+                          <Check className="w-3.5 h-3.5" />
                         </button>
-                      )}
+                        <button
+                          type="button"
+                          onClick={() => setEditingId(null)}
+                          className="w-7 h-7 flex items-center justify-center rounded text-[#8E96A4] hover:bg-[#232832]"
+                          aria-label="Cancel rename"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onOpenProject(proj)}
+                        className="text-left text-sm font-semibold text-[#ECEEF2] hover:text-[#E86BB8] truncate flex-1 transition-colors"
+                        title={proj.fileName}
+                      >
+                        {proj.name}
+                      </button>
+                    )}
 
-                      {!isEditing && (
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingId(proj.id);
-                              setEditDraft(proj.name);
-                            }}
-                            className="w-7 h-7 flex items-center justify-center rounded text-[#8E96A4] hover:text-[#ECEEF2] hover:bg-[#232832]"
-                            title="Rename project"
-                            aria-label="Rename project"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(proj.id)}
-                            className="w-7 h-7 flex items-center justify-center rounded text-[#8E96A4] hover:text-[#FCA5A5] hover:bg-[#DC2626]/20"
-                            title="Delete project"
-                            aria-label="Delete project"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-3 text-[11px] font-mono text-[#8E96A4]">
-                      <span>{proj.bpm} BPM</span>
-                      <span>·</span>
-                      <span>{proj.trackCount} {proj.trackCount === 1 ? 'track' : 'tracks'}</span>
-                      <span>·</span>
-                      <span>{proj.noteCount} notes</span>
-                    </div>
+                    {!isEditing && (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingId(proj.id);
+                            setEditDraft(proj.name);
+                          }}
+                          className="w-7 h-7 flex items-center justify-center rounded text-[#8E96A4] hover:text-[#ECEEF2] hover:bg-[#232832]"
+                          title="Rename project"
+                          aria-label="Rename project"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(proj.id)}
+                          className="w-7 h-7 flex items-center justify-center rounded text-[#8E96A4] hover:text-[#FCA5A5] hover:bg-[#DC2626]/20"
+                          title="Delete project"
+                          aria-label="Delete project"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   {isDeleting ? (
                     <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#2B303A]">
-                      <span className="text-[11px] text-[#FCA5A5]">Delete project?</span>
+                      <span className="text-[11px] text-[#FCA5A5]">Delete .dsp file?</span>
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
@@ -330,7 +345,7 @@ export const ProjectsDashboard: React.FC<ProjectsDashboardProps> = ({
                           type="button"
                           onClick={() => {
                             setConfirmDeleteId(null);
-                            void onDeleteProject(proj.id);
+                            void onDeleteProject(proj);
                           }}
                           className="h-7 px-2.5 rounded bg-[#DC2626] text-[11px] font-semibold text-white hover:bg-[#EF4444]"
                         >
@@ -340,14 +355,14 @@ export const ProjectsDashboard: React.FC<ProjectsDashboardProps> = ({
                     </div>
                   ) : (
                     <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#2B303A]">
-                      <span className="text-[11px] text-[#6B7382] flex items-center gap-1">
-                        <Clock className="w-3 h-3" />
-                        <span>{formatRelativeTime(proj.updatedAt)}</span>
+                      <span className="text-[11px] text-[#8E96A4] flex items-center gap-1.5 min-w-0">
+                        <Clock className="w-3 h-3 shrink-0" />
+                        <span className="truncate">Last edited {formatLastEdited(proj.updatedAt)}</span>
                       </span>
                       <button
                         type="button"
                         onClick={() => onOpenProject(proj)}
-                        className="h-7 px-3 rounded bg-[#232832] border border-[#343A47] text-xs font-medium text-[#ECEEF2] hover:bg-[#2C3240] flex items-center gap-1.5 transition-colors"
+                        className="h-7 px-3 rounded bg-[#232832] border border-[#343A47] text-xs font-medium text-[#ECEEF2] hover:bg-[#2C3240] flex items-center gap-1.5 transition-colors shrink-0"
                       >
                         <FolderOpen className="w-3.5 h-3.5 text-[#E86BB8]" />
                         <span>Open</span>

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Trash2,
@@ -14,7 +14,6 @@ import {
   Sparkles,
   Play,
   Zap,
-  Cable,
 } from 'lucide-react';
 import {
   AudioClip,
@@ -31,8 +30,9 @@ import {
   getClipTotalBeats,
   isClipLooped,
 } from '../types/daw';
-import { AutomationPoint } from '../types/automation';
+import { AutomationPoint, evaluateAutomationCurve } from '../types/automation';
 import { floorToGrid, formatBarLength, snapBeat } from '../utils/music';
+import { audioEngine } from '../audio/audioEngine';
 import {
   ExplorerAudioItem,
   formatAudioDuration,
@@ -290,6 +290,153 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   const timelineScrollRef = useRef<HTMLDivElement>(null);
   const lanesContainerRef = useRef<HTMLDivElement>(null);
   const trackListScrollRef = useRef<HTMLDivElement>(null);
+  const trackHeadersInnerRef = useRef<HTMLDivElement>(null);
+  const volFillRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const volBandRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const volMarkerRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const cableGlowRefs = useRef<Record<string, SVGPathElement | null>>({});
+  const cablePulseRefs = useRef<Record<string, SVGPathElement | null>>({});
+  const cableDotRefs = useRef<Record<string, SVGCircleElement | null>>({});
+  const tracksRef = useRef(tracks);
+  tracksRef.current = tracks;
+  const playheadBeatRef = useRef(playheadBeat);
+  playheadBeatRef.current = playheadBeat;
+  const isPlayingRef = useRef(isPlaying);
+  isPlayingRef.current = isPlaying;
+
+  const [jackCoords, setJackCoords] = useState<Record<string, { x: number; y: number }>>({});
+
+  // Connected sidechain cables (sourceTrackId triggers ducking on targetId = track.id)
+  const sidechainCables = useMemo(() => {
+    const validIds = new Set(tracks.map((t) => t.id));
+    return tracks
+      .filter((t) => t.sidechain?.sourceTrackId && validIds.has(t.sidechain.sourceTrackId) && t.sidechain.sourceTrackId !== t.id)
+      .map((t) => ({
+        duckedTrackId: t.id,
+        sourceTrackId: t.sidechain!.sourceTrackId!,
+      }));
+  }, [tracks]);
+
+  const sidechainSourceSet = useMemo(
+    () => new Set(sidechainCables.map((c) => c.sourceTrackId)),
+    [sidechainCables]
+  );
+
+  const hasAnyVolumeMod = useMemo(
+    () =>
+      tracks.some(
+        (t) => Boolean(t.sidechain?.sourceTrackId) || (t.automation?.lanes?.['volume']?.length ?? 0) > 0
+      ),
+    [tracks]
+  );
+
+  // Measure exact coordinates of every track's sidechain cable jack relative to the scrollable list container
+  useLayoutEffect(() => {
+    const measure = () => {
+      const inner = trackHeadersInnerRef.current;
+      if (!inner) return;
+      const innerRect = inner.getBoundingClientRect();
+      const next: Record<string, { x: number; y: number }> = {};
+      const buttons = inner.querySelectorAll<HTMLElement>('[data-cable-track-id]');
+      buttons.forEach((btn) => {
+        const id = btn.getAttribute('data-cable-track-id');
+        if (!id) return;
+        const r = btn.getBoundingClientRect();
+        next[id] = {
+          x: r.left - innerRect.left + r.width / 2,
+          y: r.top - innerRect.top + r.height / 2,
+        };
+      });
+      setJackCoords(next);
+    };
+
+    measure();
+    const inner = trackHeadersInnerRef.current;
+    if (!inner || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(inner);
+    window.addEventListener('resize', measure);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [tracks]);
+
+  // Smooth 60fps loop driving the blue modulation line on volume sliders and live pulse on persistent sidechain cables
+  useEffect(() => {
+    if (!hasAnyVolumeMod) return;
+    let rafId = 0;
+
+    const frame = () => {
+      const list = tracksRef.current;
+      const beat = playheadBeatRef.current;
+      const playing = isPlayingRef.current;
+
+      // Keep sidechain ducking & volume preview responsive even when transport is stopped (e.g. live note play / scrubbing)
+      if (!playing) {
+        audioEngine.updateLiveAutomationAndSidechain(list, beat, { evaluateFx: false });
+      }
+
+      for (const track of list) {
+        const hasSidechain = Boolean(track.sidechain?.sourceTrackId);
+        const volCurve = track.automation?.lanes?.['volume'];
+        const hasVolAuto = Boolean(volCurve && volCurve.length > 0);
+        if (!hasSidechain && !hasVolAuto) continue;
+
+        const baseVol = Math.max(0, Math.min(1, track.volume));
+        const liveMod = audioEngine.getTrackModulatedVolume(track.id);
+        const fallbackAuto = hasVolAuto ? evaluateAutomationCurve(volCurve, beat, baseVol) : baseVol;
+        const modVol = Math.max(0, Math.min(1, liveMod ?? fallbackAuto));
+        const duckDepth = Math.max(0, Math.min(1, 1 - audioEngine.getTrackDuckFactor(track.id)));
+
+        const fillEl = volFillRefs.current[track.id];
+        if (fillEl) {
+          fillEl.style.width = `calc(6px + (100% - 12px) * ${modVol})`;
+        }
+
+        const markerEl = volMarkerRefs.current[track.id];
+        if (markerEl) {
+          markerEl.style.left = `calc(6px + (100% - 12px) * ${modVol})`;
+          markerEl.style.opacity = Math.abs(modVol - baseVol) > 0.015 || hasVolAuto || duckDepth > 0.02 ? '1' : '0.88';
+        }
+
+        const bandEl = volBandRefs.current[track.id];
+        if (bandEl) {
+          const lo = Math.min(baseVol, modVol);
+          const hi = Math.max(baseVol, modVol);
+          const span = hi - lo;
+          bandEl.style.left = `calc(6px + (100% - 12px) * ${lo})`;
+          bandEl.style.width = `calc((100% - 12px) * ${span})`;
+          bandEl.style.opacity = span > 0.01 ? '1' : '0';
+        }
+
+        if (hasSidechain && track.sidechain?.sourceTrackId) {
+          const srcLevel = audioEngine.getTrackCachedSourceLevel(track.sidechain.sourceTrackId);
+          const energy = Math.max(duckDepth, Math.min(1, srcLevel * 1.4));
+          const glowEl = cableGlowRefs.current[track.id];
+          if (glowEl) {
+            glowEl.style.opacity = String(0.18 + energy * 0.55);
+            glowEl.style.strokeWidth = String(4.5 + energy * 3.5);
+          }
+          const pulseEl = cablePulseRefs.current[track.id];
+          if (pulseEl) {
+            pulseEl.style.opacity = String(0.35 + energy * 0.65);
+          }
+          const dotEl = cableDotRefs.current[track.id];
+          if (dotEl) {
+            dotEl.setAttribute('r', String(2.4 + energy * 2.2));
+            dotEl.style.opacity = String(0.4 + energy * 0.6);
+          }
+        }
+      }
+
+      rafId = window.requestAnimationFrame(frame);
+    };
+
+    rafId = window.requestAnimationFrame(frame);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [hasAnyVolumeMod]);
+
   const beatWidthRef = useRef(beatWidth);
   beatWidthRef.current = beatWidth;
   const pendingZoomScrollRef = useRef<number | null>(null);
@@ -940,7 +1087,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
               void handleDropAudio(e, null, { forceZeroBeat: true });
             }
           }}
-          className="flex-1 overflow-y-auto daw-scroll divide-y divide-[#2B303A]"
+          className="flex-1 overflow-y-auto daw-scroll"
         >
           {tracks.length === 0 ? (
             <div
@@ -953,14 +1100,19 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
               </p>
             </div>
           ) : (
-            tracks.map((track) => {
-              const isSelected = track.id === selectedTrackId;
-              const isHeaderDropTarget = activeDropTargetId === track.id;
-              const isFxDropTarget = fxDropTargetId === track.id;
-              const fxCount = track.fx?.chain?.length ?? 0;
-              const isEffectsOpenForTrack = activeEffectsTrackId === track.id;
+            <div ref={trackHeadersInnerRef} className="relative divide-y divide-[#2B303A]">
+              {tracks.map((track) => {
+                const isSelected = track.id === selectedTrackId;
+                const isHeaderDropTarget = activeDropTargetId === track.id;
+                const isFxDropTarget = fxDropTargetId === track.id;
+                const fxCount = track.fx?.chain?.length ?? 0;
+                const isEffectsOpenForTrack = activeEffectsTrackId === track.id;
+                const hasVolMod =
+                  Boolean(track.sidechain?.sourceTrackId) ||
+                  (track.automation?.lanes?.['volume']?.length ?? 0) > 0;
+                const isSidechainSource = sidechainSourceSet.has(track.id);
 
-              return (
+                return (
                 <div
                   key={track.id}
                   data-drop-track-id={track.id}
@@ -1253,9 +1405,11 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                               onDisconnectSidechain?.(track.id);
                             }
                           }}
-                          className={`w-4 h-4 rounded flex items-center justify-center transition-all shrink-0 ${
+                          className={`w-4 h-4 rounded flex items-center justify-center transition-all shrink-0 relative z-30 ${
                             track.sidechain?.sourceTrackId
-                              ? 'bg-[#38BDF8] text-[#111317] ring-1 ring-[#38BDF8]'
+                              ? 'bg-[#38BDF8] text-[#111317] ring-1 ring-[#38BDF8] shadow-[0_0_8px_rgba(56,189,248,0.45)]'
+                              : isSidechainSource
+                              ? 'bg-[#0C2A3A] text-[#38BDF8] ring-1 ring-[#38BDF8]/80'
                               : cableDrag?.sourceTrackId === track.id
                               ? 'bg-[#E88D3F] text-[#111317] ring-2 ring-[#E88D3F] animate-pulse'
                               : cableHoverTrackId === track.id
@@ -1265,6 +1419,8 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                           title={
                             track.sidechain?.sourceTrackId
                               ? `Sidechained to "${tracks.find((t) => t.id === track.sidechain?.sourceTrackId)?.name || 'Source'}". Click to disconnect, or drag cable to reconnect.`
+                              : isSidechainSource
+                              ? 'Sending sidechain trigger to another track. Drag to also duck this track from another.'
                               : 'Sidechain Cable: Drag cable to another track so this track ducks when the other plays!'
                           }
                           aria-label={`Sidechain cable for ${track.name}`}
@@ -1277,22 +1433,169 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                         ) : (
                           <Volume2 className="w-3 h-3 text-[#8E96A4] shrink-0" />
                         )}
-                        <input
-                          type="range"
-                          min={0}
-                          max={1}
-                          step={0.01}
-                          value={track.volume}
-                          onChange={(e) => onUpdateTrack(track.id, { volume: Number(e.target.value) })}
-                          className="studio-slider w-16"
-                          aria-label={`${track.name} volume`}
-                        />
+                        <div className="relative flex items-center w-16 h-5 shrink-0">
+                          <input
+                            type="range"
+                            min={0}
+                            max={1}
+                            step={0.01}
+                            value={track.volume}
+                            onChange={(e) => onUpdateTrack(track.id, { volume: Number(e.target.value) })}
+                            className="studio-slider w-16 relative z-10"
+                            aria-label={`${track.name} volume`}
+                          />
+                          {hasVolMod && (
+                            <>
+                              {/* Blue delta band showing how far volume is pulled down/up from base slider */}
+                              <div
+                                ref={(el) => {
+                                  volBandRefs.current[track.id] = el;
+                                }}
+                                className="absolute top-1/2 -translate-y-1/2 h-[4px] rounded-full bg-[#38BDF8]/45 pointer-events-none z-20"
+                                style={{
+                                  left: `calc(6px + (100% - 12px) * ${track.volume})`,
+                                  width: '0px',
+                                  opacity: 0,
+                                }}
+                              />
+                              {/* Live blue modulation fill line */}
+                              <div
+                                ref={(el) => {
+                                  volFillRefs.current[track.id] = el;
+                                }}
+                                className="absolute left-0 top-1/2 -translate-y-1/2 h-[3px] rounded-full bg-[#38BDF8] shadow-[0_0_5px_rgba(56,189,248,0.65)] pointer-events-none z-20"
+                                style={{
+                                  width: `calc(6px + (100% - 12px) * ${track.volume})`,
+                                }}
+                              />
+                              {/* Live vertical blue indicator marker tracking real-time volume/ducking */}
+                              <div
+                                ref={(el) => {
+                                  volMarkerRefs.current[track.id] = el;
+                                }}
+                                className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-[3px] h-[12px] rounded-full bg-[#7DD3FC] border border-[#0B1220] shadow-[0_0_7px_rgba(56,189,248,0.95)] pointer-events-none z-30"
+                                style={{
+                                  left: `calc(6px + (100% - 12px) * ${track.volume})`,
+                                }}
+                              />
+                            </>
+                          )}
+                        </div>
                       </div>
                     </div>
                   </div>
                 </div>
               );
-            })
+              })}
+
+              {/* Persistent Sidechain Patch Cables (stays visible while connected & scrolls locked to track headers) */}
+              {sidechainCables.length > 0 && (
+                <svg className="absolute inset-0 w-full h-full pointer-events-none z-20 overflow-visible">
+                  <defs>
+                    <filter id="persistentCableGlow" x="-40%" y="-40%" width="180%" height="180%">
+                      <feGaussianBlur stdDeviation="2.5" result="blur" />
+                      <feMerge>
+                        <feMergeNode in="blur" />
+                        <feMergeNode in="SourceGraphic" />
+                      </feMerge>
+                    </filter>
+                  </defs>
+                  {sidechainCables.map((cable, idx) => {
+                    const src = jackCoords[cable.sourceTrackId];
+                    const dst = jackCoords[cable.duckedTrackId];
+                    if (!src || !dst) return null;
+
+                    const dy = dst.y - src.y;
+                    const arch = Math.min(34, 18 + Math.abs(dy) * 0.06 + (idx % 3) * 6);
+                    const cpX = Math.max(96, Math.min(src.x, dst.x) - arch);
+                    const cy1 = src.y + dy * 0.18;
+                    const cy2 = dst.y - dy * 0.18;
+                    const d = `M ${src.x} ${src.y} C ${cpX} ${cy1}, ${cpX} ${cy2}, ${dst.x} ${dst.y}`;
+                    const midX = 0.125 * (src.x + dst.x) + 0.75 * cpX;
+                    const midY = 0.5 * (src.y + dst.y);
+
+                    return (
+                      <g key={`${cable.duckedTrackId}<-${cable.sourceTrackId}`}>
+                        {/* Outer live glow halo (pulses brighter on source audio hits) */}
+                        <path
+                          ref={(el) => {
+                            cableGlowRefs.current[cable.duckedTrackId] = el;
+                          }}
+                          d={d}
+                          fill="none"
+                          stroke="#38BDF8"
+                          strokeWidth="4.5"
+                          strokeLinecap="round"
+                          opacity="0.22"
+                          filter="url(#persistentCableGlow)"
+                        />
+                        {/* Dark backing border for clean separation over track headers */}
+                        <path
+                          d={d}
+                          fill="none"
+                          stroke="#0D1015"
+                          strokeWidth="4.2"
+                          strokeLinecap="round"
+                          opacity="0.85"
+                        />
+                        {/* Persistent sky-blue patch cable */}
+                        <path
+                          d={d}
+                          fill="none"
+                          stroke="#38BDF8"
+                          strokeWidth="2.1"
+                          strokeLinecap="round"
+                          opacity="0.9"
+                        />
+                        {/* Bright inner signal pulse line */}
+                        <path
+                          ref={(el) => {
+                            cablePulseRefs.current[cable.duckedTrackId] = el;
+                          }}
+                          d={d}
+                          fill="none"
+                          stroke="#E0F2FE"
+                          strokeWidth="1.2"
+                          strokeLinecap="round"
+                          opacity="0.35"
+                        />
+                        {/* Midpoint live signal bead */}
+                        <circle
+                          ref={(el) => {
+                            cableDotRefs.current[cable.duckedTrackId] = el;
+                          }}
+                          cx={midX}
+                          cy={midY}
+                          r="2.4"
+                          fill="#7DD3FC"
+                          stroke="#0D1015"
+                          strokeWidth="0.9"
+                          opacity="0.45"
+                        />
+                        {/* Source jack ring (trigger emitter) */}
+                        <circle
+                          cx={src.x}
+                          cy={src.y}
+                          r="3.2"
+                          fill="#0C2A3A"
+                          stroke="#38BDF8"
+                          strokeWidth="1.4"
+                        />
+                        {/* Ducked track jack plug */}
+                        <circle
+                          cx={dst.x}
+                          cy={dst.y}
+                          r="3.2"
+                          fill="#38BDF8"
+                          stroke="#0D1015"
+                          strokeWidth="1.2"
+                        />
+                      </g>
+                    );
+                  })}
+                </svg>
+              )}
+            </div>
           )}
         </div>
       </aside>

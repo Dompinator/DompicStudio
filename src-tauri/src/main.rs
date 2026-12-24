@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::webview::{NewWindowResponse, WebviewWindowBuilder};
 use tauri::{Manager, WebviewUrl};
 
@@ -106,6 +107,22 @@ fn ensure_effects_dir(root: &Path) -> Result<PathBuf, String> {
     Ok(effects)
 }
 
+fn ensure_projects_dir(root: &Path) -> Result<PathBuf, String> {
+    let projects = root.join("Projects");
+    fs::create_dir_all(&projects)
+        .map_err(|e| format!("Failed to create Projects folder: {}", e))?;
+    Ok(projects)
+}
+
+fn sanitize_dsp_filename(file_name: &str) -> String {
+    let raw = file_name.trim();
+    let stem = raw
+        .strip_suffix(".dsp")
+        .or_else(|| raw.strip_suffix(".DSP"))
+        .unwrap_or(raw);
+    format!("{}.dsp", sanitize_stem(stem))
+}
+
 fn resolve_studio_root(app: &tauri::AppHandle) -> Option<PathBuf> {
     if let Ok(cfg_path) = library_config_file(app) {
         if let Ok(saved) = fs::read_to_string(&cfg_path) {
@@ -152,6 +169,7 @@ fn dompic_get_library_status(app: tauri::AppHandle) -> Result<serde_json::Value,
     if let Some(root) = resolve_studio_root(&app) {
         let (presets_dir, wavetables_dir, standalone_dir) = ensure_dompicwave_subdirs(&root)?;
         let effects_dir = ensure_effects_dir(&root)?;
+        let projects_dir = ensure_projects_dir(&root)?;
         return Ok(serde_json::json!({
             "isDesktop": true,
             "configured": true,
@@ -160,6 +178,7 @@ fn dompic_get_library_status(app: tauri::AppHandle) -> Result<serde_json::Value,
             "wavetablesDir": wavetables_dir.to_string_lossy(),
             "standaloneDir": standalone_dir.to_string_lossy(),
             "effectsDir": effects_dir.to_string_lossy(),
+            "projectsDir": projects_dir.to_string_lossy(),
             "suggestedParentDir": suggested_parent
         }));
     }
@@ -172,6 +191,7 @@ fn dompic_get_library_status(app: tauri::AppHandle) -> Result<serde_json::Value,
         "wavetablesDir": serde_json::Value::Null,
         "standaloneDir": serde_json::Value::Null,
         "effectsDir": serde_json::Value::Null,
+        "projectsDir": serde_json::Value::Null,
         "suggestedParentDir": suggested_parent
     }))
 }
@@ -232,6 +252,7 @@ fn dompic_set_library_root(app: tauri::AppHandle, folder_path: String) -> Result
     fs::create_dir_all(&root).map_err(|e| format!("Failed to create DompicStudio folder: {}", e))?;
     let (presets_dir, wavetables_dir, standalone_dir) = ensure_dompicwave_subdirs(&root)?;
     let effects_dir = ensure_effects_dir(&root)?;
+    let projects_dir = ensure_projects_dir(&root)?;
 
     let cfg_path = library_config_file(&app)?;
     fs::write(&cfg_path, root.to_string_lossy().as_bytes())
@@ -245,6 +266,7 @@ fn dompic_set_library_root(app: tauri::AppHandle, folder_path: String) -> Result
         "wavetablesDir": wavetables_dir.to_string_lossy(),
         "standaloneDir": standalone_dir.to_string_lossy(),
         "effectsDir": effects_dir.to_string_lossy(),
+        "projectsDir": projects_dir.to_string_lossy(),
         "suggestedParentDir": default_suggested_parent(&app)
     }))
 }
@@ -371,6 +393,108 @@ fn dompic_delete_track_fx_preset(app: tauri::AppHandle, name: String) -> Result<
     let target = effects_dir.join(format!("{}.json", safe));
     if target.exists() {
         fs::remove_file(&target).map_err(|e| format!("Failed to delete Effects preset: {}", e))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn dompic_list_projects(app: tauri::AppHandle) -> Result<Vec<serde_json::Value>, String> {
+    let Some(root) = resolve_studio_root(&app) else {
+        return Ok(Vec::new());
+    };
+    let projects_dir = ensure_projects_dir(&root)?;
+    let mut items = Vec::new();
+    let entries = fs::read_dir(&projects_dir)
+        .map_err(|e| format!("Failed to read Projects folder: {}", e))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let is_dsp = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("dsp"))
+            .unwrap_or(false);
+        if !is_dsp {
+            continue;
+        }
+        let Some(file_name) = path.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()) else {
+            continue;
+        };
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let modified_ms = fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or_else(|| {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0)
+            });
+        items.push(serde_json::json!({
+            "fileName": file_name,
+            "content": content,
+            "modifiedMs": modified_ms
+        }));
+    }
+    Ok(items)
+}
+
+#[tauri::command]
+fn dompic_save_project(
+    app: tauri::AppHandle,
+    file_name: String,
+    json_content: String,
+) -> Result<String, String> {
+    let root = resolve_studio_root(&app)
+        .ok_or_else(|| "DompicStudio folder has not been created yet.".to_string())?;
+    let projects_dir = ensure_projects_dir(&root)?;
+    let safe_name = sanitize_dsp_filename(&file_name);
+    let target = projects_dir.join(&safe_name);
+    fs::write(&target, json_content.as_bytes())
+        .map_err(|e| format!("Failed to save .dsp project file: {}", e))?;
+    Ok(safe_name)
+}
+
+#[tauri::command]
+fn dompic_rename_project(
+    app: tauri::AppHandle,
+    old_file_name: String,
+    new_file_name: String,
+    json_content: String,
+) -> Result<String, String> {
+    let root = resolve_studio_root(&app)
+        .ok_or_else(|| "DompicStudio folder has not been created yet.".to_string())?;
+    let projects_dir = ensure_projects_dir(&root)?;
+    let safe_old = sanitize_dsp_filename(&old_file_name);
+    let safe_new = sanitize_dsp_filename(&new_file_name);
+    let target_new = projects_dir.join(&safe_new);
+    fs::write(&target_new, json_content.as_bytes())
+        .map_err(|e| format!("Failed to save renamed .dsp project file: {}", e))?;
+    if !safe_old.eq_ignore_ascii_case(&safe_new) {
+        let target_old = projects_dir.join(&safe_old);
+        if target_old.exists() {
+            let _ = fs::remove_file(&target_old);
+        }
+    }
+    Ok(safe_new)
+}
+
+#[tauri::command]
+fn dompic_delete_project(app: tauri::AppHandle, file_name: String) -> Result<(), String> {
+    let Some(root) = resolve_studio_root(&app) else {
+        return Ok(());
+    };
+    let projects_dir = ensure_projects_dir(&root)?;
+    let safe_name = sanitize_dsp_filename(&file_name);
+    let target = projects_dir.join(&safe_name);
+    if target.exists() {
+        fs::remove_file(&target).map_err(|e| format!("Failed to delete .dsp project file: {}", e))?;
     }
     Ok(())
 }
@@ -622,6 +746,10 @@ fn main() {
             dompic_list_track_fx_presets,
             dompic_save_track_fx_preset,
             dompic_delete_track_fx_preset,
+            dompic_list_projects,
+            dompic_save_project,
+            dompic_rename_project,
+            dompic_delete_project,
             dompic_load_wave_theme,
             dompic_save_wave_theme,
             dompic_export_standalone

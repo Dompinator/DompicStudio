@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { User, onAuthStateChanged, signOut } from 'firebase/auth';
 import { Piano, Sliders, ChevronDown, ChevronUp, AudioWaveform, Plug, LayoutGrid, Waves, Sparkles } from 'lucide-react';
 import {
   AudioClip,
@@ -48,13 +47,19 @@ import {
   triggerDesktopUpdate,
   vstBridge,
 } from './audio/vstBridge';
-import { auth } from './firebase';
 import {
-  CloudProjectRecord,
+  DompicLibraryStatus,
+  getDompicLibraryStatus,
+  pickDompicFolderOnPc,
+  setDompicLibraryRoot,
+} from './services/dompicWaveLibrary';
+import {
+  ProjectRecord,
   createProject,
   deleteProject,
-  ensureUserProfile,
-  listUserProjects,
+  downloadProjectDsp,
+  importProjectFromDspFile,
+  listProjects,
   renameProject,
   saveProjectState,
 } from './services/projectService';
@@ -64,7 +69,6 @@ import { InstrumentDock, VstTrackLoadState } from './components/InstrumentDock';
 import { PianoRollEditor } from './components/PianoRollEditor';
 import { AddVstModal } from './components/AddVstModal';
 import { VstHostModal } from './components/VstHostModal';
-import { AuthGate } from './components/AuthGate';
 import { ProjectsDashboard } from './components/ProjectsDashboard';
 import { FileExplorerSidebar } from './components/FileExplorerSidebar';
 import { SoundTrackDock } from './components/SoundTrackDock';
@@ -142,11 +146,10 @@ function loadSavedState(): DawState {
 }
 
 export default function App() {
-  const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
-  const [projects, setProjects] = useState<CloudProjectRecord[]>([]);
-  const [projectsLoading, setProjectsLoading] = useState(false);
+  const [projects, setProjects] = useState<ProjectRecord[]>([]);
+  const [projectsLoading, setProjectsLoading] = useState(true);
   const [projectsError, setProjectsError] = useState<string | null>(null);
+  const [libraryStatus, setLibraryStatus] = useState<DompicLibraryStatus | null>(null);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
 
@@ -185,6 +188,8 @@ export default function App() {
   globalVstLibraryRef.current = globalVstLibrary;
   const activeProjectIdRef = useRef<string | null>(activeProjectId);
   activeProjectIdRef.current = activeProjectId;
+  const projectsRef = useRef<ProjectRecord[]>(projects);
+  projectsRef.current = projects;
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
   const selectedClipIdsRef = useRef<Set<string>>(selectedClipIds);
@@ -197,15 +202,22 @@ export default function App() {
   const historyTimerRef = useRef<number | null>(null);
   const applyingHistoryRef = useRef(false);
   const exportNoticeTimerRef = useRef<number | null>(null);
+  const [historyCounts, setHistoryCounts] = useState<{ undoCount: number; redoCount: number }>({
+    undoCount: 0,
+    redoCount: 0,
+  });
+
+  const syncHistoryCounts = useCallback(() => {
+    const undoCount = undoStackRef.current.length + (pendingUndoSnapshotRef.current !== null ? 1 : 0);
+    const redoCount = redoStackRef.current.length;
+    setHistoryCounts((prev) =>
+      prev.undoCount === undoCount && prev.redoCount === redoCount ? prev : { undoCount, redoCount }
+    );
+  }, []);
 
   useEffect(() => {
     saveExplorerItems(explorerItems);
   }, [explorerItems]);
-
-  const localDraft = useMemo(() => {
-    const saved = loadSavedState();
-    return saved.tracks.length > 0 ? saved : null;
-  }, []);
 
   const buildSaveSignature = useCallback((s: DawState) => {
     return JSON.stringify({
@@ -221,62 +233,56 @@ export default function App() {
     });
   }, []);
 
-  // Auth readiness gate
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
-      if (!nextUser) {
-        setProjects([]);
-        setActiveProjectId(null);
-        setProjectsError(null);
-      }
-    });
-    return unsub;
-  }, []);
-
-  // Load user profile & projects once authenticated
-  useEffect(() => {
-    if (!authReady || !user) return;
-    let cancelled = false;
+  const refreshProjectsAndFolder = useCallback(async () => {
     setProjectsLoading(true);
     setProjectsError(null);
-
-    void (async () => {
-      try {
-        await ensureUserProfile(user);
-        const list = await listUserProjects(user.uid);
-        if (!cancelled) {
-          setProjects(list);
-          // One-time migration from older per-project VST lists into global persistent library
-          if (window.localStorage.getItem(GLOBAL_VST_LIBRARY_KEY) === null) {
-            const legacyProjectVsts = list.flatMap((p) => (Array.isArray(p.vstLibrary) ? p.vstLibrary : []));
-            const draftVsts = loadSavedState().vstLibrary;
-            const migrated = mergeVstLibraries(draftVsts, legacyProjectVsts);
-            saveGlobalVstLibrary(migrated);
-            globalVstLibraryRef.current = migrated;
-            setGlobalVstLibrary(migrated);
-          }
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setProjectsError(err instanceof Error ? err.message : 'Failed to load cloud projects.');
-        }
-      } finally {
-        if (!cancelled) {
-          setProjectsLoading(false);
-        }
+    try {
+      const [status, list] = await Promise.all([
+        getDompicLibraryStatus().catch(() => null),
+        listProjects(),
+      ]);
+      if (status) setLibraryStatus(status);
+      setProjects(list);
+      projectsRef.current = list;
+      // One-time migration from older per-project VST lists into global persistent library
+      if (window.localStorage.getItem(GLOBAL_VST_LIBRARY_KEY) === null) {
+        const legacyProjectVsts = list.flatMap((p) => (Array.isArray(p.vstLibrary) ? p.vstLibrary : []));
+        const draftVsts = loadSavedState().vstLibrary;
+        const migrated = mergeVstLibraries(draftVsts, legacyProjectVsts);
+        saveGlobalVstLibrary(migrated);
+        globalVstLibraryRef.current = migrated;
+        setGlobalVstLibrary(migrated);
       }
-    })();
+    } catch (err) {
+      setProjectsError(err instanceof Error ? err.message : 'Failed to load .dsp projects.');
+    } finally {
+      setProjectsLoading(false);
+    }
+  }, []);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [authReady, user]);
-
-  // Keep a local draft backup and debounced cloud autosave (1.5s, skips no-op writes)
+  // Load local .dsp projects immediately on mount (no login gate)
   useEffect(() => {
-    if (!activeProjectId || !user) return;
+    void refreshProjectsAndFolder();
+  }, [refreshProjectsAndFolder]);
+
+  const handleConfigureFolder = useCallback(async () => {
+    setProjectsError(null);
+    try {
+      const picked = await pickDompicFolderOnPc();
+      if (!picked) return;
+      const status = await setDompicLibraryRoot(picked);
+      setLibraryStatus(status);
+      const list = await listProjects();
+      setProjects(list);
+      projectsRef.current = list;
+    } catch (err) {
+      setProjectsError(err instanceof Error ? err.message : 'Failed to set DompicStudio folder.');
+    }
+  }, []);
+
+  // Debounced autosave to local .dsp project file (1.2s, skips no-op writes)
+  useEffect(() => {
+    if (!activeProjectId) return;
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch {
@@ -292,37 +298,28 @@ export default function App() {
 
     setSaveStatus('saving');
     const targetProjectId = activeProjectId;
-    const targetUid = user.uid;
     const snapshot = state;
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
-      void saveProjectState(targetUid, targetProjectId, snapshot)
-        .then(() => {
+      const currentRecord = projectsRef.current.find((p) => p.id === targetProjectId);
+      if (!currentRecord) {
+        setSaveStatus('error');
+        return;
+      }
+      void saveProjectState(currentRecord, snapshot)
+        .then((updated) => {
           lastSavedSignatureRef.current = sig;
           setSaveStatus('saved');
           setProjects((prev) =>
-            prev.map((p) =>
-              p.id === targetProjectId
-                ? {
-                    ...p,
-                    name: snapshot.projectName,
-                    bpm: snapshot.bpm,
-                    trackCount: snapshot.tracks.length,
-                    noteCount: snapshot.tracks.reduce(
-                      (acc, t) => acc + t.clips.reduce((cAcc, c) => cAcc + c.notes.length, 0),
-                      0
-                    ),
-                    tracks: snapshot.tracks,
-                    vstLibrary: snapshot.vstLibrary,
-                  }
-                : p
-            )
+            prev
+              .map((p) => (p.id === updated.id ? updated : p))
+              .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
           );
         })
         .catch(() => {
           setSaveStatus('error');
         });
-    }, 1500);
+    }, 1200);
 
     return () => {
       if (saveTimerRef.current !== null) {
@@ -330,10 +327,10 @@ export default function App() {
         saveTimerRef.current = null;
       }
     };
-  }, [state, activeProjectId, user, buildSaveSignature]);
+  }, [state, activeProjectId, buildSaveSignature]);
 
   const handleOpenProject = useCallback(
-    (proj: CloudProjectRecord) => {
+    (proj: ProjectRecord) => {
       const nextState: DawState = {
         ...INITIAL_STATE,
         projectName: proj.name,
@@ -357,6 +354,7 @@ export default function App() {
         historyTimerRef.current = null;
       }
       lastCommittedTracksRef.current = JSON.stringify(nextState.tracks);
+      syncHistoryCounts();
       setState(nextState);
       audioEngine.setBpm(nextState.bpm);
       setActiveProjectId(proj.id);
@@ -365,39 +363,86 @@ export default function App() {
       setPlayheadBeat(0);
       setScrollResetToken((n) => n + 1);
     },
-    [buildSaveSignature]
+    [buildSaveSignature, syncHistoryCounts]
   );
 
-  const handleCreateCloudProject = useCallback(
+  const handleCreateProject = useCallback(
     async (name: string) => {
-      if (!user) return;
-      const created = await createProject(user.uid, name);
-      setProjects((prev) => [created, ...prev]);
-      handleOpenProject(created);
+      setProjectsError(null);
+      try {
+        const created = await createProject(name, undefined, projectsRef.current);
+        const nextList = [created, ...projectsRef.current];
+        projectsRef.current = nextList;
+        setProjects(nextList);
+        handleOpenProject(created);
+      } catch (err) {
+        setProjectsError(err instanceof Error ? err.message : 'Failed to create .dsp project.');
+      }
     },
-    [user, handleOpenProject]
+    [handleOpenProject]
   );
 
-  const handleImportLocalDraft = useCallback(async () => {
-    if (!user || !localDraft) return;
-    const created = await createProject(user.uid, localDraft.projectName || 'Imported Session', localDraft);
-    setProjects((prev) => [created, ...prev]);
-    handleOpenProject(created);
-  }, [user, localDraft, handleOpenProject]);
+  const handleImportDspFile = useCallback(
+    async (file: File) => {
+      setProjectsError(null);
+      try {
+        const imported = await importProjectFromDspFile(file, projectsRef.current);
+        const nextList = [imported, ...projectsRef.current].sort(
+          (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
+        );
+        projectsRef.current = nextList;
+        setProjects(nextList);
+        handleOpenProject(imported);
+      } catch (err) {
+        setProjectsError(err instanceof Error ? err.message : 'Failed to open .dsp file.');
+      }
+    },
+    [handleOpenProject]
+  );
 
-  const handleRenameCloudProject = useCallback(async (projectId: string, name: string) => {
-    await renameProject(projectId, name);
-    setProjects((prev) => prev.map((p) => (p.id === projectId ? { ...p, name } : p)));
-    setState((prev) => (activeProjectId === projectId ? { ...prev, projectName: name } : prev));
-  }, [activeProjectId]);
+  const handleRenameProject = useCallback(
+    async (project: ProjectRecord, name: string) => {
+      setProjectsError(null);
+      try {
+        const updated = await renameProject(project, name, projectsRef.current);
+        setProjects((prev) =>
+          prev
+            .map((p) => (p.id === updated.id ? updated : p))
+            .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+        );
+        setState((prev) =>
+          activeProjectId === updated.id ? { ...prev, projectName: updated.name } : prev
+        );
+      } catch (err) {
+        setProjectsError(err instanceof Error ? err.message : 'Failed to rename project.');
+      }
+    },
+    [activeProjectId]
+  );
 
-  const handleDeleteCloudProject = useCallback(async (projectId: string) => {
-    await deleteProject(projectId);
-    setProjects((prev) => prev.filter((p) => p.id !== projectId));
-    if (activeProjectId === projectId) {
-      setActiveProjectId(null);
-    }
-  }, [activeProjectId]);
+  const handleDeleteProject = useCallback(
+    async (project: ProjectRecord) => {
+      setProjectsError(null);
+      try {
+        await deleteProject(project);
+        setProjects((prev) => prev.filter((p) => p.id !== project.id));
+        if (activeProjectId === project.id) {
+          setActiveProjectId(null);
+        }
+      } catch (err) {
+        setProjectsError(err instanceof Error ? err.message : 'Failed to delete project.');
+      }
+    },
+    [activeProjectId]
+  );
+
+  const handleExportDsp = useCallback(() => {
+    const pid = activeProjectIdRef.current;
+    if (!pid) return;
+    const currentRecord = projectsRef.current.find((p) => p.id === pid);
+    if (!currentRecord) return;
+    downloadProjectDsp(currentRecord, stateRef.current);
+  }, []);
 
   // Refs for accurate lookahead Web Audio scheduler
   const stateRef = useRef(state);
@@ -629,6 +674,7 @@ export default function App() {
 
     if (pendingUndoSnapshotRef.current === null) {
       pendingUndoSnapshotRef.current = lastCommittedTracksRef.current;
+      syncHistoryCounts();
     }
     if (historyTimerRef.current !== null) {
       window.clearTimeout(historyTimerRef.current);
@@ -644,8 +690,9 @@ export default function App() {
         pendingUndoSnapshotRef.current = null;
       }
       lastCommittedTracksRef.current = serialized;
+      syncHistoryCounts();
     }, 280);
-  }, [state.tracks, activeProjectId]);
+  }, [state.tracks, activeProjectId, syncHistoryCounts]);
 
   const flushPendingHistory = useCallback(() => {
     if (historyTimerRef.current !== null) {
@@ -661,15 +708,20 @@ export default function App() {
       redoStackRef.current = [];
       pendingUndoSnapshotRef.current = null;
       lastCommittedTracksRef.current = currentSerialized;
+      syncHistoryCounts();
     }
-  }, []);
+  }, [syncHistoryCounts]);
 
   const handleUndo = useCallback(() => {
     flushPendingHistory();
     const prevSerialized = undoStackRef.current.pop();
-    if (!prevSerialized) return;
+    if (!prevSerialized) {
+      syncHistoryCounts();
+      return;
+    }
     const currentSerialized = JSON.stringify(stateRef.current.tracks);
     redoStackRef.current.push(currentSerialized);
+    syncHistoryCounts();
     try {
       const prevTracks = JSON.parse(prevSerialized) as Track[];
       applyingHistoryRef.current = true;
@@ -687,14 +739,18 @@ export default function App() {
     } catch {
       applyingHistoryRef.current = false;
     }
-  }, [flushPendingHistory]);
+  }, [flushPendingHistory, syncHistoryCounts]);
 
   const handleRedo = useCallback(() => {
     flushPendingHistory();
     const nextSerialized = redoStackRef.current.pop();
-    if (!nextSerialized) return;
+    if (!nextSerialized) {
+      syncHistoryCounts();
+      return;
+    }
     const currentSerialized = JSON.stringify(stateRef.current.tracks);
     undoStackRef.current.push(currentSerialized);
+    syncHistoryCounts();
     try {
       const nextTracks = JSON.parse(nextSerialized) as Track[];
       applyingHistoryRef.current = true;
@@ -712,7 +768,7 @@ export default function App() {
     } catch {
       applyingHistoryRef.current = false;
     }
-  }, [flushPendingHistory]);
+  }, [flushPendingHistory, syncHistoryCounts]);
 
   const showExportNotice = useCallback((kind: 'info' | 'error', text: string) => {
     if (exportNoticeTimerRef.current !== null) {
@@ -1880,7 +1936,9 @@ export default function App() {
   }, []);
 
   const handleSelectClip = useCallback((trackId: string, clipId: string, openMidi = false) => {
-    setSelectedClipIds(new Set([clipId]));
+    // When opening a clip directly into MIDI editing, keep the track/clip active for editing
+    // without arming the timeline clip for accidental Delete/Backspace deletion.
+    setSelectedClipIds(openMidi ? new Set() : new Set([clipId]));
     setState((prev) => ({
       ...prev,
       selectedTrackId: trackId,
@@ -2273,6 +2331,12 @@ export default function App() {
       }
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (
+          target?.closest?.('[data-piano-roll="true"]') ||
+          document.activeElement?.closest?.('[data-piano-roll="true"]')
+        ) {
+          return;
+        }
         const ids = selectedClipIdsRef.current;
         if (ids.size === 0) return;
         e.preventDefault();
@@ -2636,25 +2700,6 @@ export default function App() {
     audioEngine.noteOff(track, pitch);
   }, []);
 
-  const handleSignOut = useCallback(async () => {
-    stopScheduler(true);
-    if (hostStatus.connected) {
-      if (activeProjectId) {
-        await vstBridge.saveAllStates(activeProjectId);
-      }
-      await vstBridge.clearAllPlugins();
-    }
-    loadedProjectHostRef.current = null;
-    setVstLoadStates({});
-    if (saveTimerRef.current !== null && user && activeProjectId) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-      await saveProjectState(user.uid, activeProjectId, stateRef.current).catch(() => {});
-    }
-    setActiveProjectId(null);
-    await signOut(auth);
-  }, [stopScheduler, hostStatus.connected, user, activeProjectId]);
-
   const handleBackToProjects = useCallback(async () => {
     stopScheduler(true);
     if (hostStatus.connected) {
@@ -2665,28 +2710,32 @@ export default function App() {
     }
     loadedProjectHostRef.current = null;
     setVstLoadStates({});
-    if (user && activeProjectId) {
+    if (activeProjectId) {
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
       const sig = buildSaveSignature(stateRef.current);
-      if (sig !== lastSavedSignatureRef.current) {
+      const currentRecord = projectsRef.current.find((p) => p.id === activeProjectId);
+      if (sig !== lastSavedSignatureRef.current && currentRecord) {
         setSaveStatus('saving');
         try {
-          await saveProjectState(user.uid, activeProjectId, stateRef.current);
+          await saveProjectState(currentRecord, stateRef.current);
           lastSavedSignatureRef.current = sig;
           setSaveStatus('saved');
         } catch {
           setSaveStatus('error');
         }
       }
-      void listUserProjects(user.uid)
-        .then(setProjects)
+      void listProjects()
+        .then((list) => {
+          projectsRef.current = list;
+          setProjects(list);
+        })
         .catch(() => {});
     }
     setActiveProjectId(null);
-  }, [stopScheduler, hostStatus.connected, user, activeProjectId, buildSaveSignature]);
+  }, [stopScheduler, hostStatus.connected, activeProjectId, buildSaveSignature]);
 
   const updateBanner = updateInfo ? (
     <div className="shrink-0 px-4 py-1.5 bg-[#23192C] border-b border-[#D96BC9]/40 flex items-center justify-between gap-3 text-xs">
@@ -2717,50 +2766,22 @@ export default function App() {
     </div>
   ) : null;
 
-  if (!authReady) {
-    return (
-      <div className="h-screen w-screen bg-[#111317] text-[#ECEEF2] flex flex-col">
-        {updateBanner}
-        <div className="flex-1 flex items-center justify-center">
-          <div className="text-lg font-bold tracking-tight flex items-baseline animate-pulse">
-            <span className="text-white">DOMPIC</span>
-            <span className="bg-gradient-to-r from-[#E86BB8] to-[#A76FF0] bg-clip-text text-transparent font-semibold">
-              STUDIO
-            </span>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (!user) {
-    return (
-      <div className="min-h-screen w-screen bg-[#111317] flex flex-col">
-        {updateBanner}
-        <div className="flex-1">
-          <AuthGate />
-        </div>
-      </div>
-    );
-  }
-
   if (!activeProjectId) {
     return (
       <div className="min-h-screen w-screen bg-[#111317] flex flex-col">
         {updateBanner}
         <div className="flex-1">
           <ProjectsDashboard
-            user={user}
             projects={projects}
             loading={projectsLoading}
             error={projectsError}
-            hasLocalDraft={Boolean(localDraft)}
-            onCreateProject={handleCreateCloudProject}
-            onImportLocalDraft={handleImportLocalDraft}
+            libraryStatus={libraryStatus}
+            onConfigureFolder={handleConfigureFolder}
+            onCreateProject={handleCreateProject}
+            onImportDspFile={handleImportDspFile}
             onOpenProject={handleOpenProject}
-            onRenameProject={handleRenameCloudProject}
-            onDeleteProject={handleDeleteCloudProject}
-            onSignOut={() => void handleSignOut()}
+            onRenameProject={handleRenameProject}
+            onDeleteProject={handleDeleteProject}
             onCheckForUpdates={() => runUpdateCheck(true)}
           />
         </div>
@@ -2775,16 +2796,18 @@ export default function App() {
       <TopTransportBar
         projectName={state.projectName}
         onRenameProject={(name) => {
-          if (activeProjectId) {
-            void handleRenameCloudProject(activeProjectId, name);
+          const currentRecord = activeProjectId
+            ? projectsRef.current.find((p) => p.id === activeProjectId)
+            : undefined;
+          if (currentRecord) {
+            void handleRenameProject(currentRecord, name);
           } else {
             setState((prev) => ({ ...prev, projectName: name }));
           }
         }}
         saveStatus={saveStatus}
         onBackToProjects={() => void handleBackToProjects()}
-        user={user}
-        onSignOut={() => void handleSignOut()}
+        onExportDsp={handleExportDsp}
         bpm={state.bpm}
         onChangeBpm={handleChangeBpm}
         isPlaying={isPlaying}
@@ -2803,6 +2826,12 @@ export default function App() {
         isExportingAudio={isExportingAudio}
         hasNotes={hasAnyNotes}
         hasAudioClips={hasAnyAudioClips}
+        canUndo={historyCounts.undoCount > 0}
+        canRedo={historyCounts.redoCount > 0}
+        undoCount={historyCounts.undoCount}
+        redoCount={historyCounts.redoCount}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
         onCheckForUpdates={() => runUpdateCheck(true)}
       />
 
@@ -3104,6 +3133,11 @@ export default function App() {
                 onAuditionNoteOn={(track, pitch) => handleNoteOn(track, pitch, 100)}
                 onAuditionNoteOff={handleNoteOff}
                 onSeekBeat={handleSeekBeat}
+                onEnterMidiEdit={() => {
+                  if (selectedClipIdsRef.current.size > 0) {
+                    setSelectedClipIds(new Set());
+                  }
+                }}
               />
             )}
           </div>

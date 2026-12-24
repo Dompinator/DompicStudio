@@ -1,48 +1,111 @@
-import { User } from 'firebase/auth';
-import {
-  Timestamp,
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocs,
-  limit,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  where,
-} from 'firebase/firestore';
 import { DawState, Track, VstPluginRef } from '../types/daw';
-import { OperationType, db, handleFirestoreError } from '../firebase';
 import { createId } from '../utils/music';
 
-export interface CloudProjectRecord {
+export const DSP_FILE_EXTENSION = '.dsp';
+export const DSP_FORMAT_ID = 'dompicstudioproject';
+
+export interface ProjectRecord {
   id: string;
-  ownerId: string;
   name: string;
+  fileName: string;
+  createdAt: number;
+  updatedAt: number;
   bpm: number;
   loopEnabled: boolean;
   totalBars: number;
   snapBeats: number;
   pianoRollSnapBeats: number;
   metronomeEnabled: boolean;
-  trackCount: number;
-  noteCount: number;
   tracks: Track[];
   vstLibrary: VstPluginRef[];
-  createdAt?: Timestamp | null;
-  updatedAt?: Timestamp | null;
+}
+
+export interface DompicStudioProjectFile {
+  format: typeof DSP_FORMAT_ID;
+  version: 1;
+  id: string;
+  name: string;
+  createdAt: number;
+  updatedAt: number;
+  data: {
+    bpm: number;
+    loopEnabled: boolean;
+    totalBars: number;
+    snapBeats: number;
+    pianoRollSnapBeats: number;
+    metronomeEnabled: boolean;
+    tracks: Track[];
+    vstLibrary: VstPluginRef[];
+  };
+}
+
+interface TauriInternals {
+  invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+}
+
+interface RawDesktopProjectEntry {
+  fileName: string;
+  content: string;
+  modifiedMs: number;
 }
 
 const MAX_NAME_LEN = 80;
 const MAX_TRACKS = 64;
 const MAX_VST_LIBRARY = 100;
-const MAX_NOTES_COUNT = 5000;
 
-function sanitizeName(raw: string): string {
+const IDB_NAME = 'dompicstudio_projects_db_v1';
+const IDB_STORE = 'projects';
+const LS_FALLBACK_KEY = 'dompicstudio_dsp_projects_v1';
+
+function getTauriInvoke(): TauriInternals['invoke'] | null {
+  if (typeof window === 'undefined') return null;
+  const tauri = (window as unknown as { __TAURI_INTERNALS__?: TauriInternals })
+    .__TAURI_INTERNALS__;
+  return tauri?.invoke ?? null;
+}
+
+export function sanitizeProjectName(raw: string): string {
   const trimmed = raw.trim().slice(0, MAX_NAME_LEN);
   return trimmed.length > 0 ? trimmed : 'Untitled Project';
+}
+
+function sanitizeFileStem(name: string): string {
+  const cleaned = name
+    .trim()
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/^\.+|\.+$/g, '')
+    .trim();
+  return cleaned.length > 0 ? cleaned : 'Untitled Project';
+}
+
+export function toDspFileName(name: string): string {
+  const clean = name.trim();
+  const withoutExt = clean.toLowerCase().endsWith(DSP_FILE_EXTENSION)
+    ? clean.slice(0, -DSP_FILE_EXTENSION.length)
+    : clean;
+  return `${sanitizeFileStem(withoutExt)}${DSP_FILE_EXTENSION}`;
+}
+
+export function uniqueDspFileName(baseName: string, existingFileNames: Set<string>): string {
+  const lowerExisting = new Set(Array.from(existingFileNames, (n) => n.toLowerCase()));
+  const stem = sanitizeFileStem(
+    baseName.toLowerCase().endsWith(DSP_FILE_EXTENSION)
+      ? baseName.slice(0, -DSP_FILE_EXTENSION.length)
+      : baseName
+  );
+  const candidate = `${stem}${DSP_FILE_EXTENSION}`;
+  if (!lowerExisting.has(candidate.toLowerCase())) {
+    return candidate;
+  }
+  let counter = 2;
+  while (counter < 1000) {
+    const next = `${stem} (${counter})${DSP_FILE_EXTENSION}`;
+    if (!lowerExisting.has(next.toLowerCase())) {
+      return next;
+    }
+    counter += 1;
+  }
+  return `${stem}-${Date.now()}${DSP_FILE_EXTENSION}`;
 }
 
 function clamp(val: number, min: number, max: number): number {
@@ -50,185 +113,406 @@ function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
 }
 
-// Strip undefined properties so Firestore never rejects nested objects
-function stripUndefined<T>(value: T): T {
+function cloneSafe<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-function countNotes(tracks: Track[]): number {
-  let total = 0;
-  for (const t of tracks) {
-    for (const c of t.clips) {
-      total += c.notes.length;
-    }
-  }
-  return clamp(total, 0, MAX_NOTES_COUNT);
+function serializeToDspFile(project: ProjectRecord): DompicStudioProjectFile {
+  return {
+    format: DSP_FORMAT_ID,
+    version: 1,
+    id: project.id,
+    name: sanitizeProjectName(project.name),
+    createdAt: project.createdAt,
+    updatedAt: project.updatedAt,
+    data: {
+      bpm: clamp(Math.round(project.bpm), 40, 240),
+      loopEnabled: Boolean(project.loopEnabled),
+      totalBars: clamp(Math.round(project.totalBars), 4, 256),
+      snapBeats: clamp(project.snapBeats, 0.25, 16),
+      pianoRollSnapBeats: clamp(project.pianoRollSnapBeats, 0.125, 4),
+      metronomeEnabled: Boolean(project.metronomeEnabled),
+      tracks: cloneSafe(project.tracks.slice(0, MAX_TRACKS)),
+      vstLibrary: cloneSafe(project.vstLibrary.slice(0, MAX_VST_LIBRARY)),
+    },
+  };
 }
 
-export async function ensureUserProfile(user: User): Promise<void> {
-  const userPath = `users/${user.uid}`;
-  const privatePath = `users/${user.uid}/private/profile`;
-
-  const displayName = (user.displayName || user.email?.split('@')[0] || 'Producer').trim().slice(0, 100);
-  const photoURL = user.photoURL ? user.photoURL.slice(0, 500) : undefined;
-
+export function parseDspProjectContent(
+  raw: string,
+  fallbackFileName?: string,
+  fallbackModifiedMs?: number
+): ProjectRecord | null {
   try {
-    const ref = doc(db, 'users', user.uid);
-    const snap = await getDoc(ref);
-    if (!snap.exists()) {
-      await setDoc(ref, {
-        uid: user.uid,
-        displayName,
-        ...(photoURL ? { photoURL } : {}),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(ref, {
-        displayName,
-        ...(photoURL ? { photoURL } : {}),
-        updatedAt: serverTimestamp(),
-      });
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, userPath);
-  }
+    const parsed = JSON.parse(raw) as Partial<DompicStudioProjectFile> & {
+      data?: Partial<DompicStudioProjectFile['data']>;
+      tracks?: Track[];
+      vstLibrary?: VstPluginRef[];
+      bpm?: number;
+      loopEnabled?: boolean;
+      totalBars?: number;
+      snapBeats?: number;
+      pianoRollSnapBeats?: number;
+      metronomeEnabled?: boolean;
+      projectName?: string;
+    };
 
-  if (user.email) {
-    const cleanEmail = user.email.trim().slice(0, 254);
+    if (!parsed || typeof parsed !== 'object') return null;
+
+    const data = parsed.data && typeof parsed.data === 'object' ? parsed.data : parsed;
+    const fileStem = fallbackFileName
+      ? fallbackFileName.replace(/\.dsp$/i, '').trim()
+      : '';
+    const name = sanitizeProjectName(
+      typeof parsed.name === 'string' && parsed.name.trim()
+        ? parsed.name
+        : typeof parsed.projectName === 'string' && parsed.projectName.trim()
+          ? parsed.projectName
+          : fileStem || 'Untitled Project'
+    );
+    const fileName = fallbackFileName ? toDspFileName(fallbackFileName) : toDspFileName(name);
+    const now = Date.now();
+    const updatedAt =
+      typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt) && parsed.updatedAt > 0
+        ? Math.max(parsed.updatedAt, fallbackModifiedMs ?? 0)
+        : fallbackModifiedMs && fallbackModifiedMs > 0
+          ? fallbackModifiedMs
+          : now;
+    const createdAt =
+      typeof parsed.createdAt === 'number' && Number.isFinite(parsed.createdAt) && parsed.createdAt > 0
+        ? parsed.createdAt
+        : updatedAt;
+
+    return {
+      id: typeof parsed.id === 'string' && parsed.id.trim() ? parsed.id : createId('proj'),
+      name,
+      fileName,
+      createdAt,
+      updatedAt,
+      bpm: clamp(Math.round(Number(data.bpm ?? 120)), 40, 240),
+      loopEnabled: Boolean(data.loopEnabled ?? true),
+      totalBars: clamp(Math.round(Number(data.totalBars ?? 16)), 4, 256),
+      snapBeats: clamp(Number(data.snapBeats ?? 4), 0.25, 16),
+      pianoRollSnapBeats: clamp(Number(data.pianoRollSnapBeats ?? 0.25), 0.125, 4),
+      metronomeEnabled: Boolean(data.metronomeEnabled ?? false),
+      tracks: Array.isArray(data.tracks) ? data.tracks.slice(0, MAX_TRACKS) : [],
+      vstLibrary: Array.isArray(data.vstLibrary) ? data.vstLibrary.slice(0, MAX_VST_LIBRARY) : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Browser IndexedDB storage (with localStorage fallback)                     */
+/* -------------------------------------------------------------------------- */
+
+function openProjectsDb(): Promise<IDBDatabase | null> {
+  return new Promise((resolve) => {
+    if (typeof window === 'undefined' || !window.indexedDB) {
+      resolve(null);
+      return;
+    }
     try {
-      const privRef = doc(db, 'users', user.uid, 'private', 'profile');
-      const privSnap = await getDoc(privRef);
-      if (!privSnap.exists()) {
-        await setDoc(privRef, {
-          uid: user.uid,
-          email: cleanEmail,
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        await updateDoc(privRef, {
-          email: cleanEmail,
-          updatedAt: serverTimestamp(),
-        });
-      }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, privatePath);
+      const req = window.indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE, { keyPath: 'id' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
     }
+  });
+}
+
+function readLocalFallback(): ProjectRecord[] {
+  try {
+    const raw = window.localStorage.getItem(LS_FALLBACK_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw) as ProjectRecord[];
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
   }
 }
 
-export async function listUserProjects(uid: string): Promise<CloudProjectRecord[]> {
-  const path = 'projects';
+function writeLocalFallback(list: ProjectRecord[]): void {
   try {
-    const q = query(collection(db, path), where('ownerId', '==', uid), limit(50));
-    const snap = await getDocs(q);
-    const list: CloudProjectRecord[] = snap.docs.map((d) => d.data() as CloudProjectRecord);
-    list.sort((a, b) => {
-      const at = a.updatedAt?.toMillis?.() ?? 0;
-      const bt = b.updatedAt?.toMillis?.() ?? 0;
-      return bt - at;
-    });
-    return list;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
+    window.localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(list));
+  } catch {
+    // Ignore quota errors
   }
+}
+
+async function idbListProjects(): Promise<ProjectRecord[]> {
+  const db = await openProjectsDb();
+  if (!db) return readLocalFallback();
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).getAll();
+      req.onsuccess = () => {
+        const rows = Array.isArray(req.result) ? (req.result as ProjectRecord[]) : [];
+        resolve(rows);
+      };
+      req.onerror = () => resolve(readLocalFallback());
+    } catch {
+      resolve(readLocalFallback());
+    } finally {
+      db.close();
+    }
+  });
+}
+
+async function idbPutProject(record: ProjectRecord): Promise<void> {
+  const db = await openProjectsDb();
+  if (!db) {
+    const list = readLocalFallback().filter((p) => p.id !== record.id);
+    list.push(record);
+    writeLocalFallback(list);
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(record);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error('Failed to save local .dsp project.'));
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error('Failed to save local .dsp project.'));
+    } finally {
+      db.close();
+    }
+  });
+}
+
+async function idbDeleteProject(projectId: string): Promise<void> {
+  const db = await openProjectsDb();
+  if (!db) {
+    writeLocalFallback(readLocalFallback().filter((p) => p.id !== projectId));
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).delete(projectId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error('Failed to delete local .dsp project.'));
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error('Failed to delete local .dsp project.'));
+    } finally {
+      db.close();
+    }
+  });
+}
+
+/* -------------------------------------------------------------------------- */
+/* Public .dsp Project Service API                                            */
+/* -------------------------------------------------------------------------- */
+
+function sortByLastEdited(list: ProjectRecord[]): ProjectRecord[] {
+  return [...list].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+}
+
+export async function listProjects(): Promise<ProjectRecord[]> {
+  const invoke = getTauriInvoke();
+  if (invoke) {
+    try {
+      const entries = (await invoke('dompic_list_projects')) as RawDesktopProjectEntry[];
+      const parsed: ProjectRecord[] = [];
+      for (const entry of entries) {
+        const rec = parseDspProjectContent(entry.content, entry.fileName, entry.modifiedMs);
+        if (rec) parsed.push(rec);
+      }
+      return sortByLastEdited(parsed);
+    } catch {
+      return [];
+    }
+  }
+  const rows = await idbListProjects();
+  return sortByLastEdited(rows);
 }
 
 export async function createProject(
-  uid: string,
   name: string,
-  seed?: Partial<DawState>
-): Promise<CloudProjectRecord> {
-  const id = createId('proj');
-  const path = `projects/${id}`;
-  const cleanTracks = stripUndefined((seed?.tracks ?? []).slice(0, MAX_TRACKS));
-  const cleanVsts = stripUndefined((seed?.vstLibrary ?? []).slice(0, MAX_VST_LIBRARY));
-  const cleanName = sanitizeName(name);
-  const bpm = clamp(Math.round(seed?.bpm ?? 120), 40, 240);
-  const totalBars = clamp(Math.round(seed?.totalBars ?? 16), 4, 256);
-  const snapBeats = clamp(seed?.snapBeats ?? 4, 0.25, 16);
-  const pianoRollSnapBeats = clamp(seed?.pianoRollSnapBeats ?? 0.25, 0.125, 4);
-  const loopEnabled = Boolean(seed?.loopEnabled ?? true);
-  const metronomeEnabled = Boolean(seed?.metronomeEnabled ?? false);
-  const trackCount = cleanTracks.length;
-  const noteCount = countNotes(cleanTracks);
-
-  const payload = {
-    id,
-    ownerId: uid,
+  seed?: Partial<DawState>,
+  existingProjects: ProjectRecord[] = []
+): Promise<ProjectRecord> {
+  const cleanName = sanitizeProjectName(name);
+  const existingNames = new Set(existingProjects.map((p) => p.fileName));
+  const fileName = uniqueDspFileName(cleanName, existingNames);
+  const now = Date.now();
+  const record: ProjectRecord = {
+    id: createId('proj'),
     name: cleanName,
-    bpm,
-    loopEnabled,
-    totalBars,
-    snapBeats,
-    pianoRollSnapBeats,
-    metronomeEnabled,
-    trackCount,
-    noteCount,
-    tracks: cleanTracks,
-    vstLibrary: cleanVsts,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
+    fileName,
+    createdAt: now,
+    updatedAt: now,
+    bpm: clamp(Math.round(seed?.bpm ?? 120), 40, 240),
+    loopEnabled: Boolean(seed?.loopEnabled ?? true),
+    totalBars: clamp(Math.round(seed?.totalBars ?? 16), 4, 256),
+    snapBeats: clamp(seed?.snapBeats ?? 4, 0.25, 16),
+    pianoRollSnapBeats: clamp(seed?.pianoRollSnapBeats ?? 0.25, 0.125, 4),
+    metronomeEnabled: Boolean(seed?.metronomeEnabled ?? false),
+    tracks: cloneSafe((seed?.tracks ?? []).slice(0, MAX_TRACKS)),
+    vstLibrary: cloneSafe((seed?.vstLibrary ?? []).slice(0, MAX_VST_LIBRARY)),
   };
 
-  try {
-    await setDoc(doc(db, 'projects', id), payload);
-    return {
-      ...payload,
-      createdAt: Timestamp.now(),
-      updatedAt: Timestamp.now(),
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+  const invoke = getTauriInvoke();
+  if (invoke) {
+    const jsonContent = JSON.stringify(serializeToDspFile(record), null, 2);
+    const savedFileName = (await invoke('dompic_save_project', {
+      fileName: record.fileName,
+      jsonContent,
+    })) as string;
+    record.fileName = savedFileName || record.fileName;
+    return record;
   }
+
+  await idbPutProject(record);
+  return record;
 }
 
 export async function saveProjectState(
-  uid: string,
-  projectId: string,
+  project: ProjectRecord,
   state: DawState
-): Promise<void> {
-  const path = `projects/${projectId}`;
-  const cleanTracks = stripUndefined(state.tracks.slice(0, MAX_TRACKS));
-  const cleanVsts = stripUndefined(state.vstLibrary.slice(0, MAX_VST_LIBRARY));
-  try {
-    await updateDoc(doc(db, 'projects', projectId), {
-      name: sanitizeName(state.projectName),
-      bpm: clamp(Math.round(state.bpm), 40, 240),
-      loopEnabled: Boolean(state.loopEnabled),
-      totalBars: clamp(Math.round(state.totalBars), 4, 256),
-      snapBeats: clamp(state.snapBeats, 0.25, 16),
-      pianoRollSnapBeats: clamp(state.pianoRollSnapBeats, 0.125, 4),
-      metronomeEnabled: Boolean(state.metronomeEnabled),
-      trackCount: cleanTracks.length,
-      noteCount: countNotes(cleanTracks),
-      tracks: cleanTracks,
-      vstLibrary: cleanVsts,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+): Promise<ProjectRecord> {
+  const updated: ProjectRecord = {
+    ...project,
+    name: sanitizeProjectName(state.projectName),
+    updatedAt: Date.now(),
+    bpm: clamp(Math.round(state.bpm), 40, 240),
+    loopEnabled: Boolean(state.loopEnabled),
+    totalBars: clamp(Math.round(state.totalBars), 4, 256),
+    snapBeats: clamp(state.snapBeats, 0.25, 16),
+    pianoRollSnapBeats: clamp(state.pianoRollSnapBeats, 0.125, 4),
+    metronomeEnabled: Boolean(state.metronomeEnabled),
+    tracks: cloneSafe(state.tracks.slice(0, MAX_TRACKS)),
+    vstLibrary: cloneSafe(state.vstLibrary.slice(0, MAX_VST_LIBRARY)),
+  };
+
+  const invoke = getTauriInvoke();
+  if (invoke) {
+    const jsonContent = JSON.stringify(serializeToDspFile(updated), null, 2);
+    const savedFileName = (await invoke('dompic_save_project', {
+      fileName: updated.fileName,
+      jsonContent,
+    })) as string;
+    updated.fileName = savedFileName || updated.fileName;
+    return updated;
   }
-  void uid;
+
+  await idbPutProject(updated);
+  return updated;
 }
 
-export async function renameProject(projectId: string, name: string): Promise<void> {
-  const path = `projects/${projectId}`;
-  try {
-    await updateDoc(doc(db, 'projects', projectId), {
-      name: sanitizeName(name),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+export async function renameProject(
+  project: ProjectRecord,
+  newName: string,
+  existingProjects: ProjectRecord[] = []
+): Promise<ProjectRecord> {
+  const cleanName = sanitizeProjectName(newName);
+  const otherNames = new Set(
+    existingProjects.filter((p) => p.id !== project.id).map((p) => p.fileName)
+  );
+  const nextFileName = uniqueDspFileName(cleanName, otherNames);
+  const updated: ProjectRecord = {
+    ...project,
+    name: cleanName,
+    fileName: nextFileName,
+    updatedAt: Date.now(),
+  };
+
+  const invoke = getTauriInvoke();
+  if (invoke) {
+    const jsonContent = JSON.stringify(serializeToDspFile(updated), null, 2);
+    const savedFileName = (await invoke('dompic_rename_project', {
+      oldFileName: project.fileName,
+      newFileName: nextFileName,
+      jsonContent,
+    })) as string;
+    updated.fileName = savedFileName || nextFileName;
+    return updated;
   }
+
+  await idbPutProject(updated);
+  return updated;
 }
 
-export async function deleteProject(projectId: string): Promise<void> {
-  const path = `projects/${projectId}`;
-  try {
-    await deleteDoc(doc(db, 'projects', projectId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
+export async function deleteProject(project: ProjectRecord): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (invoke) {
+    await invoke('dompic_delete_project', { fileName: project.fileName });
+    return;
   }
+  await idbDeleteProject(project.id);
+}
+
+export function downloadProjectDsp(project: ProjectRecord, state?: DawState): void {
+  const merged: ProjectRecord = state
+    ? {
+        ...project,
+        name: sanitizeProjectName(state.projectName),
+        updatedAt: Date.now(),
+        bpm: state.bpm,
+        loopEnabled: state.loopEnabled,
+        totalBars: state.totalBars,
+        snapBeats: state.snapBeats,
+        pianoRollSnapBeats: state.pianoRollSnapBeats,
+        metronomeEnabled: state.metronomeEnabled,
+        tracks: state.tracks,
+        vstLibrary: state.vstLibrary,
+      }
+    : project;
+  const payload = JSON.stringify(serializeToDspFile(merged), null, 2);
+  const blob = new Blob([payload], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = toDspFileName(merged.name);
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+export async function importProjectFromDspFile(
+  file: File,
+  existingProjects: ProjectRecord[] = []
+): Promise<ProjectRecord> {
+  const raw = await file.text();
+  const parsed = parseDspProjectContent(raw, file.name, file.lastModified);
+  if (!parsed) {
+    throw new Error('Could not read that .dsp file. Make sure it is a valid DompicSTUDIO project.');
+  }
+
+  const existingIds = new Set(existingProjects.map((p) => p.id));
+  const otherNames = new Set(existingProjects.map((p) => p.fileName));
+  const id = existingIds.has(parsed.id) ? createId('proj') : parsed.id;
+  const fileName = uniqueDspFileName(parsed.name, otherNames);
+  const now = Date.now();
+
+  const record: ProjectRecord = {
+    ...parsed,
+    id,
+    fileName,
+    updatedAt: parsed.updatedAt || now,
+    createdAt: parsed.createdAt || now,
+  };
+
+  const invoke = getTauriInvoke();
+  if (invoke) {
+    const jsonContent = JSON.stringify(serializeToDspFile(record), null, 2);
+    const savedFileName = (await invoke('dompic_save_project', {
+      fileName: record.fileName,
+      jsonContent,
+    })) as string;
+    record.fileName = savedFileName || record.fileName;
+    return record;
+  }
+
+  await idbPutProject(record);
+  return record;
 }

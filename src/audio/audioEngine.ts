@@ -45,6 +45,10 @@ class StudioAudioEngine {
   private trackFxBuses = new Map<string, TrackFxBus>();
   private trackOutputGains = new Map<string, GainNode>();
   private sidechainSmoothGain = new Map<string, number>();
+  private trackModVolume = new Map<string, number>();
+  private trackDuckFactor = new Map<string, number>();
+  private trackSourceLevel = new Map<string, number>();
+  private levelScratch = new Uint8Array(64);
 
   setDesktopHostConnected(connected: boolean, apiLevel = 1): void {
     this.desktopHostConnected = connected;
@@ -59,12 +63,12 @@ class StudioAudioEngine {
     return this.currentBpm;
   }
 
-  private getOrCreateTrackOutputGain(trackId: string): GainNode {
+  private getOrCreateTrackOutputGain(trackId: string, initialVolume = 1): GainNode {
     const ctx = this.ensureContext();
     let gain = this.trackOutputGains.get(trackId);
     if (!gain) {
       gain = ctx.createGain();
-      gain.gain.value = 1;
+      gain.gain.value = Math.max(0, Math.min(1, initialVolume));
       const target = this.compressor ?? ctx.destination;
       gain.connect(target);
       this.trackOutputGains.set(trackId, gain);
@@ -74,7 +78,12 @@ class StudioAudioEngine {
 
   private getOrUpdateTrackFxBus(track: Track): TrackFxBus {
     const ctx = this.ensureContext();
-    const trackOut = this.getOrCreateTrackOutputGain(track.id);
+    const trackOut = this.getOrCreateTrackOutputGain(track.id, track.muted ? 0 : track.volume);
+    const hasVolAuto = (track.automation?.lanes?.['volume']?.length ?? 0) > 0;
+    const hasSidechain = Boolean(track.sidechain?.sourceTrackId);
+    if (!hasVolAuto && !hasSidechain) {
+      trackOut.gain.setTargetAtTime(track.muted ? 0 : Math.max(0, Math.min(1, track.volume)), ctx.currentTime, 0.015);
+    }
     const fxParams = getTrackFxParams(track);
     let bus = this.trackFxBuses.get(track.id);
     if (!bus) {
@@ -111,6 +120,9 @@ class StudioAudioEngine {
       this.trackOutputGains.delete(trackId);
     }
     this.sidechainSmoothGain.delete(trackId);
+    this.trackModVolume.delete(trackId);
+    this.trackDuckFactor.delete(trackId);
+    this.trackSourceLevel.delete(trackId);
   }
 
   getTrackFxAnalyser(trackId: string): AnalyserNode | null {
@@ -127,58 +139,88 @@ class StudioAudioEngine {
   getTrackLiveLevel(trackId: string): number {
     const analyser = this.getTrackFxAnalyser(trackId) ?? this.getDompicWaveAnalyser(trackId);
     if (!analyser) return 0;
-    const data = new Uint8Array(64);
-    analyser.getByteTimeDomainData(data);
+    analyser.getByteTimeDomainData(this.levelScratch);
     let sumSquares = 0;
-    for (let i = 0; i < data.length; i++) {
-      const norm = (data[i] - 128) / 128;
+    for (let i = 0; i < this.levelScratch.length; i++) {
+      const norm = (this.levelScratch[i] - 128) / 128;
       sumSquares += norm * norm;
     }
-    const rms = Math.sqrt(sumSquares / data.length);
+    const rms = Math.sqrt(sumSquares / this.levelScratch.length);
     return Math.min(1, rms * 2.8);
+  }
+
+  getTrackModulatedVolume(trackId: string): number | null {
+    return this.trackModVolume.get(trackId) ?? null;
+  }
+
+  getTrackDuckFactor(trackId: string): number {
+    return this.trackDuckFactor.get(trackId) ?? 1;
+  }
+
+  getTrackCachedSourceLevel(trackId: string): number {
+    return this.trackSourceLevel.get(trackId) ?? this.getTrackLiveLevel(trackId);
   }
 
   /**
    * Evaluates automation curves for all tracks at currentBeat, applies sidechain ducking,
    * and adjusts track output gains and FX parameters in real time.
    */
-  updateLiveAutomationAndSidechain(tracks: Track[], currentBeat: number): void {
-    if (!this.ctx) return;
+  updateLiveAutomationAndSidechain(
+    tracks: Track[],
+    currentBeat: number,
+    options?: { evaluateFx?: boolean; ensureContext?: boolean }
+  ): void {
+    if (!this.ctx) {
+      if (options?.ensureContext) {
+        // Don't force-create AudioContext during idle mount before user gesture
+        return;
+      }
+      return;
+    }
+    const evaluateFx = options?.evaluateFx ?? true;
     const now = this.ctx.currentTime;
     const hasSolo = tracks.some((t) => t.solo);
 
     for (const track of tracks) {
-      const outputGain = this.getOrCreateTrackOutputGain(track.id);
+      const outputGain = this.getOrCreateTrackOutputGain(track.id, track.muted ? 0 : track.volume);
 
-      // 1. Calculate effective volume (taking into account mute, solo, and volume automation)
-      let baseVolume = track.muted || (hasSolo && !track.solo) ? 0 : track.volume;
+      // 1. Calculate effective volume (from static slider or volume automation curve)
+      let modVolume = track.volume;
       const volCurve = track.automation?.lanes?.['volume'];
       if (volCurve && volCurve.length > 0) {
-        const autoNorm = evaluateAutomationCurve(volCurve, currentBeat, track.volume);
-        baseVolume = track.muted || (hasSolo && !track.solo) ? 0 : autoNorm;
+        modVolume = evaluateAutomationCurve(volCurve, currentBeat, track.volume);
       }
 
       // 2. Calculate Sidechain ducking
       // The connected source track ducks THIS track's volume when the source plays
+      let duck = 1;
       if (track.sidechain?.sourceTrackId) {
         const srcLevel = this.getTrackLiveLevel(track.sidechain.sourceTrackId);
+        this.trackSourceLevel.set(track.sidechain.sourceTrackId, srcLevel);
         const amount = Math.max(0, Math.min(1, track.sidechain.amount ?? 0.75));
         const targetDuck = Math.max(0.04, 1 - Math.min(1, srcLevel * 1.7) * amount);
         const prevDuck = this.sidechainSmoothGain.get(track.id) ?? 1;
-        // Fast attack (~10ms) when ducking, smooth release (~150ms)
+        // Fast attack when ducking, smooth release back up
         const attackAlpha = 0.5;
-        const relAlpha = 0.08;
-        const duck = targetDuck < prevDuck
+        const relAlpha = 0.085;
+        duck = targetDuck < prevDuck
           ? prevDuck + (targetDuck - prevDuck) * attackAlpha
           : prevDuck + (targetDuck - prevDuck) * relAlpha;
         this.sidechainSmoothGain.set(track.id, duck);
-        baseVolume *= duck;
+        modVolume *= duck;
+      } else if (this.sidechainSmoothGain.has(track.id)) {
+        this.sidechainSmoothGain.delete(track.id);
       }
 
-      outputGain.gain.setTargetAtTime(Math.max(0, baseVolume), now, 0.015);
+      const clampedMod = Math.max(0, Math.min(1, modVolume));
+      this.trackDuckFactor.set(track.id, duck);
+      this.trackModVolume.set(track.id, clampedMod);
+
+      const isSilenced = track.muted || (hasSolo && !track.solo);
+      outputGain.gain.setTargetAtTime(isSilenced ? 0 : clampedMod, now, 0.015);
 
       // 3. Automated FX parameters (filter cutoff, reverb mix, delay feedback, etc.)
-      if (track.automation?.lanes) {
+      if (evaluateFx && track.automation?.lanes) {
         const bus = this.trackFxBuses.get(track.id);
         if (bus) {
           let updatedFx = getTrackFxParams(track);
@@ -336,7 +378,7 @@ class StudioAudioEngine {
       }
       if (!this.desktopHostConnected && track.vstParams.previewEnabled && !track.muted) {
         const fxBus = this.getOrUpdateTrackFxBus(track);
-        const voice = this.spawnVstPreviewVoice(track.vstParams, pitch, velocity, track.volume, fxBus.input);
+        const voice = this.spawnVstPreviewVoice(track.vstParams, pitch, velocity, 1, fxBus.input);
         this.activeVoices.set(voiceKey, voice);
       }
       return;
@@ -348,7 +390,7 @@ class StudioAudioEngine {
       const pad = track.samplerPads?.[padIdx];
       if (!pad?.audioAssetId) return;
       const fxBus = this.getOrUpdateTrackFxBus(track);
-      this.triggerSamplerPad(pad, velocity, track.volume, fxBus.input);
+      this.triggerSamplerPad(pad, velocity, 1, fxBus.input);
       return;
     }
 
@@ -365,7 +407,7 @@ class StudioAudioEngine {
         this.currentBpm,
         pitch,
         velocity,
-        track.volume
+        1
       );
       this.activeVoices.set(voiceKey, voice);
       return;
@@ -373,7 +415,7 @@ class StudioAudioEngine {
 
     if (track.muted) return;
     const fxBus = this.getOrUpdateTrackFxBus(track);
-    const voice = this.spawnPianoVoice(track.pianoParams, pitch, velocity, track.volume, fxBus.input);
+    const voice = this.spawnPianoVoice(track.pianoParams, pitch, velocity, 1, fxBus.input);
     this.activeVoices.set(voiceKey, voice);
   }
 
@@ -436,7 +478,7 @@ class StudioAudioEngine {
           track.vstParams,
           pitch,
           velocity,
-          track.volume,
+          1,
           fxBus.input,
           safeStart,
           safeDur
@@ -451,7 +493,7 @@ class StudioAudioEngine {
       const pad = track.samplerPads?.[padIdx];
       if (!pad?.audioAssetId) return;
       const fxBus = this.getOrUpdateTrackFxBus(track);
-      this.triggerSamplerPad(pad, velocity, track.volume, fxBus.input, safeStart, this.playbackGeneration);
+      this.triggerSamplerPad(pad, velocity, 1, fxBus.input, safeStart, this.playbackGeneration);
       return;
     }
 
@@ -467,7 +509,7 @@ class StudioAudioEngine {
         this.currentBpm,
         pitch,
         velocity,
-        track.volume,
+        1,
         safeStart,
         safeDur
       );
@@ -480,7 +522,7 @@ class StudioAudioEngine {
       track.pianoParams,
       pitch,
       velocity,
-      track.volume,
+      1,
       fxBus.input,
       safeStart,
       safeDur
@@ -613,7 +655,7 @@ class StudioAudioEngine {
       src.buffer = buffer;
 
       const gain = ctx.createGain();
-      gain.gain.value = Math.max(0, Math.min(1, track.volume));
+      gain.gain.value = 1;
 
       src.connect(gain);
       gain.connect(targetNode);

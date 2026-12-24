@@ -21,6 +21,7 @@ export interface DompicLibraryStatus {
   wavetablesDir: string | null;
   standaloneDir: string | null;
   effectsDir: string | null;
+  projectsDir?: string | null;
   suggestedParentDir: string;
 }
 
@@ -55,6 +56,7 @@ export async function getDompicLibraryStatus(): Promise<DompicLibraryStatus> {
       wavetablesDir: null,
       standaloneDir: null,
       effectsDir: null,
+      projectsDir: null,
       suggestedParentDir: '',
     };
   }
@@ -79,6 +81,7 @@ export async function setDompicLibraryRoot(folderPath: string): Promise<DompicLi
       wavetablesDir: null,
       standaloneDir: null,
       effectsDir: null,
+      projectsDir: null,
       suggestedParentDir: '',
     };
   }

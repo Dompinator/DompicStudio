@@ -2,32 +2,24 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronRight,
   Download,
-  LogOut,
   Settings,
   Trash2,
   X,
   AlertTriangle,
   RefreshCw,
 } from 'lucide-react';
-import { User } from 'firebase/auth';
 import { isDesktopApp, triggerDesktopUninstall } from '../audio/vstBridge';
 
 const DOWNLOAD_INSTALLER_URL =
   'https://github.com/Dompinator/DompicStudio/releases/latest/download/DompicSTUDIO-Setup.exe';
 
 interface SettingsLogoMenuProps {
-  user: User;
-  onSignOut: () => void;
   align?: 'left' | 'right';
-  showAvatar?: boolean;
   onCheckForUpdates?: () => Promise<'found' | 'up-to-date' | 'web'>;
 }
 
 export const SettingsLogoMenu: React.FC<SettingsLogoMenuProps> = ({
-  user,
-  onSignOut,
   align = 'right',
-  showAvatar = false,
   onCheckForUpdates,
 }) => {
   const [open, setOpen] = useState(false);
@@ -100,17 +92,6 @@ export const SettingsLogoMenu: React.FC<SettingsLogoMenuProps> = ({
               STUDIO
             </span>
           </span>
-          {showAvatar &&
-            (user.photoURL ? (
-              <img
-                src={user.photoURL}
-                alt=""
-                className="w-5 h-5 rounded-full object-cover border border-[#3E4554]"
-                referrerPolicy="no-referrer"
-              />
-            ) : (
-              <Settings className="w-3.5 h-3.5 text-[#8E96A4]" />
-            ))}
         </button>
 
         {/* Dropdown menu */}
@@ -121,13 +102,6 @@ export const SettingsLogoMenu: React.FC<SettingsLogoMenuProps> = ({
             } top-10 z-50 w-64 rounded-lg bg-[#181B21] border border-[#2B303A] shadow-2xl overflow-visible`}
             role="menu"
           >
-            {/* Account info */}
-            <div className="px-3.5 py-2.5 border-b border-[#2B303A]">
-              <div className="text-xs font-semibold text-[#ECEEF2] truncate">
-                {user.displayName || 'Producer'}
-              </div>
-              <div className="text-[11px] text-[#8E96A4] truncate">{user.email}</div>
-            </div>
 
             <div className="p-1.5 space-y-1">
               {/* Settings row: hovering expands to the right to reveal Uninstall */}
@@ -220,20 +194,6 @@ export const SettingsLogoMenu: React.FC<SettingsLogoMenuProps> = ({
                   <span>Download Windows (.exe)</span>
                 </a>
               )}
-
-              <div className="h-px bg-[#2B303A] my-1" />
-
-              <button
-                type="button"
-                onClick={() => {
-                  setOpen(false);
-                  onSignOut();
-                }}
-                className="w-full px-2.5 py-2 rounded-md flex items-center gap-2 text-xs font-medium text-[#C5CBD6] hover:text-[#ECEEF2] hover:bg-[#232832] transition-colors text-left"
-              >
-                <LogOut className="w-3.5 h-3.5 text-[#8E96A4] shrink-0" />
-                <span>Sign out</span>
-              </button>
             </div>
           </div>
         )}
@@ -276,7 +236,8 @@ export const SettingsLogoMenu: React.FC<SettingsLogoMenuProps> = ({
             <div className="p-5 space-y-4">
               <p className="text-xs text-[#C5CBD6] leading-relaxed">
                 This will uninstall <span className="font-semibold text-white">DompicSTUDIO</span> from
-                your computer. Your saved projects stay safe in your Google account.
+                your computer. Your saved <span className="font-mono text-[#ECEEF2]">.dsp</span> projects stay safe in your{' '}
+                <span className="text-[#ECEEF2]">DompicStudio &gt; Projects</span> folder.
               </p>
 
               {!isDesktopApp() && (
