@@ -162,8 +162,26 @@ export interface DompicEqParams {
   ];
 }
 
+export interface MultibandBandParams {
+  thresholdDb: number; // -48..0
+  ratio: number; // 1..20
+  upRatio: number; // 0..1 (upward OTT-style lift)
+  attackMs: number; // 1..150
+  releaseMs: number; // 20..800
+  gainDb: number; // -12..18
+  solo: boolean;
+  muted: boolean;
+}
+
 export interface DompicCompressorParams {
   enabled: boolean;
+  multibandEnabled?: boolean;
+  lowCrossHz?: number; // 60..1200
+  highCrossHz?: number; // 800..10000
+  kneeDb?: number; // 0..30
+  upwardAmount?: number; // 0..1
+  satDrive?: number; // 0..1
+  bands?: [MultibandBandParams, MultibandBandParams, MultibandBandParams];
   thresholdDb: number; // -48..0
   ratio: number; // 1..20
   attackMs: number; // 1..100
@@ -171,12 +189,48 @@ export interface DompicCompressorParams {
   gainDb: number; // -12..24
 }
 
-export type DompicDistortionMode = 'softClip' | 'hardClip' | 'fold' | 'bitcrush';
+export function createDefaultMultibandBands(): [
+  MultibandBandParams,
+  MultibandBandParams,
+  MultibandBandParams,
+] {
+  return [
+    { thresholdDb: -20, ratio: 3.5, upRatio: 0.25, attackMs: 18, releaseMs: 150, gainDb: 1.5, solo: false, muted: false },
+    { thresholdDb: -18, ratio: 3.0, upRatio: 0.2, attackMs: 12, releaseMs: 130, gainDb: 0.5, solo: false, muted: false },
+    { thresholdDb: -22, ratio: 4.0, upRatio: 0.3, attackMs: 6, releaseMs: 100, gainDb: 1.5, solo: false, muted: false },
+  ];
+}
+
+export function normalizeMultibandBands(
+  raw?: Partial<MultibandBandParams>[]
+): [MultibandBandParams, MultibandBandParams, MultibandBandParams] {
+  const def = createDefaultMultibandBands();
+  if (!Array.isArray(raw)) return def;
+  return [0, 1, 2].map((idx) => {
+    const src = raw[idx];
+    const b = def[idx];
+    if (!src) return { ...b };
+    return {
+      thresholdDb: Math.max(-48, Math.min(0, Number.isFinite(src.thresholdDb) ? Number(src.thresholdDb) : b.thresholdDb)),
+      ratio: Math.max(1, Math.min(20, Number.isFinite(src.ratio) ? Number(src.ratio) : b.ratio)),
+      upRatio: Math.max(0, Math.min(1, Number.isFinite(src.upRatio) ? Number(src.upRatio) : b.upRatio)),
+      attackMs: Math.max(1, Math.min(150, Number.isFinite(src.attackMs) ? Number(src.attackMs) : b.attackMs)),
+      releaseMs: Math.max(20, Math.min(800, Number.isFinite(src.releaseMs) ? Number(src.releaseMs) : b.releaseMs)),
+      gainDb: Math.max(-12, Math.min(18, Number.isFinite(src.gainDb) ? Number(src.gainDb) : b.gainDb)),
+      solo: Boolean(src.solo),
+      muted: Boolean(src.muted),
+    };
+  }) as [MultibandBandParams, MultibandBandParams, MultibandBandParams];
+}
+
+export type DompicDistortionMode = 'softClip' | 'hardClip' | 'tube' | 'fold' | 'fuzz' | 'bitcrush';
 
 export interface DompicDistortionParams {
   enabled: boolean;
   mode: DompicDistortionMode;
   drive: number; // 0..1
+  bitCrush?: number; // 0..1 (16-bit -> 2-bit quantizer)
+  downsample?: number; // 0..1 (1x -> 32x sample rate decimation)
   toneHz: number; // 600..18000
   mix: number; // 0..1
 }
@@ -744,6 +798,13 @@ function createInitBaseParams(): DompicWaveParams {
       },
       compressor: {
         enabled: true,
+        multibandEnabled: true,
+        lowCrossHz: 180,
+        highCrossHz: 2600,
+        kneeDb: 8,
+        upwardAmount: 0.2,
+        satDrive: 0.08,
+        bands: createDefaultMultibandBands(),
         thresholdDb: -16,
         ratio: 3.2,
         attackMs: 12,
@@ -754,6 +815,8 @@ function createInitBaseParams(): DompicWaveParams {
         enabled: true,
         mode: 'softClip',
         drive: 0.42,
+        bitCrush: 0,
+        downsample: 0,
         toneHz: 6800,
         mix: 0.65,
       },
@@ -906,8 +969,23 @@ export function normalizeDompicWaveParams(partial?: Partial<DompicWaveParams>): 
         enabled: partial.fx?.eq?.enabled ?? true,
         bands: normalizedBands,
       },
-      compressor: { ...base.fx.compressor, ...(partial.fx?.compressor ?? {}) },
-      distortion: { ...base.fx.distortion, ...(partial.fx?.distortion ?? {}) },
+      compressor: {
+        ...base.fx.compressor,
+        ...(partial.fx?.compressor ?? {}),
+        multibandEnabled: partial.fx?.compressor?.multibandEnabled ?? true,
+        lowCrossHz: Math.max(60, Math.min(1200, partial.fx?.compressor?.lowCrossHz ?? 180)),
+        highCrossHz: Math.max(800, Math.min(10000, partial.fx?.compressor?.highCrossHz ?? 2600)),
+        kneeDb: Math.max(0, Math.min(30, partial.fx?.compressor?.kneeDb ?? 8)),
+        upwardAmount: Math.max(0, Math.min(1, partial.fx?.compressor?.upwardAmount ?? 0.2)),
+        satDrive: Math.max(0, Math.min(1, partial.fx?.compressor?.satDrive ?? 0.08)),
+        bands: normalizeMultibandBands(partial.fx?.compressor?.bands),
+      },
+      distortion: {
+        ...base.fx.distortion,
+        ...(partial.fx?.distortion ?? {}),
+        bitCrush: Math.max(0, Math.min(1, partial.fx?.distortion?.bitCrush ?? 0)),
+        downsample: Math.max(0, Math.min(1, partial.fx?.distortion?.downsample ?? 0)),
+      },
       chorus: { ...base.fx.chorus, ...(partial.fx?.chorus ?? {}) },
       phaser: { ...base.fx.phaser, ...(partial.fx?.phaser ?? {}) },
       delay: { ...base.fx.delay, ...(partial.fx?.delay ?? {}) },

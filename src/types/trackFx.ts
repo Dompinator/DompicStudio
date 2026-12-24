@@ -3,6 +3,9 @@ import {
   DompicEqBand,
   DompicEqBandType,
   DompicLfoTempo,
+  MultibandBandParams,
+  createDefaultMultibandBands,
+  normalizeMultibandBands,
 } from './dompicWave';
 
 export type TrackFxId =
@@ -46,6 +49,13 @@ export interface TrackFxParams {
     highGainDb: number; // -12..+12
   };
   compressor: {
+    multibandEnabled?: boolean;
+    lowCrossHz?: number; // 60..1200
+    highCrossHz?: number; // 800..10000
+    kneeDb?: number; // 0..30
+    upwardAmount?: number; // 0..1
+    satDrive?: number; // 0..1
+    bands?: [MultibandBandParams, MultibandBandParams, MultibandBandParams];
     thresholdDb: number; // -48..0
     ratio: number; // 1..20
     attackMs: number; // 1..150
@@ -68,6 +78,8 @@ export interface TrackFxParams {
   distortion: {
     mode: DompicDistortionMode;
     drive: number; // 0..1
+    bitCrush?: number; // 0..1
+    downsample?: number; // 0..1
     toneHz: number; // 400..16000
     mix: number; // 0..1
   };
@@ -247,6 +259,13 @@ export function createDefaultTrackFxParams(): TrackFxParams {
       highGainDb: 2.0,
     },
     compressor: {
+      multibandEnabled: true,
+      lowCrossHz: 180,
+      highCrossHz: 2600,
+      kneeDb: 8,
+      upwardAmount: 0.2,
+      satDrive: 0.08,
+      bands: createDefaultMultibandBands(),
       thresholdDb: -18,
       ratio: 3.5,
       attackMs: 12,
@@ -269,6 +288,8 @@ export function createDefaultTrackFxParams(): TrackFxParams {
     distortion: {
       mode: 'softClip',
       drive: 0.35,
+      bitCrush: 0,
+      downsample: 0,
       toneHz: 9500,
       mix: 0.45,
     },
@@ -359,10 +380,25 @@ export function normalizeTrackFxParams(raw?: Partial<TrackFxParams> | null): Tra
       mix: Math.max(0, Math.min(1, raw.eq?.mix ?? def.eq.mix)),
     },
     ott: { ...def.ott, ...(raw.ott ?? {}) },
-    compressor: { ...def.compressor, ...(raw.compressor ?? {}) },
+    compressor: {
+      ...def.compressor,
+      ...(raw.compressor ?? {}),
+      multibandEnabled: raw.compressor?.multibandEnabled ?? true,
+      lowCrossHz: Math.max(60, Math.min(1200, raw.compressor?.lowCrossHz ?? 180)),
+      highCrossHz: Math.max(800, Math.min(10000, raw.compressor?.highCrossHz ?? 2600)),
+      kneeDb: Math.max(0, Math.min(30, raw.compressor?.kneeDb ?? 8)),
+      upwardAmount: Math.max(0, Math.min(1, raw.compressor?.upwardAmount ?? 0.2)),
+      satDrive: Math.max(0, Math.min(1, raw.compressor?.satDrive ?? 0.08)),
+      bands: normalizeMultibandBands(raw.compressor?.bands),
+    },
     limiter: { ...def.limiter, ...(raw.limiter ?? {}) },
     deesser: { ...def.deesser, ...(raw.deesser ?? {}) },
-    distortion: { ...def.distortion, ...(raw.distortion ?? {}) },
+    distortion: {
+      ...def.distortion,
+      ...(raw.distortion ?? {}),
+      bitCrush: Math.max(0, Math.min(1, raw.distortion?.bitCrush ?? 0)),
+      downsample: Math.max(0, Math.min(1, raw.distortion?.downsample ?? 0)),
+    },
     chorus: { ...def.chorus, ...(raw.chorus ?? {}) },
     phaser: { ...def.phaser, ...(raw.phaser ?? {}) },
     reverb: { ...def.reverb, ...(raw.reverb ?? {}) },

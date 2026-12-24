@@ -1,57 +1,37 @@
-import { DompicDistortionMode, DompicEqBandType, tempoToSeconds } from '../types/dompicWave';
+import {
+  DompicDistortionMode,
+  DompicEqBandType,
+  createDefaultMultibandBands,
+  tempoToSeconds,
+} from '../types/dompicWave';
 import {
   TrackFxId,
   TrackFxParams,
   normalizeTrackFxParams,
 } from '../types/trackFx';
+import {
+  DownsamplerHandle,
+  createDownsamplerStage,
+  getDistortionCurve,
+  getGlueSaturationCurve,
+  getUpwardPushCurve,
+} from './dspHelpers';
+
+export interface CompressorTelemetry {
+  multiband: boolean;
+  singleGrDb: number;
+  bandGrDb: [number, number, number];
+}
 
 interface FxStage {
   input: AudioNode;
   output: AudioNode;
 }
 
-const distCurveCache = new Map<string, Float32Array<ArrayBuffer>>();
 const ottCurveCache = new Map<number, Float32Array<ArrayBuffer>>();
 
 function dbToGain(db: number): number {
   return Math.pow(10, db / 20);
-}
-
-function getDistortionCurve(mode: DompicDistortionMode, drive: number): Float32Array<ArrayBuffer> {
-  const bucket = Math.round(Math.max(0, Math.min(1, drive)) * 40);
-  const key = `${mode}:${bucket}`;
-  const existing = distCurveCache.get(key);
-  if (existing) return existing;
-
-  const n = 1024;
-  const curve = new Float32Array(new ArrayBuffer(n * 4));
-  const dNorm = bucket / 40;
-
-  for (let i = 0; i < n; i++) {
-    const x = (i * 2) / (n - 1) - 1;
-    if (mode === 'hardClip') {
-      const gain = 1 + dNorm * 22;
-      curve[i] = Math.max(-0.92, Math.min(0.92, x * gain)) / 0.92;
-    } else if (mode === 'fold') {
-      const gain = 1 + dNorm * 7.5;
-      curve[i] = Math.sin(x * gain * 1.45);
-    } else if (mode === 'bitcrush') {
-      const levels = Math.max(2, Math.round(28 - dNorm * 24));
-      const gain = 1 + dNorm * 4;
-      const clamped = Math.max(-1, Math.min(1, x * gain));
-      curve[i] = Math.round(clamped * levels) / levels;
-    } else {
-      const gain = 1 + dNorm * 18;
-      curve[i] = Math.tanh(x * gain) / Math.tanh(gain);
-    }
-  }
-
-  if (distCurveCache.size > 64) {
-    const first = distCurveCache.keys().next().value;
-    if (first !== undefined) distCurveCache.delete(first);
-  }
-  distCurveCache.set(key, curve);
-  return curve;
 }
 
 function getOttPushCurve(depthBucket: number): Float32Array<ArrayBuffer> {
@@ -158,11 +138,24 @@ export class TrackFxBus {
   private readonly ottWet: GainNode;
   private lastOttBucket = -1;
 
-  // 3. Compressor
+  // 3. Compressor (Single-band + 3-band Multiband with Upward lift & Glue sat)
   private readonly comp: DynamicsCompressorNode;
+  private readonly compSingleWet: GainNode;
+  private readonly mbLowLp: BiquadFilterNode;
+  private readonly mbMidHp: BiquadFilterNode;
+  private readonly mbMidLp: BiquadFilterNode;
+  private readonly mbHighHp: BiquadFilterNode;
+  private readonly mbComps: [DynamicsCompressorNode, DynamicsCompressorNode, DynamicsCompressorNode];
+  private readonly mbUpShapers: [WaveShaperNode, WaveShaperNode, WaveShaperNode];
+  private readonly mbBandGains: [GainNode, GainNode, GainNode];
+  private readonly mbWet: GainNode;
+  private readonly compGlueShaper: WaveShaperNode;
   private readonly compMakeup: GainNode;
   private readonly compDry: GainNode;
   private readonly compWet: GainNode;
+  private lastMbUpBuckets: [number, number, number] = [-1, -1, -1];
+  private lastCompGlueBucket = -1;
+  private compIsMultiband = true;
 
   // 4. Limiter
   private readonly limInGain: GainNode;
@@ -180,7 +173,8 @@ export class TrackFxBus {
   private readonly deEssDry: GainNode;
   private readonly deEssWet: GainNode;
 
-  // 6. Distortion
+  // 6. Distortion (+ Bit Crush + Downsample)
+  private readonly distDownsampler: DownsamplerHandle;
   private readonly distShaper: WaveShaperNode;
   private readonly distTone: BiquadFilterNode;
   private readonly distDry: GainNode;
@@ -343,18 +337,73 @@ export class TrackFxBus {
     this.ottOutGain.connect(this.ottWet);
     this.ottWet.connect(ottSum);
 
-    // 3. Compressor Stage
+    // 3. Compressor Stage (Single-Band + 3-Band Multiband + Upward Lift + Glue Sat)
     const compIn = ctx.createGain();
     const compSum = ctx.createGain();
+    const compMerge = ctx.createGain();
     this.comp = ctx.createDynamicsCompressor();
+    this.compSingleWet = ctx.createGain();
+
+    this.mbLowLp = ctx.createBiquadFilter();
+    this.mbLowLp.type = 'lowpass';
+    this.mbLowLp.frequency.value = 180;
+    this.mbLowLp.Q.value = 0.707;
+    this.mbMidHp = ctx.createBiquadFilter();
+    this.mbMidHp.type = 'highpass';
+    this.mbMidHp.frequency.value = 180;
+    this.mbMidHp.Q.value = 0.707;
+    this.mbMidLp = ctx.createBiquadFilter();
+    this.mbMidLp.type = 'lowpass';
+    this.mbMidLp.frequency.value = 2600;
+    this.mbMidLp.Q.value = 0.707;
+    this.mbHighHp = ctx.createBiquadFilter();
+    this.mbHighHp.type = 'highpass';
+    this.mbHighHp.frequency.value = 2600;
+    this.mbHighHp.Q.value = 0.707;
+
+    this.mbComps = [
+      ctx.createDynamicsCompressor(),
+      ctx.createDynamicsCompressor(),
+      ctx.createDynamicsCompressor(),
+    ];
+    this.mbUpShapers = [
+      ctx.createWaveShaper(),
+      ctx.createWaveShaper(),
+      ctx.createWaveShaper(),
+    ];
+    this.mbBandGains = [ctx.createGain(), ctx.createGain(), ctx.createGain()];
+    this.mbWet = ctx.createGain();
+    this.compGlueShaper = ctx.createWaveShaper();
     this.compMakeup = ctx.createGain();
     this.compDry = ctx.createGain();
     this.compWet = ctx.createGain();
+
     compIn.connect(this.compDry);
-    compIn.connect(this.comp);
-    this.comp.connect(this.compMakeup);
-    this.compMakeup.connect(this.compWet);
     this.compDry.connect(compSum);
+
+    // Single-band branch
+    compIn.connect(this.comp);
+    this.comp.connect(this.compSingleWet);
+    this.compSingleWet.connect(compMerge);
+
+    // 3-Band Multiband branch
+    compIn.connect(this.mbLowLp);
+    this.mbLowLp.connect(this.mbComps[0]);
+    compIn.connect(this.mbMidHp);
+    this.mbMidHp.connect(this.mbMidLp);
+    this.mbMidLp.connect(this.mbComps[1]);
+    compIn.connect(this.mbHighHp);
+    this.mbHighHp.connect(this.mbComps[2]);
+    for (let i = 0; i < 3; i++) {
+      this.mbComps[i].connect(this.mbUpShapers[i]);
+      this.mbUpShapers[i].connect(this.mbBandGains[i]);
+      this.mbBandGains[i].connect(this.mbWet);
+    }
+    this.mbWet.connect(compMerge);
+
+    compMerge.connect(this.compGlueShaper);
+    this.compGlueShaper.connect(this.compMakeup);
+    this.compMakeup.connect(this.compWet);
     this.compWet.connect(compSum);
 
     // 4. Limiter Stage
@@ -402,17 +451,19 @@ export class TrackFxBus {
     this.deEssHighGain.connect(this.deEssWet);
     this.deEssWet.connect(deEssSum);
 
-    // 6. Distortion Stage
+    // 6. Distortion Stage (+ Bit Crush + Sample-Rate Downsampler)
     const distIn = ctx.createGain();
     const distSum = ctx.createGain();
+    this.distDownsampler = createDownsamplerStage(ctx);
     this.distShaper = ctx.createWaveShaper();
-    this.distShaper.oversample = '2x';
+    this.distShaper.oversample = 'none';
     this.distTone = ctx.createBiquadFilter();
     this.distTone.type = 'lowpass';
     this.distDry = ctx.createGain();
     this.distWet = ctx.createGain();
     distIn.connect(this.distDry);
-    distIn.connect(this.distShaper);
+    distIn.connect(this.distDownsampler.input);
+    this.distDownsampler.output.connect(this.distShaper);
     this.distShaper.connect(this.distTone);
     this.distTone.connect(this.distWet);
     this.distDry.connect(distSum);
@@ -735,15 +786,59 @@ export class TrackFxBus {
     setVal(this.ottMidGain.gain, dbToGain(fx.ott.midGainDb + ottDepth * 2.2));
     setVal(this.ottHighGain.gain, dbToGain(fx.ott.highGainDb + ottDepth * 2.6));
 
-    // 3. Compressor
+    // 3. Compressor (Single-Band or 3-Band Multiband)
     const compActive = fx.chain.includes('compressor') && !fx.bypassed.compressor;
     const compMix = compActive ? Math.max(0, Math.min(1, fx.compressor.mix)) : 0;
+    const isMb = fx.compressor.multibandEnabled !== false;
+    this.compIsMultiband = isMb;
     setVal(this.compWet.gain, compMix);
     setVal(this.compDry.gain, 1 - compMix);
+    setVal(this.compSingleWet.gain, isMb ? 0 : 1);
+    setVal(this.mbWet.gain, isMb ? 1 : 0);
+
+    const kneeDb = Math.max(0, Math.min(30, fx.compressor.kneeDb ?? 8));
     setVal(this.comp.threshold, Math.max(-48, Math.min(0, fx.compressor.thresholdDb)));
     setVal(this.comp.ratio, Math.max(1, Math.min(20, fx.compressor.ratio)));
+    setVal(this.comp.knee, kneeDb);
     setVal(this.comp.attack, Math.max(0.001, Math.min(0.25, fx.compressor.attackMs / 1000)));
     setVal(this.comp.release, Math.max(0.02, Math.min(1.0, fx.compressor.releaseMs / 1000)));
+
+    const lowCross = Math.max(60, Math.min(1200, fx.compressor.lowCrossHz ?? 180));
+    const highCross = Math.max(lowCross + 120, Math.min(10000, fx.compressor.highCrossHz ?? 2600));
+    setVal(this.mbLowLp.frequency, lowCross);
+    setVal(this.mbMidHp.frequency, lowCross);
+    setVal(this.mbMidLp.frequency, highCross);
+    setVal(this.mbHighHp.frequency, highCross);
+
+    const mbBands = fx.compressor.bands ?? createDefaultMultibandBands();
+    const anySolo = mbBands.some((b) => b.solo);
+    const globalUp = Math.max(0, Math.min(1, fx.compressor.upwardAmount ?? 0));
+    for (let i = 0; i < 3; i++) {
+      const b = mbBands[i];
+      const c = this.mbComps[i];
+      setVal(c.threshold, Math.max(-48, Math.min(0, b.thresholdDb)));
+      setVal(c.ratio, Math.max(1, Math.min(20, b.ratio)));
+      setVal(c.knee, kneeDb);
+      setVal(c.attack, Math.max(0.001, Math.min(0.25, b.attackMs / 1000)));
+      setVal(c.release, Math.max(0.02, Math.min(1.0, b.releaseMs / 1000)));
+
+      const upAmt = Math.max(0, Math.min(1, Math.max(b.upRatio, globalUp)));
+      const upBucket = Math.round(upAmt * 25);
+      if (upBucket !== this.lastMbUpBuckets[i]) {
+        this.lastMbUpBuckets[i] = upBucket;
+        this.mbUpShapers[i].curve = getUpwardPushCurve(upAmt);
+      }
+
+      const audible = anySolo ? b.solo && !b.muted : !b.muted;
+      setVal(this.mbBandGains[i].gain, audible ? dbToGain(Math.max(-12, Math.min(18, b.gainDb))) : 0);
+    }
+
+    const glueAmt = Math.max(0, Math.min(1, fx.compressor.satDrive ?? 0));
+    const glueBucket = Math.round(glueAmt * 25);
+    if (glueBucket !== this.lastCompGlueBucket) {
+      this.lastCompGlueBucket = glueBucket;
+      this.compGlueShaper.curve = getGlueSaturationCurve(glueAmt);
+    }
     setVal(this.compMakeup.gain, dbToGain(Math.max(-6, Math.min(18, fx.compressor.makeupDb))));
 
     // 4. Limiter
@@ -773,15 +868,19 @@ export class TrackFxBus {
     setVal(this.deEssComp.ratio, 2 + deEssAmt * 12);
     setVal(this.deEssHighGain.gain, 1 - deEssAmt * 0.28);
 
-    // 6. Distortion
+    // 6. Distortion (+ Bit Crush + Downsample)
     const distActive = fx.chain.includes('distortion') && !fx.bypassed.distortion;
     const distMix = distActive ? Math.max(0, Math.min(1, fx.distortion.mix)) : 0;
+    const bitCrush = Math.max(0, Math.min(1, fx.distortion.bitCrush ?? 0));
+    const downsample = Math.max(0, Math.min(1, fx.distortion.downsample ?? 0));
     setVal(this.distWet.gain, distMix);
     setVal(this.distDry.gain, 1 - distMix);
-    const distSig = `${fx.distortion.mode}:${Math.round(fx.distortion.drive * 40)}`;
+    this.distDownsampler.setAmount(distActive ? downsample : 0);
+    const distSig = `${fx.distortion.mode}:${Math.round(fx.distortion.drive * 40)}:${Math.round(bitCrush * 40)}`;
     if (distSig !== this.lastDistSig) {
       this.lastDistSig = distSig;
-      this.distShaper.curve = getDistortionCurve(fx.distortion.mode, fx.distortion.drive);
+      this.distShaper.curve = getDistortionCurve(fx.distortion.mode, fx.distortion.drive, bitCrush);
+      this.distShaper.oversample = bitCrush > 0.02 || fx.distortion.mode === 'bitcrush' ? 'none' : '2x';
     }
     setVal(this.distTone.frequency, Math.max(350, Math.min(18000, fx.distortion.toneHz)));
 
@@ -883,6 +982,18 @@ export class TrackFxBus {
     }
     setVal(this.toneFilter.frequency, Math.max(40, Math.min(18000, fx.filter.cutoffHz)));
     setVal(this.toneFilter.Q, Math.max(0.4, Math.min(12, fx.filter.q)));
+  }
+
+  getCompressorTelemetry(): CompressorTelemetry {
+    return {
+      multiband: this.compIsMultiband,
+      singleGrDb: Math.max(0, -(this.comp.reduction || 0)),
+      bandGrDb: [
+        Math.max(0, -(this.mbComps[0].reduction || 0)),
+        Math.max(0, -(this.mbComps[1].reduction || 0)),
+        Math.max(0, -(this.mbComps[2].reduction || 0)),
+      ],
+    };
   }
 
   disconnect(): void {

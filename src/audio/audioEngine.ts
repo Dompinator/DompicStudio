@@ -133,6 +133,10 @@ class StudioAudioEngine {
     return this.getOrUpdateTrackFxBus(track).analyser;
   }
 
+  getTrackCompressorTelemetry(trackId: string) {
+    return this.trackFxBuses.get(trackId)?.getCompressorTelemetry() ?? null;
+  }
+
   /**
    * Computes an RMS volume level (0..1) of a track in real-time from its analyser.
    */
@@ -283,6 +287,10 @@ class StudioAudioEngine {
   ensureDompicWaveAnalyser(track: Track): AnalyserNode | null {
     if (track.kind !== 'dompicwave') return null;
     return this.getOrUpdateDompicBus(track).analyser;
+  }
+
+  getDompicWaveCompressorTelemetry(trackId: string) {
+    return this.dompicBuses.get(trackId)?.getCompressorTelemetry() ?? null;
   }
 
   private ensureContext(): AudioContext {
