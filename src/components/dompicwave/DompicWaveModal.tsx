@@ -94,6 +94,7 @@ interface DompicWaveModalProps {
   isOpen: boolean;
   track: Track | null;
   bpm?: number;
+  requestedTab?: { tab: SynthTab; seq: number } | null;
   onClose: () => void;
   onUpdateParams: (trackId: string, next: DompicWaveParams) => void;
   onNoteOn: (track: Track, pitch: number, velocity: number) => void;
@@ -117,6 +118,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
   isOpen,
   track,
   bpm = 120,
+  requestedTab = null,
   onClose,
   onUpdateParams,
   onNoteOn,
@@ -177,6 +179,11 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
       unsubPub();
     };
   }, []);
+
+  useEffect(() => {
+    if (!requestedTab) return;
+    setActiveTab(requestedTab.tab);
+  }, [requestedTab?.seq]);
 
   const refreshLibrary = async () => {
     const [status, presets, wavetables, loadedTheme] = await Promise.all([
@@ -767,6 +774,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                     <button
                       key={tab}
                       type="button"
+                      data-tutorial={`dw-tab-${tab}`}
                       onClick={() => setActiveTab(tab)}
                       className={`px-3 py-1.5 text-xs font-bold tracking-wider uppercase rounded transition-colors whitespace-nowrap ${
                         active ? 'border-b-2 text-white' : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -1372,7 +1380,10 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                   </div>
                 </div>
 
-                <div className="flex flex-col gap-1.5 flex-1 min-h-0 overflow-y-auto daw-scroll pr-0.5">
+                <div
+                  data-tutorial="dw-oscillators"
+                  className="flex flex-col gap-1.5 flex-1 min-h-0 overflow-y-auto daw-scroll pr-0.5"
+                >
                   {params.oscillators.map((osc, idx) => (
                     <OscillatorCard
                       key={`osc_${idx}`}
@@ -1415,25 +1426,29 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
 
               {/* Right: ENV 1..N + LFO 1..N + RAND 1-2 + Velocity + Voice Globals */}
               <div className="flex flex-col gap-1.5 min-h-0">
-                <EnvelopePanel
-                  envelopes={params.envelopes}
-                  onChangeEnvelope={updateEnvelope}
-                  onAddEnvelope={addEnvelope}
-                  onRemoveEnvelope={removeEnvelope}
-                  onStartModDrag={setDraggingModSource}
-                  onEndModDrag={() => setDraggingModSource(null)}
-                />
+                <div data-tutorial="dw-envelopes" className="shrink-0 flex flex-col">
+                  <EnvelopePanel
+                    envelopes={params.envelopes}
+                    onChangeEnvelope={updateEnvelope}
+                    onAddEnvelope={addEnvelope}
+                    onRemoveEnvelope={removeEnvelope}
+                    onStartModDrag={setDraggingModSource}
+                    onEndModDrag={() => setDraggingModSource(null)}
+                  />
+                </div>
 
-                <LfoPanel
-                  lfos={params.lfos}
-                  rands={params.rands}
-                  onChangeLfo={updateLfo}
-                  onAddLfo={addLfo}
-                  onRemoveLfo={removeLfo}
-                  onChangeRand={updateRand}
-                  onStartModDrag={setDraggingModSource}
-                  onEndModDrag={() => setDraggingModSource(null)}
-                />
+                <div data-tutorial="dw-lfos" className="flex-1 min-h-0 flex flex-col">
+                  <LfoPanel
+                    lfos={params.lfos}
+                    rands={params.rands}
+                    onChangeLfo={updateLfo}
+                    onAddLfo={addLfo}
+                    onRemoveLfo={removeLfo}
+                    onChangeRand={updateRand}
+                    onStartModDrag={setDraggingModSource}
+                    onEndModDrag={() => setDraggingModSource(null)}
+                  />
+                </div>
 
                 <div
                   className="rounded-md border px-2.5 py-1.5 flex items-center justify-between gap-2 shrink-0"
@@ -1531,15 +1546,17 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
               </div>
             </div>
           ) : activeTab === 'effects' ? (
-            <EffectsRack
-              trackId={track.id}
-              fx={params.fx}
-              mods={params.mods}
-              draggingModSource={draggingModSource}
-              onChangeFx={updateFx}
-              onDropModSource={handleDropModSource}
-              onRemoveMod={handleRemoveMod}
-            />
+            <div data-tutorial="dw-effects-rack" className="flex-1 min-h-0 flex flex-col overflow-hidden">
+              <EffectsRack
+                trackId={track.id}
+                fx={params.fx}
+                mods={params.mods}
+                draggingModSource={draggingModSource}
+                onChangeFx={updateFx}
+                onDropModSource={handleDropModSource}
+                onRemoveMod={handleRemoveMod}
+              />
+            </div>
           ) : (
             /* MATRIX Tab */
             <div className="flex-1 min-h-0 p-4 flex flex-col gap-3 overflow-y-auto daw-scroll">

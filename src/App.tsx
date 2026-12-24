@@ -27,7 +27,7 @@ import {
   getClipTotalBeats,
   getTrackFxParams,
 } from './types/daw';
-import { createId, formatBarLength, snapBeat } from './utils/music';
+import { ScaleId, createId, formatBarLength, snapBeat } from './utils/music';
 import { exportProjectToMidiFile } from './utils/midiExport';
 import { ImportedMidiClipData } from './utils/midiImport';
 import { AudioExportFormat, collectTrackOfflineEvents, exportProjectToAudioFile } from './utils/audioExport';
@@ -75,6 +75,12 @@ import { SoundTrackDock } from './components/SoundTrackDock';
 import { SamplerDock } from './components/SamplerDock';
 import { DompicWaveModal } from './components/dompicwave/DompicWaveModal';
 import { CopiedTrackFxClipboard, TrackEffectsDock } from './components/TrackEffectsDock';
+import {
+  TUTORIAL_DEFINITIONS,
+  TutorialActionId,
+  TutorialCoachmark,
+  TutorialId,
+} from './components/TutorialOverlay';
 
 const STORAGE_KEY = 'klang-studio-daw-v1';
 const GLOBAL_VST_LIBRARY_KEY = 'dompic-studio-vst-library-v1';
@@ -164,6 +170,20 @@ export default function App() {
   const [addVstOpen, setAddVstOpen] = useState(false);
   const [vstHostModalOpen, setVstHostModalOpen] = useState(false);
   const [dompicWaveTrackId, setDompicWaveTrackId] = useState<string | null>(null);
+  const [dompicWaveTabReq, setDompicWaveTabReq] = useState<{
+    tab: 'voice' | 'effects' | 'matrix';
+    seq: number;
+  } | null>(null);
+  const [activeTutorial, setActiveTutorial] = useState<{
+    id: TutorialId;
+    stepIdx: number;
+  } | null>(null);
+  const [tutorialScaleCommand, setTutorialScaleCommand] = useState<{
+    enabled: boolean;
+    root: number;
+    scaleId: ScaleId;
+    seq: number;
+  } | null>(null);
   const [hostStatus, setHostStatus] = useState<HostHealthStatus>({ connected: false });
   const [vstLoadStates, setVstLoadStates] = useState<Record<string, VstTrackLoadState>>({});
   const [updateInfo, setUpdateInfo] = useState<DesktopUpdateInfo | null>(null);
@@ -2829,7 +2849,528 @@ export default function App() {
     audioEngine.noteOff(track, pitch);
   }, []);
 
+  const activeTutorialDef = useMemo(
+    () =>
+      activeTutorial
+        ? TUTORIAL_DEFINITIONS.find((t) => t.id === activeTutorial.id) ?? null
+        : null,
+    [activeTutorial]
+  );
+
+  const buildStarterChordNotes = useCallback((): MidiNote[] => {
+    // 4-bar C Minor progression: Cm -> Ab -> Eb -> Bb
+    const progression: Array<{ beat: number; pitches: number[]; vel: number }> = [
+      { beat: 0, pitches: [48, 60, 63, 67], vel: 88 },
+      { beat: 2, pitches: [60, 63, 67], vel: 72 },
+      { beat: 4, pitches: [44, 56, 60, 63], vel: 88 },
+      { beat: 6, pitches: [56, 60, 63], vel: 72 },
+      { beat: 8, pitches: [51, 63, 67, 70], vel: 90 },
+      { beat: 10, pitches: [63, 67, 70], vel: 74 },
+      { beat: 12, pitches: [46, 58, 62, 65], vel: 88 },
+      { beat: 14, pitches: [58, 62, 65], vel: 76 },
+    ];
+    const notes: MidiNote[] = [];
+    for (const chord of progression) {
+      for (const pitch of chord.pitches) {
+        notes.push({
+          id: createId('n'),
+          pitch,
+          startBeat: chord.beat,
+          durationBeats: 1.75,
+          velocity: chord.vel,
+        });
+      }
+    }
+    return notes;
+  }, []);
+
+  const ensureMidiZoneOpen = useCallback((presetNotes?: MidiNote[]) => {
+    let ensuredTrackId: string | null = null;
+    let ensuredClipId: string | null = null;
+    setState((prev) => {
+      const existing =
+        prev.tracks.find((t) => t.id === prev.selectedTrackId && (t.kind === 'instrument' || t.kind === 'dompicwave')) ??
+        prev.tracks.find((t) => t.kind === 'instrument' || t.kind === 'dompicwave');
+
+      let tracks = prev.tracks;
+      let targetTrack = existing ?? null;
+      if (!targetTrack) {
+        const newTrackId = createId('trk');
+        targetTrack = {
+          id: newTrackId,
+          name: 'Piano',
+          kind: 'instrument',
+          color: TRACK_COLORS[prev.tracks.length % TRACK_COLORS.length],
+          volume: 0.82,
+          muted: false,
+          solo: false,
+          pianoParams: { ...DEFAULT_PIANO_PARAMS },
+          vstParams: { ...DEFAULT_VST_PARAMS },
+          clips: [],
+        };
+        tracks = [...tracks, targetTrack];
+      }
+
+      ensuredTrackId = targetTrack.id;
+      let targetClip =
+        targetTrack.clips.find((c) => c.id === prev.selectedClipId) ??
+        targetTrack.clips[0] ??
+        null;
+
+      if (!targetClip) {
+        const newClip: MidiClip = {
+          id: createId('clp'),
+          trackId: ensuredTrackId,
+          name: 'Starter Chords',
+          startBeat: 0,
+          lengthBeats: 16,
+          notes: presetNotes ?? [],
+        };
+        targetClip = newClip;
+        tracks = tracks.map((t) =>
+          t.id === targetTrack!.id ? { ...t, clips: [...t.clips, newClip] } : t
+        );
+      } else if (presetNotes && presetNotes.length > 0 && targetClip.notes.length === 0) {
+        targetClip = {
+          ...targetClip,
+          lengthBeats: Math.max(16, targetClip.lengthBeats),
+          notes: presetNotes,
+        };
+        tracks = tracks.map((t) =>
+          t.id === targetTrack!.id
+            ? {
+                ...t,
+                clips: t.clips.map((c) => (c.id === targetClip!.id ? targetClip! : c)),
+              }
+            : t
+        );
+      }
+
+      ensuredClipId = targetClip.id;
+      return {
+        ...prev,
+        tracks,
+        selectedTrackId: ensuredTrackId,
+        selectedClipId: ensuredClipId,
+        bottomTab: 'midi',
+      };
+    });
+    setDockCollapsed(false);
+  }, []);
+
+  const buildAndPlayFinishedSong = useCallback(() => {
+    stopScheduler(true);
+    const chordNotes = buildStarterChordNotes();
+
+    const melodyPattern: Array<[number, number, number, number]> = [
+      // [pitch, startBeat, durationBeats, velocity] - strictly C Minor
+      [72, 0, 0.75, 96],
+      [74, 0.75, 0.75, 92],
+      [75, 1.5, 1.0, 102],
+      [74, 2.5, 0.5, 88],
+      [72, 3.0, 1.0, 94],
+      [68, 4.0, 1.5, 96],
+      [72, 5.5, 0.5, 90],
+      [75, 6.0, 1.0, 100],
+      [74, 7.0, 1.0, 92],
+      [75, 8.0, 0.75, 104],
+      [79, 8.75, 0.75, 106],
+      [77, 9.5, 1.0, 98],
+      [75, 10.5, 0.5, 90],
+      [74, 11.0, 1.0, 96],
+      [74, 12.0, 1.5, 96],
+      [72, 13.5, 0.5, 88],
+      [70, 14.0, 1.0, 94],
+      [67, 15.0, 1.0, 90],
+    ];
+    const melodyNotes: MidiNote[] = melodyPattern.map(([pitch, startBeat, durationBeats, velocity]) => ({
+      id: createId('n'),
+      pitch,
+      startBeat,
+      durationBeats,
+      velocity,
+    }));
+
+    const bassPattern: Array<[number, number, number, number]> = [
+      [36, 0, 1.5, 108],
+      [36, 2.0, 0.75, 94],
+      [43, 3.0, 0.75, 96],
+      [44, 4.0, 1.5, 106],
+      [44, 6.0, 0.75, 92],
+      [43, 7.0, 0.75, 94],
+      [39, 8.0, 1.5, 108],
+      [39, 10.0, 0.75, 94],
+      [43, 11.0, 0.75, 96],
+      [46, 12.0, 1.5, 106],
+      [46, 14.0, 0.75, 94],
+      [43, 15.0, 0.75, 98],
+    ];
+    const bassNotes: MidiNote[] = bassPattern.map(([pitch, startBeat, durationBeats, velocity]) => ({
+      id: createId('n'),
+      pitch,
+      startBeat,
+      durationBeats,
+      velocity,
+    }));
+
+    const stringPadPattern: Array<[number, number, number, number]> = [
+      [67, 0, 3.85, 76],
+      [72, 0, 3.85, 72],
+      [68, 4, 3.85, 76],
+      [75, 4, 3.85, 72],
+      [70, 8, 3.85, 78],
+      [79, 8, 3.85, 74],
+      [65, 12, 3.85, 76],
+      [74, 12, 3.85, 72],
+    ];
+    const stringNotes: MidiNote[] = stringPadPattern.map(([pitch, startBeat, durationBeats, velocity]) => ({
+      id: createId('n'),
+      pitch,
+      startBeat,
+      durationBeats,
+      velocity,
+    }));
+
+    setState((prev) => {
+      let nextTracks = [...prev.tracks];
+
+      // 1. Piano Chords Track
+      const existingPianoIdx = nextTracks.findIndex(
+        (t) => t.kind === 'instrument' && (t.pianoParams.preset === 'grand' || t.name.startsWith('Piano'))
+      );
+      const pianoClipId = createId('clp');
+      if (existingPianoIdx >= 0) {
+        const existingPiano = nextTracks[existingPianoIdx];
+        const firstClip = existingPiano.clips[0];
+        const updatedClip: MidiClip = firstClip
+          ? {
+              ...firstClip,
+              trackId: existingPiano.id,
+              name: 'C Minor Chords',
+              startBeat: 0,
+              lengthBeats: 16,
+              notes: chordNotes,
+            }
+          : {
+              id: pianoClipId,
+              trackId: existingPiano.id,
+              name: 'C Minor Chords',
+              startBeat: 0,
+              lengthBeats: 16,
+              notes: chordNotes,
+            };
+        nextTracks[existingPianoIdx] = {
+          ...existingPiano,
+          muted: false,
+          clips: firstClip
+            ? existingPiano.clips.map((c, idx) => (idx === 0 ? updatedClip : c))
+            : [updatedClip],
+        };
+      } else {
+        const pianoTrackId = createId('trk');
+        nextTracks.push({
+          id: pianoTrackId,
+          name: 'Piano Chords',
+          kind: 'instrument',
+          color: TRACK_COLORS[0],
+          volume: 0.78,
+          muted: false,
+          solo: false,
+          pianoParams: { ...DEFAULT_PIANO_PARAMS, preset: 'grand' },
+          vstParams: { ...DEFAULT_VST_PARAMS },
+          clips: [
+            {
+              id: pianoClipId,
+              trackId: pianoTrackId,
+              name: 'C Minor Chords',
+              startBeat: 0,
+              lengthBeats: 16,
+              notes: chordNotes,
+            },
+          ],
+        });
+      }
+
+      // 2. Pluck Melody Track
+      const leadClipId = createId('clp');
+      let leadTrackId = '';
+      const existingLeadIdx = nextTracks.findIndex((t) => t.name === 'Melody Pluck');
+      if (existingLeadIdx >= 0) {
+        leadTrackId = nextTracks[existingLeadIdx].id;
+        nextTracks[existingLeadIdx] = {
+          ...nextTracks[existingLeadIdx],
+          muted: false,
+          clips: [
+            {
+              id: leadClipId,
+              trackId: leadTrackId,
+              name: 'Main Melody',
+              startBeat: 0,
+              lengthBeats: 16,
+              notes: melodyNotes,
+            },
+          ],
+        };
+      } else {
+        leadTrackId = createId('trk');
+        nextTracks.push({
+          id: leadTrackId,
+          name: 'Melody Pluck',
+          kind: 'instrument',
+          color: '#E86BB8',
+          volume: 0.84,
+          muted: false,
+          solo: false,
+          pianoParams: { ...DEFAULT_PIANO_PARAMS, preset: 'str-pluck' },
+          vstParams: { ...DEFAULT_VST_PARAMS },
+          clips: [
+            {
+              id: leadClipId,
+              trackId: leadTrackId,
+              name: 'Main Melody',
+              startBeat: 0,
+              lengthBeats: 16,
+              notes: melodyNotes,
+            },
+          ],
+        });
+      }
+
+      // 3. 808 Bass Track
+      const existingBassIdx = nextTracks.findIndex((t) => t.name === '808 Bass');
+      const bassTrackId = existingBassIdx >= 0 ? nextTracks[existingBassIdx].id : createId('trk');
+      const bassClip: MidiClip = {
+        id: createId('clp'),
+        trackId: bassTrackId,
+        name: 'Bassline',
+        startBeat: 0,
+        lengthBeats: 16,
+        notes: bassNotes,
+      };
+      if (existingBassIdx >= 0) {
+        nextTracks[existingBassIdx] = {
+          ...nextTracks[existingBassIdx],
+          muted: false,
+          clips: [bassClip],
+        };
+      } else {
+        nextTracks.push({
+          id: bassTrackId,
+          name: '808 Bass',
+          kind: 'instrument',
+          color: '#4FA686',
+          volume: 0.8,
+          muted: false,
+          solo: false,
+          pianoParams: { ...DEFAULT_PIANO_PARAMS, preset: 'bass-808' },
+          vstParams: { ...DEFAULT_VST_PARAMS },
+          clips: [bassClip],
+        });
+      }
+
+      // 4. Warm Strings Layer
+      const existingStringsIdx = nextTracks.findIndex((t) => t.name === 'Strings Pad');
+      const stringsTrackId = existingStringsIdx >= 0 ? nextTracks[existingStringsIdx].id : createId('trk');
+      const stringsClip: MidiClip = {
+        id: createId('clp'),
+        trackId: stringsTrackId,
+        name: 'Strings Harmony',
+        startBeat: 0,
+        lengthBeats: 16,
+        notes: stringNotes,
+      };
+      if (existingStringsIdx >= 0) {
+        nextTracks[existingStringsIdx] = {
+          ...nextTracks[existingStringsIdx],
+          muted: false,
+          clips: [stringsClip],
+        };
+      } else {
+        nextTracks.push({
+          id: stringsTrackId,
+          name: 'Strings Pad',
+          kind: 'instrument',
+          color: '#A76FF0',
+          volume: 0.62,
+          muted: false,
+          solo: false,
+          pianoParams: { ...DEFAULT_PIANO_PARAMS, preset: 'str-ensemble' },
+          vstParams: { ...DEFAULT_VST_PARAMS },
+          clips: [stringsClip],
+        });
+      }
+
+      return {
+        ...prev,
+        bpm: 120,
+        loopEnabled: true,
+        tracks: nextTracks,
+        selectedTrackId: leadTrackId,
+        selectedClipId: leadClipId,
+        bottomTab: 'midi',
+      };
+    });
+
+    setDockCollapsed(false);
+    setDompicWaveTrackId(null);
+    setTutorialScaleCommand({
+      enabled: true,
+      root: 0,
+      scaleId: 'minor',
+      seq: Date.now(),
+    });
+    audioEngine.setBpm(120);
+    playheadRef.current = 0;
+    setPlayheadBeat(0);
+
+    window.setTimeout(() => {
+      if (!isPlayingRef.current) {
+        startScheduler();
+      }
+    }, 80);
+  }, [buildStarterChordNotes, startScheduler, stopScheduler]);
+
+  const handleTutorialAction = useCallback(
+    (actionId: TutorialActionId) => {
+      switch (actionId) {
+        case 'add-instrument': {
+          const existingInst = stateRef.current.tracks.find((t) => t.kind === 'instrument');
+          if (existingInst) {
+            setState((prev) => ({
+              ...prev,
+              selectedTrackId: existingInst.id,
+              selectedClipId: existingInst.clips[0]?.id ?? null,
+              bottomTab: 'instrument',
+            }));
+            setDockCollapsed(false);
+          } else {
+            handleAddInstrumentTrack();
+          }
+          break;
+        }
+        case 'open-midi-zone': {
+          ensureMidiZoneOpen();
+          break;
+        }
+        case 'activate-c-minor-key': {
+          ensureMidiZoneOpen();
+          setTutorialScaleCommand({
+            enabled: true,
+            root: 0,
+            scaleId: 'minor',
+            seq: Date.now(),
+          });
+          break;
+        }
+        case 'add-starter-chords': {
+          ensureMidiZoneOpen(buildStarterChordNotes());
+          setTutorialScaleCommand({
+            enabled: true,
+            root: 0,
+            scaleId: 'minor',
+            seq: Date.now(),
+          });
+          break;
+        }
+        case 'finish-song': {
+          buildAndPlayFinishedSong();
+          break;
+        }
+        case 'add-open-dompicwave': {
+          const existingDw = stateRef.current.tracks.find((t) => t.kind === 'dompicwave');
+          if (existingDw) {
+            setDompicWaveTrackId(existingDw.id);
+          } else {
+            handleAddDompicWaveTrack();
+          }
+          setDompicWaveTabReq({ tab: 'voice', seq: Date.now() });
+          break;
+        }
+        case 'open-dw-effects': {
+          const existingDw = stateRef.current.tracks.find((t) => t.kind === 'dompicwave');
+          if (existingDw) {
+            setDompicWaveTrackId(existingDw.id);
+          } else {
+            handleAddDompicWaveTrack();
+          }
+          setDompicWaveTabReq({ tab: 'effects', seq: Date.now() });
+          break;
+        }
+      }
+    },
+    [
+      buildAndPlayFinishedSong,
+      buildStarterChordNotes,
+      ensureMidiZoneOpen,
+      handleAddDompicWaveTrack,
+      handleAddInstrumentTrack,
+    ]
+  );
+
+  const prepareTutorialStepContext = useCallback(
+    (tutId: TutorialId, stepIdx: number) => {
+      if (tutId === 'welcome-dompicstudio') {
+        setDompicWaveTrackId(null);
+        if (stepIdx >= 1 && stepIdx <= 3) {
+          ensureMidiZoneOpen();
+        }
+        if (stepIdx === 2 || stepIdx === 3) {
+          setTutorialScaleCommand({
+            enabled: true,
+            root: 0,
+            scaleId: 'minor',
+            seq: Date.now(),
+          });
+        }
+      } else if (tutId === 'how-to-dompicwave') {
+        if (stepIdx === 0) {
+          setDompicWaveTrackId(null);
+        } else {
+          const dw = stateRef.current.tracks.find((t) => t.kind === 'dompicwave');
+          if (dw) {
+            setDompicWaveTrackId(dw.id);
+            setDompicWaveTabReq({
+              tab: stepIdx === 4 ? 'effects' : 'voice',
+              seq: Date.now(),
+            });
+          }
+        }
+      }
+    },
+    [ensureMidiZoneOpen]
+  );
+
+  const handleStartTutorial = useCallback(
+    (id: TutorialId) => {
+      setActiveTutorial({ id, stepIdx: 0 });
+      prepareTutorialStepContext(id, 0);
+    },
+    [prepareTutorialStepContext]
+  );
+
+  const handleStepTutorial = useCallback(
+    (delta: number) => {
+      setActiveTutorial((prev) => {
+        if (!prev) return null;
+        const def = TUTORIAL_DEFINITIONS.find((t) => t.id === prev.id);
+        if (!def) return null;
+        const nextIdx = Math.max(0, Math.min(def.steps.length - 1, prev.stepIdx + delta));
+        window.setTimeout(() => prepareTutorialStepContext(prev.id, nextIdx), 0);
+        return { ...prev, stepIdx: nextIdx };
+      });
+    },
+    [prepareTutorialStepContext]
+  );
+
+  const handleFinishTutorial = useCallback(() => {
+    if (activeTutorial?.id === 'welcome-dompicstudio') {
+      buildAndPlayFinishedSong();
+    }
+    setActiveTutorial(null);
+  }, [activeTutorial?.id, buildAndPlayFinishedSong]);
+
   const handleBackToProjects = useCallback(async () => {
+    setActiveTutorial(null);
     stopScheduler(true);
     if (hostStatus.connected) {
       if (activeProjectId) {
@@ -2962,6 +3503,8 @@ export default function App() {
         onUndo={handleUndo}
         onRedo={handleRedo}
         onCheckForUpdates={() => runUpdateCheck(true)}
+        activeTutorialId={activeTutorial?.id ?? null}
+        onStartTutorial={handleStartTutorial}
       />
 
       {/* Main Arrangement / File Explorer + Track Scene */}
@@ -3103,6 +3646,7 @@ export default function App() {
             </button>
             <button
               type="button"
+              data-tutorial="bottom-tab-midi"
               onClick={() => switchBottomTab('midi')}
               className={`h-7 px-3 rounded text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                 state.bottomTab === 'midi' && showDockBody
@@ -3269,6 +3813,7 @@ export default function App() {
                     setSelectedClipIds(new Set());
                   }
                 }}
+                tutorialScaleCommand={tutorialScaleCommand}
               />
             )}
           </div>
@@ -3298,11 +3843,24 @@ export default function App() {
         isOpen={Boolean(dompicWaveTrackId)}
         track={state.tracks.find((t) => t.id === dompicWaveTrackId) ?? null}
         bpm={state.bpm}
+        requestedTab={dompicWaveTabReq}
         onClose={() => setDompicWaveTrackId(null)}
         onUpdateParams={handleUpdateDompicWaveParams}
         onNoteOn={handleNoteOn}
         onNoteOff={handleNoteOff}
       />
+
+      {activeTutorial && activeTutorialDef && (
+        <TutorialCoachmark
+          tutorial={activeTutorialDef}
+          stepIndex={activeTutorial.stepIdx}
+          onPrev={() => handleStepTutorial(-1)}
+          onNext={() => handleStepTutorial(1)}
+          onClose={() => setActiveTutorial(null)}
+          onTriggerAction={handleTutorialAction}
+          onFinishTutorial={handleFinishTutorial}
+        />
+      )}
 
       {exportNotice && (
         <div

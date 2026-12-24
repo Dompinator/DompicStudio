@@ -1297,6 +1297,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
             )}
             <button
               type="button"
+              data-tutorial="add-track-btn"
               onClick={() => setAddMenuOpen((prev) => !prev)}
               className="w-6 h-6 rounded-md bg-[#232832] border border-[#343A47] text-[#ECEEF2] hover:bg-[#E88D3F] hover:border-[#E88D3F] hover:text-[#111317] flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#E88D3F]"
               title="Add Instrument, Sound Track, or VST"

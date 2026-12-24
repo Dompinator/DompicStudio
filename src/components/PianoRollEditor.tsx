@@ -50,6 +50,12 @@ interface PianoRollEditorProps {
   onDeleteNotesBatch?: (trackId: string, clipId: string, noteIds: string[]) => void;
   onAddNotesBatch?: (trackId: string, clipId: string, notes: Array<Omit<MidiNote, 'id'>>) => string[];
   onEnterMidiEdit?: () => void;
+  tutorialScaleCommand?: {
+    enabled: boolean;
+    root: number;
+    scaleId: ScaleId;
+    seq: number;
+  } | null;
 }
 
 const MIN_PITCH = 36; // C2
@@ -102,6 +108,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
   onDeleteNotesBatch,
   onAddNotesBatch,
   onEnterMidiEdit,
+  tutorialScaleCommand,
 }) => {
   const [selectedNoteIds, setSelectedNoteIds] = useState<Set<string>>(new Set());
   const [dragState, setDragState] = useState<NoteDragState | null>(null);
@@ -153,6 +160,14 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
   useEffect(() => {
     setSelectedNoteIds(new Set());
   }, [clip?.id]);
+
+  // Apply scale command triggered from Tutorial steps
+  useEffect(() => {
+    if (!tutorialScaleCommand) return;
+    setScaleSnapEnabled(tutorialScaleCommand.enabled);
+    setScaleRoot(tutorialScaleCommand.root);
+    setScaleId(tutorialScaleCommand.scaleId);
+  }, [tutorialScaleCommand?.seq]);
 
   // Dismiss Key & Scale selector popover on outside click or Escape
   useEffect(() => {
@@ -781,6 +796,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
 
                 <button
                   ref={scaleBtnRef}
+                  data-tutorial="midi-key-btn"
                   type="button"
                   onClick={() => setScaleSnapEnabled((prev) => !prev)}
                   onContextMenu={(e) => {
@@ -873,7 +889,11 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
       </div>
 
       {/* Piano Roll Body */}
-      <div ref={scrollRef} className="flex-1 min-h-0 overflow-auto daw-scroll bg-[#111317] relative">
+      <div
+        ref={scrollRef}
+        data-tutorial="midi-scroll"
+        className="flex-1 min-h-0 overflow-auto daw-scroll bg-[#111317] relative"
+      >
         <div className="flex relative" style={{ width: keyStripWidth + totalWidth, height: totalHeight + 24 }}>
           {/* Left Sticky Pitch / Sampler Pad Strip */}
           <div className="sticky left-0 z-20 shrink-0 bg-[#181B21] border-r border-[#2B303A]" style={{ width: keyStripWidth }}>

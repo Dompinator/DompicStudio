@@ -16,10 +16,16 @@ import {
   Undo2,
   Redo2,
   Save,
+  BookOpen,
 } from 'lucide-react';
 import { formatBarBeat } from '../utils/music';
 import { AudioExportFormat } from '../utils/audioExport';
 import { SettingsLogoMenu } from './SettingsLogoMenu';
+import {
+  TutorialId,
+  TutorialLauncherDropdown,
+  TutorialTier,
+} from './TutorialOverlay';
 
 interface TopTransportBarProps {
   projectName: string;
@@ -52,6 +58,8 @@ interface TopTransportBarProps {
   onUndo: () => void;
   onRedo: () => void;
   onCheckForUpdates?: () => Promise<'found' | 'up-to-date' | 'web'>;
+  activeTutorialId?: TutorialId | null;
+  onStartTutorial?: (id: TutorialId) => void;
 }
 
 export const TopTransportBar: React.FC<TopTransportBarProps> = ({
@@ -85,24 +93,35 @@ export const TopTransportBar: React.FC<TopTransportBarProps> = ({
   onUndo,
   onRedo,
   onCheckForUpdates,
+  activeTutorialId = null,
+  onStartTutorial,
 }) => {
   const dragStartRef = useRef<{ y: number; bpm: number } | null>(null);
   const exportMenuRef = useRef<HTMLDivElement>(null);
+  const tutorialMenuRef = useRef<HTMLDivElement>(null);
   const [editingBpm, setEditingBpm] = useState(false);
   const [bpmDraft, setBpmDraft] = useState(String(bpm));
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(projectName);
   const [exportOpen, setExportOpen] = useState(false);
+  const [tutorialOpen, setTutorialOpen] = useState(false);
+  const [tutorialTier, setTutorialTier] = useState<TutorialTier>('beginner');
 
   useEffect(() => {
-    if (!exportOpen) return;
+    if (!exportOpen && !tutorialOpen) return;
     const onPointerDown = (e: MouseEvent) => {
-      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+      if (exportOpen && exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
         setExportOpen(false);
+      }
+      if (tutorialOpen && tutorialMenuRef.current && !tutorialMenuRef.current.contains(e.target as Node)) {
+        setTutorialOpen(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setExportOpen(false);
+      if (e.key === 'Escape') {
+        setExportOpen(false);
+        setTutorialOpen(false);
+      }
     };
     document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('keydown', onKey);
@@ -110,7 +129,7 @@ export const TopTransportBar: React.FC<TopTransportBarProps> = ({
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKey);
     };
-  }, [exportOpen]);
+  }, [exportOpen, tutorialOpen]);
 
   const canExportAudio = hasNotes || hasAudioClips;
 
@@ -231,6 +250,7 @@ export const TopTransportBar: React.FC<TopTransportBarProps> = ({
           </button>
           <button
             type="button"
+            data-tutorial="transport-play"
             onClick={onTogglePlay}
             className={`w-8 h-7 flex items-center justify-center rounded transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#E88D3F] ${
               isPlaying
@@ -313,6 +333,38 @@ export const TopTransportBar: React.FC<TopTransportBarProps> = ({
           >
             Click
           </button>
+
+          {onStartTutorial && (
+            <div ref={tutorialMenuRef} className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setTutorialOpen((v) => !v)}
+                className={`h-8 px-2.5 rounded-md border text-xs font-medium flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#A76FF0] ${
+                  tutorialOpen || activeTutorialId
+                    ? 'bg-gradient-to-r from-[#E86BB8]/20 to-[#A76FF0]/20 border-[#A76FF0]/70 text-white'
+                    : 'bg-[#111317] border-[#2B303A] text-[#C5CBD6] hover:text-[#ECEEF2] hover:border-[#A76FF0]/50'
+                }`}
+                title="Open guided DompicSTUDIO tutorials"
+                aria-expanded={tutorialOpen}
+                aria-haspopup="dialog"
+              >
+                <BookOpen className="w-3.5 h-3.5 text-[#E86BB8]" />
+                <span>Tutorial</span>
+              </button>
+
+              {tutorialOpen && (
+                <TutorialLauncherDropdown
+                  activeTier={tutorialTier}
+                  onChangeTier={setTutorialTier}
+                  activeTutorialId={activeTutorialId}
+                  onStartTutorial={(id) => {
+                    setTutorialOpen(false);
+                    onStartTutorial(id);
+                  }}
+                />
+              )}
+            </div>
+          )}
         </div>
       </div>
 
