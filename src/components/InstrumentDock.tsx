@@ -12,7 +12,6 @@ import {
   OctagonAlert,
   Loader2,
   AlertCircle,
-  Globe,
   Trash2,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
@@ -300,13 +299,9 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                   ? 'bg-[#252A35] border-[#D96BC9] text-[#ECEEF2]'
                   : 'bg-[#111317] border-[#2B303A] hover:border-[#41495A] text-[#ECEEF2]'
               }`}
-              title="Open built-in & public instrument library"
+              title="Open instrument library"
             >
-              {display.isPublicDompic ? (
-                <Globe className="w-4 h-4 text-[#D96BC9] shrink-0" />
-              ) : (
-                <Folder className="w-4 h-4 text-[#D96BC9] shrink-0" />
-              )}
+              <Folder className="w-4 h-4 text-[#D96BC9] shrink-0" />
               <div className="flex items-center gap-1.5 whitespace-nowrap">
                 <span className="font-semibold text-[#ECEEF2]">{display.label}</span>
                 <span className="text-[#565F70]">/</span>
@@ -348,12 +343,7 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                             : 'text-[#9AA2B1] hover:text-[#ECEEF2]'
                         }`}
                       >
-                        <span className="flex items-center gap-1.5 truncate">
-                          {cat.isCustomSection && (
-                            <Globe className="w-3 h-3 text-[#D96BC9] shrink-0" />
-                          )}
-                          <span className="truncate">{cat.label}</span>
-                        </span>
+                        <span className="truncate">{cat.label}</span>
                         <ChevronRight className={`w-3.5 h-3.5 shrink-0 ${isHovered ? 'text-[#D96BC9]' : 'text-[#6B7382]'}`} />
                       </button>
                     );
@@ -389,12 +379,6 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
 
                   {activeCategoryObj.community.length > 0 && (
                     <>
-                      {activeCategoryObj.builtins.length > 0 && (
-                        <div className="mx-3 my-1 pt-1 border-t border-[#2B303A] text-[10px] font-semibold uppercase tracking-wider text-[#8E96A4] flex items-center gap-1">
-                          <Globe className="w-3 h-3 text-[#D96BC9]" />
-                          <span>DompicWAVE Presets</span>
-                        </div>
-                      )}
                       {activeCategoryObj.community.map((pub) => {
                         const isSelected =
                           Boolean(p.dompicWaveParams) && p.publishedInstrumentId === pub.id;
@@ -402,7 +386,7 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                         return (
                           <div
                             key={pub.id}
-                            className={`w-full px-3 py-2 flex items-center justify-between gap-1.5 transition-colors shrink-0 group ${
+                            className={`w-full px-3 py-2 flex items-center justify-between gap-1.5 transition-colors shrink-0 ${
                               isSelected
                                 ? 'bg-[#D96BC9]/15 text-[#ECEEF2]'
                                 : 'text-[#C5CBD6] hover:bg-[#282D38] hover:text-[#ECEEF2]'
@@ -413,8 +397,8 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                               onClick={() => handlePickPublicInstrument(pub)}
                               className="min-w-0 flex-1 text-left"
                             >
-                              <div className="text-xs font-medium truncate flex items-center gap-1">
-                                <span className="truncate">{pub.name}</span>
+                              <div className="text-xs font-medium truncate">
+                                {pub.name}
                               </div>
                               <div className="text-[11px] text-[#8E96A4] truncate">
                                 {pub.detail}
@@ -426,13 +410,15 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                                 <button
                                   type="button"
                                   onClick={(e) => {
+                                    e.preventDefault();
                                     e.stopPropagation();
                                     void deletePublicInstrument(pub.id);
                                   }}
-                                  className="opacity-0 group-hover:opacity-100 p-1 text-[#8E96A4] hover:text-[#FCA5A5] transition-opacity"
-                                  title={`Delete published instrument "${pub.name}"`}
+                                  className="p-1 rounded text-[#8E96A4] hover:text-[#FCA5A5] hover:bg-[#2E2025] transition-colors"
+                                  title={`Delete "${pub.name}"`}
+                                  aria-label={`Delete ${pub.name}`}
                                 >
-                                  <Trash2 className="w-3 h-3" />
+                                  <Trash2 className="w-3.5 h-3.5" />
                                 </button>
                               )}
                             </div>

@@ -85,12 +85,24 @@ export function hasLoadedPublicInstruments(): boolean {
 }
 
 export function subscribeAuthUser(listener: (user: User | null) => void): () => void {
-  return onAuthStateChanged(auth, listener);
+  return onAuthStateChanged(auth, (user) => {
+    if (user && !isStudioOwner(user)) {
+      void signOut(auth).catch(() => {});
+      listener(null);
+      return;
+    }
+    listener(user);
+  });
 }
 
 export async function signInWithGoogleForPublish(): Promise<User> {
   const result = await signInWithPopup(auth, googleProvider);
   const user = result.user;
+
+  if (!isStudioOwner(user)) {
+    await signOut(auth).catch(() => {});
+    throw new Error(`Login rejected: Only ${STUDIO_OWNER_EMAIL} is authorized.`);
+  }
 
   // Ensure compliant user profile & isolated PII documents exist
   try {
@@ -216,7 +228,7 @@ export async function fetchPublicInstruments(force = false): Promise<PublicInstr
             authorName: typeof d.authorName === 'string' ? d.authorName : 'Creator',
             name: d.name,
             category: typeof d.category === 'string' ? d.category : 'Synths',
-            detail: typeof d.detail === 'string' ? d.detail : 'Public DompicWAVE synth',
+            detail: typeof d.detail === 'string' ? d.detail : 'Custom instrument',
             waveParams: parsedWave,
             createdAtMs: parseTimestampMs(d.createdAt),
             updatedAtMs: parseTimestampMs(d.updatedAt),
@@ -260,7 +272,7 @@ export async function publishDompicWaveInstrument(input: {
 
   const cleanName = input.name.trim().slice(0, 50);
   const cleanCategory = input.category.trim().slice(0, 36);
-  const cleanDetail = (input.detail.trim() || 'Public DompicWAVE instrument').slice(0, 80);
+  const cleanDetail = (input.detail.trim() || 'Custom instrument').slice(0, 80);
 
   if (!cleanName) {
     throw new Error('Please enter an instrument name.');
