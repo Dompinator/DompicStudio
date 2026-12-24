@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { AudioWaveform, LayoutGrid, Piano, Plug, Plus, Waves, X } from 'lucide-react';
+import { AudioWaveform, Drum, LayoutGrid, Piano, Plug, Plus, Waves, X } from 'lucide-react';
 import { VstPluginRef } from '../types/daw';
 
 interface AddTrackMenuProps {
@@ -8,6 +8,7 @@ interface AddTrackMenuProps {
   vstLibrary: VstPluginRef[];
   onAddInstrument: () => void;
   onAddDompicWave: () => void;
+  onAddDompicDrums: () => void;
   onAddSamplerTrack: () => void;
   onAddSoundTrack: () => void;
   onOpenAddVstModal: () => void;
@@ -21,6 +22,7 @@ export const AddTrackMenu: React.FC<AddTrackMenuProps> = ({
   vstLibrary,
   onAddInstrument,
   onAddDompicWave,
+  onAddDompicDrums,
   onAddSamplerTrack,
   onAddSoundTrack,
   onOpenAddVstModal,
@@ -88,6 +90,25 @@ export const AddTrackMenu: React.FC<AddTrackMenuProps> = ({
             <span className="text-[10px] font-medium text-[#F87171]">Plugin</span>
           </div>
           <div className="text-xs text-[#8E96A4]">Wavetable synth · 3 Osc, 2 Filters, FX</div>
+        </div>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
+          onAddDompicDrums();
+          onClose();
+        }}
+        className="w-full px-3 py-2.5 flex items-start gap-3 text-left hover:bg-[#282D38] transition-colors"
+        role="menuitem"
+      >
+        <Drum className="w-4 h-4 text-[#F97316] mt-0.5 shrink-0" />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-medium text-[#ECEEF2]">DompicDrums</span>
+            <span className="text-[10px] font-medium text-[#F97316]">Plugin</span>
+          </div>
+          <div className="text-xs text-[#8E96A4]">Real 808, 909, Indie Rock, Dubstep kits</div>
         </div>
       </button>
 

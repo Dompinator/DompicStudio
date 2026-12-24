@@ -21,7 +21,61 @@ export * from './dompicWave';
 export * from './trackFx';
 export * from './automation';
 
-export type TrackKind = 'instrument' | 'vst' | 'audio' | 'sampler' | 'dompicwave';
+export type TrackKind = 'instrument' | 'vst' | 'audio' | 'sampler' | 'dompicwave' | 'dompicdrums';
+
+export type DompicDrumsKitId =
+  | 'dubstep'
+  | 'indie-rock'
+  | 'tr-909'
+  | 'tr-808'
+  | 'trap'
+  | 'jazz-lofi'
+  | 'electro'
+  | 'dnb';
+
+export interface DompicDrumsPadSetting {
+  gain: number; // 0..1.5
+  tuneSemis: number; // -12..+12
+  pan: number; // -1..+1
+  decay: number; // 0.15..1.5 (1 = natural full sample)
+  muted?: boolean;
+}
+
+export interface DompicDrumsParams {
+  kitId: DompicDrumsKitId;
+  punch: number; // 0..1 saturation/transient drive
+  tone: number; // 0..1 brightness filter
+  reverb: number; // 0..1 room send
+  padSettings: Record<number, DompicDrumsPadSetting>;
+}
+
+export const DEFAULT_DOMPIC_DRUMS_PAD_SETTING: DompicDrumsPadSetting = {
+  gain: 1,
+  tuneSemis: 0,
+  pan: 0,
+  decay: 1,
+  muted: false,
+};
+
+export function createDefaultDompicDrumsParams(kitId: DompicDrumsKitId = 'indie-rock'): DompicDrumsParams {
+  return {
+    kitId,
+    punch: 0.25,
+    tone: 0.72,
+    reverb: 0.12,
+    padSettings: {},
+  };
+}
+
+export function getTrackDompicDrumsParams(track: Track): DompicDrumsParams {
+  return track.dompicDrumsParams
+    ? {
+        ...createDefaultDompicDrumsParams(),
+        ...track.dompicDrumsParams,
+        padSettings: track.dompicDrumsParams.padSettings ?? {},
+      }
+    : createDefaultDompicDrumsParams();
+}
 
 export type InstrumentCategoryId =
   | 'piano'
@@ -372,6 +426,7 @@ export interface Track {
   pianoParams: PianoParams;
   vstParams: VstPreviewParams;
   dompicWaveParams?: DompicWaveParams;
+  dompicDrumsParams?: DompicDrumsParams;
   fx?: TrackFxParams;
   automation?: TrackAutomationState;
   sidechain?: TrackSidechainConfig;

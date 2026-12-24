@@ -3,6 +3,12 @@ import { getDecodedAudioBuffer, preloadAudioAssetForContext } from '../audio/aud
 import { DompicWaveFxBus, spawnDompicWaveVoice } from '../audio/dompicWaveEngine';
 import { spawnInstrumentVoice } from '../audio/instruments';
 import { preloadProjectInstrumentSamples } from '../audio/realSamples';
+import {
+  findLoadedDrumSample,
+  getDompicDrumKit,
+  preloadProjectDrumSamples,
+  triggerSynthesizedDrumFallback,
+} from '../audio/drumKits';
 import { TrackFxBus } from '../audio/trackFxEngine';
 import { OfflineRenderNoteEvent, vstBridge } from '../audio/vstBridge';
 import {
@@ -13,6 +19,7 @@ import {
   Track,
   VstPreviewParams,
   getClipTotalBeats,
+  getTrackDompicDrumsParams,
   getTrackDompicWaveParams,
   getTrackFxParams,
   applyPianoShapeToDompicWaveParams,
@@ -294,7 +301,10 @@ export async function exportProjectToAudioFile(
 
   const offline = new OfflineAudioContext(2, totalFrames, sampleRate);
 
-  await preloadProjectInstrumentSamples(activeTracks, offline);
+  await Promise.all([
+    preloadProjectInstrumentSamples(activeTracks, offline),
+    preloadProjectDrumSamples(activeTracks, offline),
+  ]);
   for (const t of activeTracks) {
     if (t.kind === 'dompicwave') {
       const dw = getTrackDompicWaveParams(t);
@@ -508,6 +518,149 @@ export async function exportProjectToAudioFile(
             src.start(startTime);
           }
         }
+      }
+      continue;
+    }
+
+    if (track.kind === 'dompicdrums') {
+      const drumsParams = getTrackDompicDrumsParams(track);
+      const kit = getDompicDrumKit(drumsParams.kitId);
+
+      // Shared punch waveshaper curve if needed
+      let punchCurve: Float32Array<ArrayBuffer> | null = null;
+      if (drumsParams.punch > 0.05) {
+        const samples = 1024;
+        punchCurve = new Float32Array(new ArrayBuffer(samples * 4));
+        const drive = 1 + drumsParams.punch * 3.8;
+        for (let i = 0; i < samples; i++) {
+          const x = (i * 2) / samples - 1;
+          punchCurve[i] = Math.tanh(x * drive) / Math.tanh(drive);
+        }
+      }
+
+      // Collect and sort hits chronologically so Open Hat choking applies deterministically offline
+      const events: Array<{
+        startTime: number;
+        padIdx: number;
+        velocity: number;
+      }> = [];
+      for (const clip of track.clips) {
+        const totalClipBeats = getClipTotalBeats(clip);
+        const patternLen = Math.max(0.25, clip.lengthBeats);
+        for (let repOffset = 0; repOffset < totalClipBeats - 0.001; repOffset += patternLen) {
+          for (const note of clip.notes) {
+            if (note.startBeat >= patternLen - 0.001) continue;
+            const relStart = repOffset + note.startBeat;
+            if (relStart >= totalClipBeats - 0.001) continue;
+            const padIdx = note.pitch - SAMPLER_BASE_PITCH;
+            if (padIdx < 0 || padIdx >= 16) continue;
+            events.push({
+              startTime: Math.max(0, (clip.startBeat + relStart) * secPerBeat),
+              padIdx,
+              velocity: note.velocity,
+            });
+          }
+        }
+      }
+      events.sort((a, b) => a.startTime - b.startTime);
+
+      const activeHats: Array<{ gain: GainNode; src: AudioBufferSourceNode }> = [];
+      for (const ev of events) {
+        const padDef = kit.pads[ev.padIdx];
+        if (!padDef) continue;
+        const padSetting = drumsParams.padSettings?.[ev.padIdx];
+        if (padSetting?.muted) continue;
+
+        if (padDef.chokeTargets && activeHats.length > 0) {
+          for (const h of activeHats) {
+            try {
+              h.gain.gain.setValueAtTime(Math.max(0.0001, h.gain.gain.value), ev.startTime);
+              h.gain.gain.exponentialRampToValueAtTime(0.0001, ev.startTime + 0.02);
+              h.src.stop(ev.startTime + 0.025);
+            } catch {
+              // Ignore
+            }
+          }
+          activeHats.length = 0;
+        }
+
+        const velNorm = Math.max(0.08, Math.min(1, ev.velocity / 127));
+        const padGain = Math.max(0, Math.min(1.5, padSetting?.gain ?? 1));
+        const tuneSemis = Math.max(-12, Math.min(12, padSetting?.tuneSemis ?? 0));
+        const pan = Math.max(-1, Math.min(1, padSetting?.pan ?? 0));
+        const decay = Math.max(0.15, Math.min(1.5, padSetting?.decay ?? 1));
+        const baseGain = padDef.baseGain ?? 1;
+
+        let hitDest: AudioNode = trackFxBus.input;
+        if (Math.abs(pan) > 0.02) {
+          const pNode = offline.createStereoPanner();
+          pNode.pan.value = pan;
+          pNode.connect(hitDest);
+          hitDest = pNode;
+        }
+        if (drumsParams.tone < 0.96) {
+          const lp = offline.createBiquadFilter();
+          lp.type = 'lowpass';
+          lp.frequency.value = 1800 + Math.pow(drumsParams.tone, 1.8) * 18200;
+          lp.Q.value = 0.65;
+          lp.connect(hitDest);
+          hitDest = lp;
+        }
+        if (punchCurve) {
+          const shaper = offline.createWaveShaper();
+          shaper.curve = punchCurve;
+          shaper.oversample = '2x';
+          shaper.connect(hitDest);
+          hitDest = shaper;
+        }
+
+        const loaded = findLoadedDrumSample(offline, kit.id, ev.padIdx);
+        if (!loaded) {
+          triggerSynthesizedDrumFallback(
+            offline,
+            hitDest,
+            padDef.role,
+            ev.startTime,
+            padGain * baseGain * velNorm * 0.92,
+            tuneSemis,
+            decay
+          );
+          continue;
+        }
+
+        const rate = Math.pow(2, tuneSemis / 12);
+        const src = offline.createBufferSource();
+        src.buffer = loaded.buffer;
+        src.playbackRate.value = rate;
+
+        const amp = offline.createGain();
+        const totalLevel = loaded.autoNormGain * baseGain * padGain * velNorm * 0.88;
+        amp.gain.setValueAtTime(totalLevel, ev.startTime);
+
+        const naturalDur = loaded.buffer.duration / rate;
+        if (decay < 0.98) {
+          const targetDur = Math.max(0.05, Math.min(naturalDur, naturalDur * decay));
+          amp.gain.setValueAtTime(totalLevel, ev.startTime + targetDur * 0.25);
+          amp.gain.exponentialRampToValueAtTime(0.0005, ev.startTime + targetDur);
+          src.stop(ev.startTime + targetDur + 0.02);
+        }
+
+        src.connect(amp);
+        amp.connect(hitDest);
+
+        if (drumsParams.reverb > 0.02) {
+          const revSend = offline.createGain();
+          const isSnareOrClap = padDef.role === 'snare' || padDef.role === 'clap' || padDef.role === 'crash' || padDef.role === 'ohh';
+          revSend.gain.value = drumsParams.reverb * (isSnareOrClap ? 0.55 : 0.25);
+          amp.connect(revSend);
+          revSend.connect(reverbNode);
+        }
+
+        if (padDef.chokeGroup === 'hat' && !padDef.chokeTargets) {
+          activeHats.push({ gain: amp, src });
+        }
+
+        src.start(ev.startTime);
       }
       continue;
     }

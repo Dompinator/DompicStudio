@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Piano, Sliders, ChevronDown, ChevronUp, AudioWaveform, Plug, LayoutGrid, Waves, Sparkles } from 'lucide-react';
+import { Piano, Sliders, ChevronDown, ChevronUp, AudioWaveform, Plug, LayoutGrid, Waves, Sparkles, Drum } from 'lucide-react';
 import {
   AudioClip,
   BEATS_PER_BAR,
@@ -8,6 +8,7 @@ import {
   DEFAULT_PIANO_PARAMS,
   DEFAULT_VST_PARAMS,
   DawState,
+  DompicDrumsParams,
   DompicWaveParams,
   MIN_CLIP_BEATS,
   MidiClip,
@@ -22,6 +23,7 @@ import {
   VstPluginRef,
   VstPreviewParams,
   cloneTrackFxParams,
+  createDefaultDompicDrumsParams,
   createDefaultDompicWaveParams,
   createDefaultSamplerPads,
   getClipTotalBeats,
@@ -33,6 +35,7 @@ import { ImportedMidiClipData } from './utils/midiImport';
 import { AudioExportFormat, collectTrackOfflineEvents, exportProjectToAudioFile } from './utils/audioExport';
 import { AutomationPoint, DEFAULT_AUTOMATION_TARGET_ID } from './types/automation';
 import { audioEngine } from './audio/audioEngine';
+import { preloadDrumKitSamples, preloadProjectDrumSamples } from './audio/drumKits';
 import {
   ExplorerAudioItem,
   loadExplorerItems,
@@ -73,6 +76,7 @@ import { ProjectsDashboard } from './components/ProjectsDashboard';
 import { FileExplorerSidebar } from './components/FileExplorerSidebar';
 import { SoundTrackDock } from './components/SoundTrackDock';
 import { SamplerDock } from './components/SamplerDock';
+import { DompicDrumsDock } from './components/DompicDrumsDock';
 import { DompicWaveModal } from './components/dompicwave/DompicWaveModal';
 import { CopiedTrackFxClipboard, TrackEffectsDock } from './components/TrackEffectsDock';
 import {
@@ -377,6 +381,7 @@ export default function App() {
       syncHistoryCounts();
       setState(nextState);
       audioEngine.setBpm(nextState.bpm);
+      void preloadProjectDrumSamples(nextState.tracks);
       setActiveProjectId(proj.id);
       setSelectedClipIds(new Set());
       setSaveStatus('saved');
@@ -1406,6 +1411,35 @@ export default function App() {
       };
     });
     setDockCollapsed(false);
+  }, []);
+
+  const handleAddDompicDrumsTrack = useCallback(() => {
+    setState((prev) => {
+      const count = prev.tracks.filter((t) => t.kind === 'dompicdrums').length + 1;
+      const color = '#F97316';
+      const newTrack: Track = {
+        id: createId('trk'),
+        name: count === 1 ? 'DompicDrums' : `DompicDrums ${count}`,
+        kind: 'dompicdrums',
+        color,
+        volume: 0.9,
+        muted: false,
+        solo: false,
+        pianoParams: { ...DEFAULT_PIANO_PARAMS },
+        vstParams: { ...DEFAULT_VST_PARAMS },
+        clips: [],
+        dompicDrumsParams: createDefaultDompicDrumsParams('indie-rock'),
+      };
+      return {
+        ...prev,
+        tracks: [...prev.tracks, newTrack],
+        selectedTrackId: newTrack.id,
+        selectedClipId: null,
+        bottomTab: 'instrument',
+      };
+    });
+    setDockCollapsed(false);
+    void preloadDrumKitSamples('indie-rock');
   }, []);
 
   const handleAssignSamplerPad = useCallback(
@@ -2687,6 +2721,15 @@ export default function App() {
     });
   }, []);
 
+  const handleUpdateDompicDrumsParams = useCallback((trackId: string, next: DompicDrumsParams) => {
+    setState((prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((t) =>
+        t.id === trackId ? { ...t, dompicDrumsParams: next } : t
+      ),
+    }));
+  }, []);
+
   const handleUpdateTrackFx = useCallback((trackId: string, nextFx: TrackFxParams) => {
     setState((prev) => {
       const tracks = prev.tracks.map((t) => {
@@ -3556,6 +3599,7 @@ export default function App() {
           onSelectClips={handleSelectClips}
           onAddInstrumentTrack={handleAddInstrumentTrack}
           onAddDompicWaveTrack={handleAddDompicWaveTrack}
+          onAddDompicDrumsTrack={handleAddDompicDrumsTrack}
           onAddSamplerTrack={handleAddSamplerTrack}
           onAddSoundTrack={handleAddSoundTrack}
           onOpenAddVstModal={() => setAddVstOpen(true)}
@@ -3635,6 +3679,8 @@ export default function App() {
                 <Plug className="w-3.5 h-3.5 text-[#4FA686]" />
               ) : selectedTrack?.kind === 'dompicwave' ? (
                 <Waves className="w-3.5 h-3.5 text-[#EF4444]" />
+              ) : selectedTrack?.kind === 'dompicdrums' ? (
+                <Drum className="w-3.5 h-3.5 text-[#F97316]" />
               ) : selectedTrack?.kind === 'sampler' ? (
                 <LayoutGrid className="w-3.5 h-3.5 text-[#A76FF0]" />
               ) : selectedTrack?.kind === 'audio' ? (
@@ -3763,6 +3809,12 @@ export default function App() {
                   onAssignPad={handleAssignSamplerPad}
                   onUpdatePad={handleUpdateSamplerPad}
                   onClearPad={handleClearSamplerPad}
+                  onTriggerPad={handleNoteOn}
+                />
+              ) : selectedTrack?.kind === 'dompicdrums' ? (
+                <DompicDrumsDock
+                  track={selectedTrack}
+                  onUpdateParams={handleUpdateDompicDrumsParams}
                   onTriggerPad={handleNoteOn}
                 />
               ) : (

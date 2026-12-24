@@ -10,8 +10,10 @@ import {
   SAMPLER_PAD_LABELS,
   Track,
   getClipTotalBeats,
+  getTrackDompicDrumsParams,
   isClipLooped,
 } from '../types/daw';
+import { getDompicDrumKit } from '../audio/drumKits';
 import {
   NOTE_NAMES,
   POPULAR_SCALES,
@@ -136,15 +138,31 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
   const clipboardNotesRef = useRef<Array<Omit<MidiNote, 'id'>>>([]);
 
   const isSampler = track?.kind === 'sampler';
-  const rowHeight = isSampler ? SAMPLER_ROW_HEIGHT : ROW_HEIGHT;
-  const keyStripWidth = isSampler ? SAMPLER_STRIP_WIDTH : KEY_STRIP_WIDTH;
-  const minPitchBound = isSampler ? SAMPLER_BASE_PITCH : MIN_PITCH;
-  const maxPitchBound = isSampler ? SAMPLER_BASE_PITCH + SAMPLER_PAD_COUNT - 1 : MAX_PITCH;
+  const isDompicDrums = track?.kind === 'dompicdrums';
+  const isPadGrid = isSampler || isDompicDrums;
+  const activeDrumKit = useMemo(
+    () => (isDompicDrums && track ? getDompicDrumKit(getTrackDompicDrumsParams(track).kitId) : null),
+    [isDompicDrums, track]
+  );
+
+  const rowHeight = isPadGrid ? SAMPLER_ROW_HEIGHT : ROW_HEIGHT;
+  const keyStripWidth = isPadGrid ? SAMPLER_STRIP_WIDTH : KEY_STRIP_WIDTH;
+  const minPitchBound = isPadGrid ? SAMPLER_BASE_PITCH : MIN_PITCH;
+  const maxPitchBound = isPadGrid ? SAMPLER_BASE_PITCH + SAMPLER_PAD_COUNT - 1 : MAX_PITCH;
 
   const pitchToRowIdx = (pitch: number) =>
-    isSampler ? pitch - SAMPLER_BASE_PITCH : MAX_PITCH - pitch;
+    isDompicDrums
+      ? SAMPLER_PAD_COUNT - 1 - (pitch - SAMPLER_BASE_PITCH)
+      : isSampler
+      ? pitch - SAMPLER_BASE_PITCH
+      : MAX_PITCH - pitch;
 
   const getNoteDisplayLabel = (pitch: number) => {
+    if (isDompicDrums && activeDrumKit) {
+      const padIdx = pitch - SAMPLER_BASE_PITCH;
+      const padDef = activeDrumKit.pads[padIdx];
+      return padDef ? `${padIdx + 1} · ${padDef.shortName}` : `Pad ${padIdx + 1}`;
+    }
     if (!isSampler) return midiToNoteName(pitch);
     const padIdx = pitch - SAMPLER_BASE_PITCH;
     const letter = SAMPLER_PAD_LABELS[padIdx] ?? '?';
@@ -195,30 +213,35 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
 
   const pitches = useMemo(() => {
     const arr: number[] = [];
-    if (isSampler) {
+    if (isDompicDrums) {
+      // Kick (index 0, pitch 36) at the bottom, going UP to Crash/Perc (index 15, pitch 51)
+      for (let i = SAMPLER_PAD_COUNT - 1; i >= 0; i--) arr.push(SAMPLER_BASE_PITCH + i);
+    } else if (isSampler) {
       for (let i = 0; i < SAMPLER_PAD_COUNT; i++) arr.push(SAMPLER_BASE_PITCH + i);
     } else {
       for (let p = MAX_PITCH; p >= MIN_PITCH; p--) arr.push(p);
     }
     return arr;
-  }, [isSampler]);
+  }, [isSampler, isDompicDrums]);
 
-  // Reset initial scroll position when switching between sampler and pitched tracks
+  // Reset initial scroll position when switching between sampler, drums, and pitched tracks
   useEffect(() => {
     hasCenteredRef.current = false;
-  }, [isSampler]);
+  }, [isSampler, isDompicDrums]);
 
-  // Scroll to middle C (C4 = 60) once on mount for pitched tracks, or top (Pad A) for samplers
+  // Scroll to middle C for pitched tracks, top (Pad A) for samplers, or bottom (Kick) for DompicDrums
   useEffect(() => {
     if (!scrollRef.current || !clip || hasCenteredRef.current) return;
-    if (isSampler) {
+    if (isDompicDrums) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    } else if (isSampler) {
       scrollRef.current.scrollTop = 0;
     } else {
       const c4Index = MAX_PITCH - 64;
       scrollRef.current.scrollTop = Math.max(0, c4Index * ROW_HEIGHT - 60);
     }
     hasCenteredRef.current = true;
-  }, [clip, isSampler]);
+  }, [clip, isSampler, isDompicDrums]);
 
   // Note move & resize dragging (supports moving multiple selected notes together)
   useEffect(() => {
@@ -263,7 +286,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
                 Math.min(maxPitchBound, it.origPitch + appliedPitchDelta)
               );
               const nextPitch =
-                !isSampler && scaleSnapEnabled
+                !isPadGrid && scaleSnapEnabled
                   ? snapPitchToScale(rawTargetPitch, scaleRoot, scaleId, minPitchBound, maxPitchBound, preferDir)
                   : rawTargetPitch;
               return {
@@ -279,7 +302,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
           const rawPitch = Math.max(minPitchBound, Math.min(maxPitchBound, dragState.origPitch + deltaSemis));
           const preferDir: -1 | 1 = deltaSemis < 0 ? -1 : 1;
           const nextPitch =
-            !isSampler && scaleSnapEnabled
+            !isPadGrid && scaleSnapEnabled
               ? snapPitchToScale(rawPitch, scaleRoot, scaleId, minPitchBound, maxPitchBound, preferDir)
               : rawPitch;
           const nextStart = Math.max(
@@ -334,6 +357,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
     clip,
     snapBeats,
     isSampler,
+    isPadGrid,
     scaleSnapEnabled,
     scaleRoot,
     scaleId,
@@ -382,7 +406,11 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
       const maxY = Math.max(rect.startY, rect.currentY);
       const matched = new Set<string>();
       for (const note of clip.notes) {
-        const rowIdx = isSampler ? note.pitch - SAMPLER_BASE_PITCH : MAX_PITCH - note.pitch;
+        const rowIdx = isDompicDrums
+          ? SAMPLER_PAD_COUNT - 1 - (note.pitch - SAMPLER_BASE_PITCH)
+          : isSampler
+          ? note.pitch - SAMPLER_BASE_PITCH
+          : MAX_PITCH - note.pitch;
         const left = note.startBeat * BEAT_WIDTH_PX;
         const right = left + Math.max(20, note.durationBeats * BEAT_WIDTH_PX);
         const top = rowIdx * rowHeight;
@@ -423,7 +451,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
       window.removeEventListener('pointerup', handleUp);
       window.removeEventListener('pointercancel', handleUp);
     };
-  }, [marquee, clip, isSampler, rowHeight]);
+  }, [marquee, clip, isSampler, isDompicDrums, rowHeight]);
 
   // Keyboard shortcuts for MIDI notes (Delete/Backspace, Ctrl+C/V/D/A, Shift+Arrow, Ctrl+Arrow) when Piano Roll is focused
   useEffect(() => {
@@ -465,9 +493,9 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
         let deltaBeat = 0;
 
         if (e.key === 'ArrowUp') {
-          deltaPitch = isMod ? (isSampler ? 1 : 12) : 1;
+          deltaPitch = isMod ? (isPadGrid ? 1 : 12) : 1;
         } else if (e.key === 'ArrowDown') {
-          deltaPitch = isMod ? (isSampler ? -1 : -12) : -1;
+          deltaPitch = isMod ? (isPadGrid ? -1 : -12) : -1;
         } else if (e.key === 'ArrowLeft') {
           deltaBeat = isMod ? -1 : -Math.max(0.125, snapBeats);
         } else if (e.key === 'ArrowRight') {
@@ -475,7 +503,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
         }
 
         // Step through key notes cleanly when Key Snap is active on Shift+ArrowUp/Down
-        if (!isSampler && scaleSnapEnabled && !isMod && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+        if (!isPadGrid && scaleSnapEnabled && !isMod && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
           const dir: -1 | 1 = e.key === 'ArrowUp' ? 1 : -1;
           const updates = chosen.map((n) => ({
             id: n.id,
@@ -630,7 +658,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
     selectedNoteIds,
     playheadBeat,
     snapBeats,
-    isSampler,
+    isPadGrid,
     scaleSnapEnabled,
     scaleRoot,
     scaleId,
@@ -701,16 +729,20 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
     const rowIdx = Math.max(0, Math.min(pitches.length - 1, Math.floor(y / rowHeight)));
     const rawPitch = pitches[rowIdx];
     const pitch =
-      !isSampler && scaleSnapEnabled
+      !isPadGrid && scaleSnapEnabled
         ? snapPitchToScale(rawPitch, scaleRoot, scaleId, minPitchBound, maxPitchBound)
         : rawPitch;
+
+    const noteDuration = isDompicDrums
+      ? Math.min(snapBeats, clip.lengthBeats - startBeat)
+      : Math.max(snapBeats, Math.min(lastDurationBeats, clip.lengthBeats - startBeat));
 
     onAddNote(track.id, clip.id, {
       pitch,
       startBeat,
-      durationBeats: Math.max(snapBeats, Math.min(lastDurationBeats, clip.lengthBeats - startBeat)),
+      durationBeats: noteDuration,
       velocity: 100,
-      ...(slideMode && !isSampler ? { slide: true } : {}),
+      ...(slideMode && !isPadGrid ? { slide: true } : {}),
     });
     onAuditionNoteOn(track, pitch);
     window.setTimeout(() => onAuditionNoteOff(track, pitch), 180);
@@ -771,7 +803,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
               <span>1 Bar</span>
             </button>
 
-            {!isSampler && (
+            {!isPadGrid && (
               <>
                 <button
                   type="button"
@@ -848,7 +880,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
             <option value={0.125}>1/32</option>
           </select>
 
-          {!isSampler && (
+          {!isPadGrid && (
             <>
               <div className="h-4 w-px bg-[#2B303A] mx-0.5" />
 
@@ -898,14 +930,61 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
           {/* Left Sticky Pitch / Sampler Pad Strip */}
           <div className="sticky left-0 z-20 shrink-0 bg-[#181B21] border-r border-[#2B303A]" style={{ width: keyStripWidth }}>
             {/* Top spacer matching beat ruler */}
-            <div className="h-6 sticky top-0 z-30 bg-[#15181E] border-b border-[#2B303A] px-2 flex items-center">
-              {isSampler && (
+            <div className="h-6 sticky top-0 z-30 bg-[#15181E] border-b border-[#2B303A] px-2 flex items-center justify-between">
+              {isDompicDrums && activeDrumKit ? (
+                <span className="text-[10px] font-medium uppercase tracking-wider text-[#F97316] truncate">
+                  {activeDrumKit.name} · Kick↓
+                </span>
+              ) : isSampler ? (
                 <span className="text-[10px] font-medium uppercase tracking-wider text-[#6B7382]">
                   Pads A–P
                 </span>
-              )}
+              ) : null}
             </div>
             {pitches.map((pitch) => {
+              if (isDompicDrums && activeDrumKit) {
+                const padIdx = pitch - SAMPLER_BASE_PITCH;
+                const padDef = activeDrumKit.pads[padIdx];
+                if (!padDef) return null;
+                return (
+                  <button
+                    key={pitch}
+                    type="button"
+                    onPointerDown={() => {
+                      activeKeyPitchRef.current = pitch;
+                      onAuditionNoteOn(track, pitch);
+                    }}
+                    onPointerUp={() => {
+                      if (activeKeyPitchRef.current === pitch) {
+                        activeKeyPitchRef.current = null;
+                        onAuditionNoteOff(track, pitch);
+                      }
+                    }}
+                    onPointerLeave={() => {
+                      if (activeKeyPitchRef.current === pitch) {
+                        activeKeyPitchRef.current = null;
+                        onAuditionNoteOff(track, pitch);
+                      }
+                    }}
+                    className={`w-full px-2 flex items-center gap-2 border-b border-[#232730] text-left transition-colors ${
+                      padIdx % 2 === 0 ? 'bg-[#191C23]' : 'bg-[#15181F]'
+                    } hover:bg-[#232834]`}
+                    style={{ height: rowHeight }}
+                    title={`${padDef.name} (${midiToNoteName(pitch)}) — click to preview`}
+                  >
+                    <span
+                      className="inline-flex items-center justify-center min-w-[20px] h-4 px-1 rounded-[3px] text-[10px] font-bold font-mono text-[#111317] shrink-0"
+                      style={{ backgroundColor: padDef.color }}
+                    >
+                      {padIdx + 1}
+                    </span>
+                    <span className="text-[11px] truncate flex-1 min-w-0 text-[#ECEEF2] font-medium">
+                      {padDef.name}
+                    </span>
+                  </button>
+                );
+              }
+
               if (isSampler) {
                 const padIdx = pitch - SAMPLER_BASE_PITCH;
                 const letter = SAMPLER_PAD_LABELS[padIdx] ?? '?';
@@ -1079,8 +1158,8 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
               }}
             >
               {pitches.map((pitch, idx) => {
-                const black = isSampler ? idx % 2 === 1 : isBlackKey(pitch);
-                if (!isSampler && scaleSnapEnabled) {
+                const black = isPadGrid ? idx % 2 === 1 : isBlackKey(pitch);
+                if (!isPadGrid && scaleSnapEnabled) {
                   const inScale = isPitchInScale(pitch, scaleRoot, scaleId);
                   const isRoot = isPitchScaleRoot(pitch, scaleRoot);
                   return (
@@ -1138,6 +1217,10 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
                 const width = Math.max(20, note.durationBeats * BEAT_WIDTH_PX);
                 const top = rowIdx * rowHeight;
 
+                const drumPadDef =
+                  isDompicDrums && activeDrumKit
+                    ? activeDrumKit.pads[note.pitch - SAMPLER_BASE_PITCH]
+                    : undefined;
                 return (
                   <div
                     key={note.id}
@@ -1237,7 +1320,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
                       top: top + 1,
                       width,
                       height: rowHeight - 2,
-                      backgroundColor: track.color,
+                      backgroundColor: drumPadDef?.color ?? track.color,
                     }}
                     title="Drag body to move · Shift+drag empty grid to multi-select · Ctrl+C / Ctrl+V copy/paste · Double-click or right-click to delete"
                   >
@@ -1298,7 +1381,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
       </div>
 
       {/* Right-click Key & Scale Selector Popover */}
-      {scaleMenuAnchor && !isSampler && (
+      {scaleMenuAnchor && !isPadGrid && (
         <div
           ref={scaleMenuRef}
           onContextMenu={(e) => e.preventDefault()}

@@ -20,6 +20,13 @@ import { dompicModRuntime } from './dompicModRuntime';
 import { DompicWaveFxBus, spawnDompicWaveVoice } from './dompicWaveEngine';
 import { spawnInstrumentVoice } from './instruments';
 import { preloadInstrumentSamples } from './realSamples';
+import {
+  findLoadedDrumSample,
+  getDompicDrumKit,
+  preloadDrumKitSamples,
+  triggerSynthesizedDrumFallback,
+} from './drumKits';
+import { getTrackDompicDrumsParams } from '../types/daw';
 import { TrackFxBus } from './trackFxEngine';
 import { vstBridge, webMidiManager } from './vstBridge';
 
@@ -65,6 +72,8 @@ class StudioAudioEngine {
   private lastResumeAttemptMs = 0;
   private lastFxAutoUpdateMs = 0;
   private lastVoicePruneMs = 0;
+  private activeDrumHatChokes = new Map<string, Array<{ gain: GainNode; src?: AudioBufferSourceNode }>>();
+  private drumPunchCurve: Float32Array<ArrayBuffer> | null = null;
 
   setDesktopHostConnected(connected: boolean, apiLevel = 1): void {
     this.desktopHostConnected = connected;
@@ -534,6 +543,15 @@ class StudioAudioEngine {
       return;
     }
 
+    if (track.kind === 'dompicdrums') {
+      if (track.muted) return;
+      const padIdx = pitch - SAMPLER_BASE_PITCH;
+      if (padIdx < 0 || padIdx >= 16) return;
+      const fxBus = this.getOrUpdateTrackFxBus(track);
+      this.triggerDompicDrumHit(track, padIdx, velocity, fxBus.input);
+      return;
+    }
+
     if (track.kind === 'dompicwave') {
       if (track.muted) return;
       const ctx = this.ensureContext();
@@ -649,6 +667,14 @@ class StudioAudioEngine {
       return;
     }
 
+    if (track.kind === 'dompicdrums') {
+      const padIdx = pitch - SAMPLER_BASE_PITCH;
+      if (padIdx < 0 || padIdx >= 16) return;
+      const fxBus = this.getOrUpdateTrackFxBus(track);
+      this.triggerDompicDrumHit(track, padIdx, velocity, fxBus.input, safeStart);
+      return;
+    }
+
     if (track.kind === 'dompicwave') {
       const bus = this.getOrUpdateDompicBus(track);
       const dwParams = getTrackDompicWaveParams(track);
@@ -747,6 +773,174 @@ class StudioAudioEngine {
     });
   }
 
+  private getDrumPunchCurve(punch: number): Float32Array<ArrayBuffer> {
+    if (this.drumPunchCurve && Math.abs((this.drumPunchCurve[0] ?? 0) - punch) < 0.05) {
+      // Fallthrough below for simplicity or cache by quantized punch
+    }
+    const samples = 1024;
+    const curve = new Float32Array(new ArrayBuffer(samples * 4));
+    const drive = 1 + punch * 3.8;
+    for (let i = 0; i < samples; i++) {
+      const x = (i * 2) / samples - 1;
+      curve[i] = Math.tanh(x * drive) / Math.tanh(drive);
+    }
+    this.drumPunchCurve = curve;
+    return curve;
+  }
+
+  private triggerDompicDrumHit(
+    track: Track,
+    padIdx: number,
+    velocity: number,
+    destNode: AudioNode,
+    scheduledStart?: number
+  ): void {
+    const ctx = this.ensureContext();
+    const drumsParams = getTrackDompicDrumsParams(track);
+    const kit = getDompicDrumKit(drumsParams.kitId);
+    const padDef = kit.pads[padIdx];
+    if (!padDef) return;
+
+    const padSetting = drumsParams.padSettings?.[padIdx];
+    if (padSetting?.muted) return;
+
+    const now = ctx.currentTime;
+    const safeStart = scheduledStart !== undefined ? Math.max(now + 0.002, scheduledStart) : now;
+
+    // Choke ringing open hi-hats when closed/pedal hat fires on the same track
+    if (padDef.chokeTargets) {
+      const prevOpen = this.activeDrumHatChokes.get(track.id);
+      if (prevOpen && prevOpen.length > 0) {
+        prevOpen.forEach(({ gain: g, src }) => {
+          try {
+            g.gain.cancelScheduledValues(safeStart);
+            g.gain.setValueAtTime(Math.max(0.0001, g.gain.value), safeStart);
+            g.gain.exponentialRampToValueAtTime(0.0001, safeStart + 0.02);
+            if (src) src.stop(safeStart + 0.025);
+          } catch {
+            // Ignore already-ended voice
+          }
+        });
+        this.activeDrumHatChokes.delete(track.id);
+      }
+    }
+
+    const velNorm = Math.max(0.08, Math.min(1, velocity / 127));
+    const padGain = Math.max(0, Math.min(1.5, padSetting?.gain ?? 1));
+    const tuneSemis = Math.max(-12, Math.min(12, padSetting?.tuneSemis ?? 0));
+    const pan = Math.max(-1, Math.min(1, padSetting?.pan ?? 0));
+    const decay = Math.max(0.15, Math.min(1.5, padSetting?.decay ?? 1));
+    const baseGain = padDef.baseGain ?? 1;
+
+    // Tone lowpass + Optional Pan + Reverb send
+    let hitDest: AudioNode = destNode;
+    let panNode: StereoPannerNode | null = null;
+    if (Math.abs(pan) > 0.02 && typeof ctx.createStereoPanner === 'function') {
+      panNode = ctx.createStereoPanner();
+      panNode.pan.value = pan;
+      panNode.connect(destNode);
+      hitDest = panNode;
+    }
+
+    let filterNode: BiquadFilterNode | null = null;
+    if (drumsParams.tone < 0.96) {
+      filterNode = ctx.createBiquadFilter();
+      filterNode.type = 'lowpass';
+      filterNode.frequency.value = 1800 + Math.pow(drumsParams.tone, 1.8) * 18200;
+      filterNode.Q.value = 0.65;
+      filterNode.connect(hitDest);
+      hitDest = filterNode;
+    }
+
+    let shaperNode: WaveShaperNode | null = null;
+    if (drumsParams.punch > 0.05) {
+      shaperNode = ctx.createWaveShaper();
+      shaperNode.curve = this.getDrumPunchCurve(drumsParams.punch);
+      shaperNode.oversample = '2x';
+      shaperNode.connect(hitDest);
+      hitDest = shaperNode;
+    }
+
+    const loaded = findLoadedDrumSample(ctx, kit.id, padIdx);
+    if (!loaded) {
+      void preloadDrumKitSamples(kit.id, ctx);
+      triggerSynthesizedDrumFallback(
+        ctx,
+        hitDest,
+        padDef.role,
+        safeStart,
+        padGain * baseGain * velNorm * 0.92,
+        tuneSemis,
+        decay
+      );
+      return;
+    }
+
+    const rate = Math.pow(2, tuneSemis / 12);
+    const src = ctx.createBufferSource();
+    src.buffer = loaded.buffer;
+    src.playbackRate.value = rate;
+
+    const amp = ctx.createGain();
+    const totalLevel = loaded.autoNormGain * baseGain * padGain * velNorm * 0.88;
+    amp.gain.setValueAtTime(totalLevel, safeStart);
+
+    const naturalDur = loaded.buffer.duration / rate;
+    if (decay < 0.98) {
+      const targetDur = Math.max(0.05, Math.min(naturalDur, naturalDur * decay));
+      amp.gain.setValueAtTime(totalLevel, safeStart + targetDur * 0.25);
+      amp.gain.exponentialRampToValueAtTime(0.0005, safeStart + targetDur);
+    }
+
+    src.connect(amp);
+    amp.connect(hitDest);
+
+    // Track Reverb Send on drum hit
+    let reverbSendGain: GainNode | null = null;
+    if (drumsParams.reverb > 0.02 && this.reverbNode) {
+      reverbSendGain = ctx.createGain();
+      const isSnareOrClap = padDef.role === 'snare' || padDef.role === 'clap' || padDef.role === 'crash' || padDef.role === 'ohh';
+      reverbSendGain.gain.value = drumsParams.reverb * (isSnareOrClap ? 0.55 : 0.25);
+      amp.connect(reverbSendGain);
+      reverbSendGain.connect(this.reverbNode);
+    }
+
+    if (padDef.chokeGroup === 'hat' && !padDef.chokeTargets) {
+      const arr = this.activeDrumHatChokes.get(track.id) ?? [];
+      arr.push({ gain: amp, src });
+      this.activeDrumHatChokes.set(track.id, arr);
+    }
+
+    this.activeAudioSources.add(src);
+    src.onended = () => {
+      this.activeAudioSources.delete(src);
+      if (padDef.chokeGroup === 'hat' && !padDef.chokeTargets) {
+        const arr = this.activeDrumHatChokes.get(track.id);
+        if (arr) {
+          const next = arr.filter((entry) => entry.src !== src);
+          if (next.length > 0) this.activeDrumHatChokes.set(track.id, next);
+          else this.activeDrumHatChokes.delete(track.id);
+        }
+      }
+      try {
+        src.disconnect();
+        amp.disconnect();
+        reverbSendGain?.disconnect();
+        shaperNode?.disconnect();
+        filterNode?.disconnect();
+        panNode?.disconnect();
+      } catch {
+        // Ignore cleanup errors
+      }
+    };
+
+    src.start(safeStart);
+    if (decay < 0.98) {
+      const targetDur = Math.max(0.06, naturalDur * decay);
+      src.stop(safeStart + targetDur + 0.02);
+    }
+  }
+
   scheduleMetronomeClick(time: number, accent: boolean): void {
     const ctx = this.ensureContext();
     if (!this.compressor) return;
@@ -794,6 +988,7 @@ class StudioAudioEngine {
       }
     });
     this.activeAudioSources.clear();
+    this.activeDrumHatChokes.clear();
 
     if (includeNativeVst && this.desktopHostConnected) {
       void vstBridge.panicAll();

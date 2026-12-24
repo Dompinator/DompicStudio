@@ -14,6 +14,7 @@ import {
   Sparkles,
   Play,
   Zap,
+  Drum,
 } from 'lucide-react';
 import {
   AudioClip,
@@ -69,6 +70,7 @@ interface TrackTimelineSceneProps {
   onSelectClips: (clipIds: string[], primaryTrackId?: string, primaryClipId?: string) => void;
   onAddInstrumentTrack: () => void;
   onAddDompicWaveTrack: () => void;
+  onAddDompicDrumsTrack: () => void;
   onAddSamplerTrack: () => void;
   onAddSoundTrack: () => void;
   onOpenAddVstModal: () => void;
@@ -363,6 +365,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   onSelectClips,
   onAddInstrumentTrack,
   onAddDompicWaveTrack,
+  onAddDompicDrumsTrack,
   onAddSamplerTrack,
   onAddSoundTrack,
   onOpenAddVstModal,
@@ -1313,6 +1316,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
             vstLibrary={vstLibrary}
             onAddInstrument={onAddInstrumentTrack}
             onAddDompicWave={onAddDompicWaveTrack}
+            onAddDompicDrums={onAddDompicDrumsTrack}
             onAddSamplerTrack={onAddSamplerTrack}
             onAddSoundTrack={onAddSoundTrack}
             onOpenAddVstModal={onOpenAddVstModal}
@@ -1469,6 +1473,10 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                       >
                         <Waves className="w-3.5 h-3.5 text-[#EF4444]" />
                       </button>
+                    ) : track.kind === 'dompicdrums' ? (
+                      <div className="w-5 h-5 flex items-center justify-center" title="DompicDrums">
+                        <Drum className="w-3.5 h-3.5 text-[#F97316]" />
+                      </div>
                     ) : track.kind === 'sampler' ? (
                       <div className="w-5 h-5 flex items-center justify-center">
                         <LayoutGrid className="w-3.5 h-3.5 text-[#A76FF0]" />
@@ -2123,7 +2131,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                                     width: widthPx,
                                   }}
                                 >
-                                  {renderClipNotesPreview(clip, track.kind === 'sampler')}
+                                  {renderClipNotesPreview(clip, track.kind === 'sampler' || track.kind === 'dompicdrums')}
                                 </div>
                               );
                             })}
@@ -2309,7 +2317,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                           </div>
 
                           {renderLoopDividers(clip)}
-                          {renderClipNotesPreview(clip, track.kind === 'sampler')}
+                          {renderClipNotesPreview(clip, track.kind === 'sampler' || track.kind === 'dompicdrums')}
 
                           {looped && (
                             <div
