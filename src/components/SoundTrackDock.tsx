@@ -7,8 +7,9 @@ import {
   Trash2,
   AudioWaveform,
   RefreshCw,
+  Wand2,
 } from 'lucide-react';
-import { AudioClip, Track } from '../types/daw';
+import { AudioClip, Track, TrackAutoTuneConfig } from '../types/daw';
 import {
   ExplorerAudioItem,
   formatAudioDuration,
@@ -16,6 +17,7 @@ import {
   registerAudioBlob,
 } from '../audio/audioStore';
 import { audioEngine } from '../audio/audioEngine';
+import { NOTE_NAMES, POPULAR_SCALES, ScaleId } from '../utils/music';
 
 interface SoundTrackDockProps {
   track: Track;
@@ -23,6 +25,7 @@ interface SoundTrackDockProps {
   playheadBeat: number;
   onAddRecordedClip: (trackId: string, item: ExplorerAudioItem, startBeat: number) => void;
   onDeleteAudioClip: (trackId: string, clipId: string) => void;
+  onUpdateAutoTune?: (trackId: string, patch: Partial<TrackAutoTuneConfig>) => void;
 }
 
 export const SoundTrackDock: React.FC<SoundTrackDockProps> = ({
@@ -30,6 +33,7 @@ export const SoundTrackDock: React.FC<SoundTrackDockProps> = ({
   playheadBeat,
   onAddRecordedClip,
   onDeleteAudioClip,
+  onUpdateAutoTune,
 }) => {
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
@@ -354,6 +358,121 @@ export const SoundTrackDock: React.FC<SoundTrackDockProps> = ({
           {error}
         </div>
       )}
+
+      {/* AutoTune (Key-Quantized Pitch Correction) */}
+      {(() => {
+        const at: TrackAutoTuneConfig = track.autoTune ?? {
+          enabled: false,
+          root: null,
+          scaleId: null,
+          retuneSpeed: 0.75,
+        };
+        const hasKey = at.root !== null && at.scaleId !== null;
+        return (
+          <div className="px-3.5 py-2.5 rounded-md bg-[#13161C] border border-[#2B303A] flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!onUpdateAutoTune) return;
+                  if (!at.enabled && !hasKey) {
+                    onUpdateAutoTune(track.id, { enabled: true, root: 0, scaleId: 'major' });
+                    return;
+                  }
+                  onUpdateAutoTune(track.id, { enabled: !at.enabled });
+                }}
+                className={`h-7 px-2.5 rounded-md text-[11px] font-semibold border flex items-center gap-1.5 transition-colors shrink-0 ${
+                  at.enabled
+                    ? 'bg-gradient-to-r from-[#E86BB8] to-[#A76FF0] border-[#D88CE8] text-white shadow-[0_0_10px_rgba(167,111,240,0.35)]'
+                    : 'bg-[#1D2129] border-[#2E3440] text-[#C5CBD6] hover:text-[#ECEEF2]'
+                }`}
+                aria-pressed={at.enabled}
+                title="Toggle AutoTune pitch correction for this Sound Track"
+              >
+                <Wand2 className="w-3.5 h-3.5" />
+                <span>AutoTune {at.enabled ? 'ON' : 'OFF'}</span>
+              </button>
+              <span className="text-[11px] text-[#8E96A4] hidden sm:inline">
+                Key-locked pitch correction
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={at.root === null ? '' : String(at.root)}
+                onChange={(e) => {
+                  if (!onUpdateAutoTune) return;
+                  const val = e.target.value;
+                  if (val === '') {
+                    onUpdateAutoTune(track.id, { root: null, enabled: false });
+                  } else {
+                    onUpdateAutoTune(track.id, {
+                      root: Number(val),
+                      scaleId: at.scaleId ?? 'major',
+                      enabled: true,
+                    });
+                  }
+                }}
+                className="h-7 bg-[#111317] border border-[#2B303A] rounded px-2 text-[11px] text-[#ECEEF2] font-mono focus:outline-none focus:border-[#A76FF0]"
+                aria-label="AutoTune root key"
+              >
+                <option value="">Key…</option>
+                {NOTE_NAMES.map((name, idx) => (
+                  <option key={name} value={idx}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={at.scaleId ?? ''}
+                onChange={(e) => {
+                  if (!onUpdateAutoTune) return;
+                  const val = e.target.value as ScaleId | '';
+                  if (val === '') {
+                    onUpdateAutoTune(track.id, { scaleId: null, enabled: false });
+                  } else {
+                    onUpdateAutoTune(track.id, {
+                      scaleId: val,
+                      root: at.root ?? 0,
+                      enabled: true,
+                    });
+                  }
+                }}
+                className="h-7 bg-[#111317] border border-[#2B303A] rounded px-2 text-[11px] text-[#ECEEF2] focus:outline-none focus:border-[#A76FF0] max-w-[160px]"
+                aria-label="AutoTune scale"
+              >
+                <option value="">Scale…</option>
+                {POPULAR_SCALES.map((scale) => (
+                  <option key={scale.id} value={scale.id}>
+                    {scale.name}
+                  </option>
+                ))}
+              </select>
+
+              <div className="flex items-center gap-1.5 pl-1">
+                <span className="text-[10.5px] text-[#8E96A4] whitespace-nowrap">Retune</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={at.retuneSpeed}
+                  onChange={(e) =>
+                    onUpdateAutoTune?.(track.id, { retuneSpeed: Number(e.target.value) })
+                  }
+                  className="studio-slider w-20"
+                  aria-label="AutoTune retune speed"
+                  title={`Retune Speed: ${Math.round(at.retuneSpeed * 100)}% (Natural ↔ Hard)`}
+                />
+                <span className="text-[10.5px] font-mono text-[#C5CBD6] tabular-nums w-8 text-right">
+                  {Math.round(at.retuneSpeed * 100)}%
+                </span>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Clips on this Sound Track */}
       <div className="space-y-1.5">

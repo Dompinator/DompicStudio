@@ -1,5 +1,6 @@
 import { Mp3Encoder } from '@breezystack/lamejs';
 import { getDecodedAudioBuffer, preloadAudioAssetForContext } from '../audio/audioStore';
+import { getAutoTunedBuffer } from '../audio/autoTune';
 import { DompicWaveFxBus, spawnDompicWaveVoice } from '../audio/dompicWaveEngine';
 import { spawnInstrumentVoice } from '../audio/instruments';
 import { preloadProjectInstrumentSamples } from '../audio/realSamples';
@@ -490,8 +491,10 @@ export async function exportProjectToAudioFile(
         const patternLen = Math.max(0.25, clip.lengthBeats);
         for (let repOffset = 0; repOffset < totalClipBeats - 0.001; repOffset += patternLen) {
           for (const note of clip.notes) {
-            if (note.startBeat >= patternLen - 0.001) continue;
-            const relStart = repOffset + note.startBeat;
+            const noteEnd = note.startBeat + note.durationBeats;
+            if (noteEnd <= 0.001 || note.startBeat >= patternLen - 0.001) continue;
+            const clippedStart = Math.max(0, note.startBeat);
+            const relStart = repOffset + clippedStart;
             if (relStart >= totalClipBeats - 0.001) continue;
             const padIdx = note.pitch - SAMPLER_BASE_PITCH;
             const pad = track.samplerPads?.[padIdx];
@@ -549,8 +552,10 @@ export async function exportProjectToAudioFile(
         const patternLen = Math.max(0.25, clip.lengthBeats);
         for (let repOffset = 0; repOffset < totalClipBeats - 0.001; repOffset += patternLen) {
           for (const note of clip.notes) {
-            if (note.startBeat >= patternLen - 0.001) continue;
-            const relStart = repOffset + note.startBeat;
+            const noteEnd = note.startBeat + note.durationBeats;
+            if (noteEnd <= 0.001 || note.startBeat >= patternLen - 0.001) continue;
+            const clippedStart = Math.max(0, note.startBeat);
+            const relStart = repOffset + clippedStart;
             if (relStart >= totalClipBeats - 0.001) continue;
             const padIdx = note.pitch - SAMPLER_BASE_PITCH;
             if (padIdx < 0 || padIdx >= 16) continue;
@@ -679,12 +684,16 @@ export async function exportProjectToAudioFile(
         const patternLen = Math.max(0.25, clip.lengthBeats);
         for (let repOffset = 0; repOffset < totalClipBeats - 0.001; repOffset += patternLen) {
           for (const note of clip.notes) {
-            if (note.startBeat >= patternLen - 0.001) continue;
-            const relStart = repOffset + note.startBeat;
+            const noteEnd = note.startBeat + note.durationBeats;
+            if (noteEnd <= 0.001 || note.startBeat >= patternLen - 0.001) continue;
+            const clippedStart = Math.max(0, note.startBeat);
+            const clippedEnd = Math.min(patternLen, noteEnd);
+            const relStart = repOffset + clippedStart;
             if (relStart >= totalClipBeats - 0.001) continue;
             const startTime = Math.max(0, (clip.startBeat + relStart) * secPerBeat);
-            const maxDurBeats = Math.min(patternLen - note.startBeat, totalClipBeats - relStart);
-            const durSec = Math.max(0.05, Math.min(note.durationBeats, maxDurBeats) * secPerBeat);
+            const maxDurBeats = Math.min(clippedEnd - clippedStart, totalClipBeats - relStart);
+            if (maxDurBeats <= 0.005) continue;
+            const durSec = Math.max(0.05, maxDurBeats * secPerBeat);
             if (note.slide) {
               pendingSlides.push({ pitch: note.pitch, startTime, durSec });
               continue;
@@ -733,12 +742,16 @@ export async function exportProjectToAudioFile(
         const patternLen = Math.max(0.25, clip.lengthBeats);
         for (let repOffset = 0; repOffset < totalClipBeats - 0.001; repOffset += patternLen) {
           for (const note of clip.notes) {
-            if (note.startBeat >= patternLen - 0.001) continue;
-            const relStart = repOffset + note.startBeat;
+            const noteEnd = note.startBeat + note.durationBeats;
+            if (noteEnd <= 0.001 || note.startBeat >= patternLen - 0.001) continue;
+            const clippedStart = Math.max(0, note.startBeat);
+            const clippedEnd = Math.min(patternLen, noteEnd);
+            const relStart = repOffset + clippedStart;
             if (relStart >= totalClipBeats - 0.001) continue;
             const startTime = Math.max(0, (clip.startBeat + relStart) * secPerBeat);
-            const maxDurBeats = Math.min(patternLen - note.startBeat, totalClipBeats - relStart);
-            const durSec = Math.max(0.05, Math.min(note.durationBeats, maxDurBeats) * secPerBeat);
+            const maxDurBeats = Math.min(clippedEnd - clippedStart, totalClipBeats - relStart);
+            if (maxDurBeats <= 0.005) continue;
+            const durSec = Math.max(0.05, maxDurBeats * secPerBeat);
             if (note.slide) {
               pendingSlides.push({ pitch: note.pitch, startTime, durSec });
               continue;
@@ -791,8 +804,12 @@ export async function exportProjectToAudioFile(
       const totalClipDurSec = Math.max(0.05, aClip.lengthBeats * secPerBeat);
       const playDurSec = Math.min(totalClipDurSec, (buffer.duration - safeOffset) / speed);
       if (playDurSec <= 0.01) continue;
+      const processedBuffer =
+        track.autoTune?.enabled && track.autoTune.root !== null && track.autoTune.scaleId !== null
+          ? getAutoTunedBuffer(buffer, aClip.audioAssetId, track.autoTune, offline)
+          : buffer;
       const src = offline.createBufferSource();
-      src.buffer = buffer;
+      src.buffer = processedBuffer;
       src.playbackRate.value = speed;
       if (transposeSemis !== 0) {
         src.detune.value = transposeSemis * 100;

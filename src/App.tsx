@@ -18,6 +18,7 @@ import {
   TRACK_COLORS,
   TRACK_FX_CATALOG,
   Track,
+  TrackAutoTuneConfig,
   TrackFxId,
   TrackFxParams,
   VstPluginRef,
@@ -223,7 +224,12 @@ export default function App() {
   const selectedTrackIdsRef = useRef<Set<string>>(selectedTrackIds);
   selectedTrackIdsRef.current = selectedTrackIds;
   const lastSelectedTrackAnchorRef = useRef<string | null>(null);
-  const clipboardClipsRef = useRef<Array<{ trackId: string; clip: MidiClip }>>([]);
+  const clipboardClipsRef = useRef<
+    Array<
+      | { kind: 'midi'; trackId: string; clip: MidiClip }
+      | { kind: 'audio'; trackId: string; clip: AudioClip }
+    >
+  >([]);
   const undoStackRef = useRef<string[]>([]);
   const redoStackRef = useRef<string[]>([]);
   const lastCommittedTracksRef = useRef<string>('');
@@ -1135,8 +1141,11 @@ export default function App() {
             const patternLen = Math.max(0.25, clip.lengthBeats);
             for (let repOffset = 0; repOffset < totalClipBeats - 0.001; repOffset += patternLen) {
               for (const note of clip.notes) {
-                if (note.startBeat >= patternLen - 0.001) continue;
-                const relStart = repOffset + note.startBeat;
+                const noteEnd = note.startBeat + note.durationBeats;
+                if (noteEnd <= 0.001 || note.startBeat >= patternLen - 0.001) continue;
+                const clippedStart = Math.max(0, note.startBeat);
+                const clippedEnd = Math.min(patternLen, noteEnd);
+                const relStart = repOffset + clippedStart;
                 if (relStart >= totalClipBeats - 0.001) continue;
                 const noteStart = clip.startBeat + relStart;
                 if (noteStart > s.lastScheduledBeat && noteStart <= windowEndBeat && noteStart < loopEnd) {
@@ -1144,8 +1153,8 @@ export default function App() {
                   if (firedKeys.has(dedupKey)) continue;
                   firedKeys.add(dedupKey);
                   const scheduleTime = s.anchorTime + (noteStart - s.anchorBeat) * secPerBeat;
-                  const maxDurBeats = Math.min(patternLen - note.startBeat, totalClipBeats - relStart);
-                  const clippedDurBeats = Math.min(note.durationBeats, Math.max(0.05, maxDurBeats));
+                  const maxDurBeats = Math.min(clippedEnd - clippedStart, totalClipBeats - relStart);
+                  const clippedDurBeats = Math.max(0.05, maxDurBeats);
                   if (note.slide) {
                     slideToPlay.push({
                       pitch: note.pitch,
@@ -1833,6 +1842,28 @@ export default function App() {
     }));
   }, []);
 
+  const handleUpdateTrackAutoTune = useCallback(
+    (trackId: string, patch: Partial<TrackAutoTuneConfig>) => {
+      setState((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) => {
+          if (t.id !== trackId) return t;
+          const current: TrackAutoTuneConfig = t.autoTune ?? {
+            enabled: false,
+            root: null,
+            scaleId: null,
+            retuneSpeed: 0.75,
+          };
+          return {
+            ...t,
+            autoTune: { ...current, ...patch },
+          };
+        }),
+      }));
+    },
+    []
+  );
+
   const handleMoveMultipleAudioClips = useCallback(
     (moves: Array<{ trackId: string; clipId: string; newStartBeat: number }>) => {
       if (moves.length === 0) return;
@@ -2473,6 +2504,7 @@ export default function App() {
 
   const handleResizeClip = useCallback(
     (trackId: string, clipId: string, newStartBeat: number, newLengthBeats: number, clearLoop = false) => {
+      const safeStart = Math.max(0, newStartBeat);
       const safeLen = Math.max(MIN_CLIP_BEATS, newLengthBeats);
       setState((prev) => ({
         ...prev,
@@ -2483,6 +2515,11 @@ export default function App() {
                 ...t,
                 clips: t.clips.map((c) => {
                   if (c.id !== clipId) return c;
+                  const startDelta = safeStart - c.startBeat;
+                  const shiftedNotes =
+                    Math.abs(startDelta) > 0.0001
+                      ? c.notes.map((n) => ({ ...n, startBeat: n.startBeat - startDelta }))
+                      : c.notes;
                   const nextLoopBeats = clearLoop
                     ? undefined
                     : c.loopBeats !== undefined && c.loopBeats > safeLen
@@ -2490,9 +2527,10 @@ export default function App() {
                     : undefined;
                   return {
                     ...c,
-                    startBeat: Math.max(0, newStartBeat),
+                    startBeat: safeStart,
                     lengthBeats: safeLen,
                     loopBeats: nextLoopBeats,
+                    notes: shiftedNotes,
                   };
                 }),
               }
@@ -2544,7 +2582,13 @@ export default function App() {
             clips: t.clips.map((c) => {
               const u = byClipId.get(c.id);
               if (!u) return c;
+              const safeStart = Math.max(0, u.newStartBeat);
               const safeLen = Math.max(MIN_CLIP_BEATS, u.newLengthBeats);
+              const startDelta = safeStart - c.startBeat;
+              const shiftedNotes =
+                Math.abs(startDelta) > 0.0001
+                  ? c.notes.map((n) => ({ ...n, startBeat: n.startBeat - startDelta }))
+                  : c.notes;
               const nextLoopBeats = u.clearLoop
                 ? undefined
                 : c.loopBeats !== undefined && c.loopBeats > safeLen
@@ -2552,9 +2596,10 @@ export default function App() {
                 : undefined;
               return {
                 ...c,
-                startBeat: Math.max(0, u.newStartBeat),
+                startBeat: safeStart,
                 lengthBeats: safeLen,
                 loopBeats: nextLoopBeats,
+                notes: shiftedNotes,
               };
             }),
           };
@@ -2653,16 +2698,29 @@ export default function App() {
     }
     if (ids.size === 0) return;
 
-    const copied: Array<{ trackId: string; clip: MidiClip }> = [];
+    const copied: Array<
+      | { kind: 'midi'; trackId: string; clip: MidiClip }
+      | { kind: 'audio'; trackId: string; clip: AudioClip }
+    > = [];
     for (const track of current.tracks) {
       for (const clip of track.clips) {
         if (ids.has(clip.id)) {
           copied.push({
+            kind: 'midi',
             trackId: track.id,
             clip: {
               ...clip,
               notes: clip.notes.map((n) => ({ ...n })),
             },
+          });
+        }
+      }
+      for (const aClip of track.audioClips ?? []) {
+        if (ids.has(aClip.id)) {
+          copied.push({
+            kind: 'audio',
+            trackId: track.id,
+            clip: { ...aClip },
           });
         }
       }
@@ -2681,43 +2739,78 @@ export default function App() {
     const pasteBaseBeat = Math.max(0, snapBeat(playheadRef.current, current.snapBeats));
     const selectedTrackObj = current.tracks.find((t) => t.id === current.selectedTrackId);
     const firstMidiTrack = current.tracks.find((t) => t.kind !== 'audio');
+    const firstAudioTrack = current.tracks.find((t) => t.kind === 'audio');
 
-    const additionsByTrack = new Map<string, MidiClip[]>();
+    const midiAdditionsByTrack = new Map<string, MidiClip[]>();
+    const audioAdditionsByTrack = new Map<string, AudioClip[]>();
     const newClipIds: string[] = [];
     let primaryTrackId: string | null = null;
     let primaryClipId: string | null = null;
 
     for (const item of copied) {
-      let targetTrackId = item.trackId;
-      if (copied.length === 1 && selectedTrackObj && selectedTrackObj.kind !== 'audio') {
-        targetTrackId = selectedTrackObj.id;
-      } else {
-        const origTrack = current.tracks.find((t) => t.id === item.trackId);
-        if (!origTrack || origTrack.kind === 'audio') {
-          targetTrackId =
-            selectedTrackObj && selectedTrackObj.kind !== 'audio'
-              ? selectedTrackObj.id
-              : firstMidiTrack?.id ?? '';
+      if (item.kind === 'midi') {
+        let targetTrackId = item.trackId;
+        if (copied.length === 1 && selectedTrackObj && selectedTrackObj.kind !== 'audio') {
+          targetTrackId = selectedTrackObj.id;
+        } else {
+          const origTrack = current.tracks.find((t) => t.id === item.trackId);
+          if (!origTrack || origTrack.kind === 'audio') {
+            targetTrackId =
+              selectedTrackObj && selectedTrackObj.kind !== 'audio'
+                ? selectedTrackObj.id
+                : firstMidiTrack?.id ?? '';
+          }
         }
-      }
-      if (!targetTrackId) continue;
+        if (!targetTrackId) continue;
 
-      const newId = createId('clip');
-      const relOffset = item.clip.startBeat - minStart;
-      const newClip: MidiClip = {
-        ...item.clip,
-        id: newId,
-        trackId: targetTrackId,
-        startBeat: Math.max(0, pasteBaseBeat + relOffset),
-        notes: item.clip.notes.map((n) => ({ ...n, id: createId('n') })),
-      };
-      const list = additionsByTrack.get(targetTrackId) ?? [];
-      list.push(newClip);
-      additionsByTrack.set(targetTrackId, list);
-      newClipIds.push(newId);
-      if (!primaryClipId) {
-        primaryClipId = newId;
-        primaryTrackId = targetTrackId;
+        const newId = createId('clip');
+        const relOffset = item.clip.startBeat - minStart;
+        const newClip: MidiClip = {
+          ...item.clip,
+          id: newId,
+          trackId: targetTrackId,
+          startBeat: Math.max(0, pasteBaseBeat + relOffset),
+          notes: item.clip.notes.map((n) => ({ ...n, id: createId('n') })),
+        };
+        const list = midiAdditionsByTrack.get(targetTrackId) ?? [];
+        list.push(newClip);
+        midiAdditionsByTrack.set(targetTrackId, list);
+        newClipIds.push(newId);
+        if (!primaryClipId) {
+          primaryClipId = newId;
+          primaryTrackId = targetTrackId;
+        }
+      } else {
+        let targetTrackId = item.trackId;
+        if (copied.length === 1 && selectedTrackObj && selectedTrackObj.kind === 'audio') {
+          targetTrackId = selectedTrackObj.id;
+        } else {
+          const origTrack = current.tracks.find((t) => t.id === item.trackId);
+          if (!origTrack || origTrack.kind !== 'audio') {
+            targetTrackId =
+              selectedTrackObj && selectedTrackObj.kind === 'audio'
+                ? selectedTrackObj.id
+                : firstAudioTrack?.id ?? '';
+          }
+        }
+        if (!targetTrackId) continue;
+
+        const newId = createId('aclip');
+        const relOffset = item.clip.startBeat - minStart;
+        const newAudioClip: AudioClip = {
+          ...item.clip,
+          id: newId,
+          trackId: targetTrackId,
+          startBeat: Math.max(0, pasteBaseBeat + relOffset),
+        };
+        const list = audioAdditionsByTrack.get(targetTrackId) ?? [];
+        list.push(newAudioClip);
+        audioAdditionsByTrack.set(targetTrackId, list);
+        newClipIds.push(newId);
+        if (!primaryClipId) {
+          primaryClipId = newId;
+          primaryTrackId = targetTrackId;
+        }
       }
     }
 
@@ -2726,8 +2819,14 @@ export default function App() {
     setState((prev) => ({
       ...prev,
       tracks: prev.tracks.map((t) => {
-        const added = additionsByTrack.get(t.id);
-        return added ? { ...t, clips: [...t.clips, ...added] } : t;
+        const addedMidi = midiAdditionsByTrack.get(t.id);
+        const addedAudio = audioAdditionsByTrack.get(t.id);
+        if (!addedMidi && !addedAudio) return t;
+        return {
+          ...t,
+          ...(addedMidi ? { clips: [...t.clips, ...addedMidi] } : {}),
+          ...(addedAudio ? { audioClips: [...(t.audioClips ?? []), ...addedAudio] } : {}),
+        };
       }),
       selectedTrackId: primaryTrackId ?? prev.selectedTrackId,
       selectedClipId: primaryClipId ?? prev.selectedClipId,
@@ -2742,40 +2841,72 @@ export default function App() {
     }
     if (ids.size === 0) return;
 
-    const chosen: Array<{ trackId: string; clip: MidiClip }> = [];
+    const chosen: Array<
+      | { kind: 'midi'; trackId: string; clip: MidiClip }
+      | { kind: 'audio'; trackId: string; clip: AudioClip }
+    > = [];
     for (const track of current.tracks) {
       for (const clip of track.clips) {
         if (ids.has(clip.id)) {
-          chosen.push({ trackId: track.id, clip });
+          chosen.push({ kind: 'midi', trackId: track.id, clip });
+        }
+      }
+      for (const aClip of track.audioClips ?? []) {
+        if (ids.has(aClip.id)) {
+          chosen.push({ kind: 'audio', trackId: track.id, clip: aClip });
         }
       }
     }
     if (chosen.length === 0) return;
 
     const minStart = Math.min(...chosen.map((item) => item.clip.startBeat));
-    const maxEnd = Math.max(...chosen.map((item) => item.clip.startBeat + getClipTotalBeats(item.clip)));
+    const maxEnd = Math.max(
+      ...chosen.map((item) =>
+        item.kind === 'midi'
+          ? item.clip.startBeat + getClipTotalBeats(item.clip)
+          : item.clip.startBeat + item.clip.lengthBeats
+      )
+    );
     const shift = Math.max(current.snapBeats, maxEnd - minStart);
 
-    const additionsByTrack = new Map<string, MidiClip[]>();
+    const midiAdditionsByTrack = new Map<string, MidiClip[]>();
+    const audioAdditionsByTrack = new Map<string, AudioClip[]>();
     const newClipIds: string[] = [];
     let primaryTrackId: string | null = null;
     let primaryClipId: string | null = null;
 
     for (const item of chosen) {
-      const newId = createId('clip');
-      const dup: MidiClip = {
-        ...item.clip,
-        id: newId,
-        startBeat: Math.max(0, item.clip.startBeat + shift),
-        notes: item.clip.notes.map((n) => ({ ...n, id: createId('n') })),
-      };
-      const list = additionsByTrack.get(item.trackId) ?? [];
-      list.push(dup);
-      additionsByTrack.set(item.trackId, list);
-      newClipIds.push(newId);
-      if (!primaryClipId) {
-        primaryClipId = newId;
-        primaryTrackId = item.trackId;
+      if (item.kind === 'midi') {
+        const newId = createId('clip');
+        const dup: MidiClip = {
+          ...item.clip,
+          id: newId,
+          startBeat: Math.max(0, item.clip.startBeat + shift),
+          notes: item.clip.notes.map((n) => ({ ...n, id: createId('n') })),
+        };
+        const list = midiAdditionsByTrack.get(item.trackId) ?? [];
+        list.push(dup);
+        midiAdditionsByTrack.set(item.trackId, list);
+        newClipIds.push(newId);
+        if (!primaryClipId) {
+          primaryClipId = newId;
+          primaryTrackId = item.trackId;
+        }
+      } else {
+        const newId = createId('aclip');
+        const dup: AudioClip = {
+          ...item.clip,
+          id: newId,
+          startBeat: Math.max(0, item.clip.startBeat + shift),
+        };
+        const list = audioAdditionsByTrack.get(item.trackId) ?? [];
+        list.push(dup);
+        audioAdditionsByTrack.set(item.trackId, list);
+        newClipIds.push(newId);
+        if (!primaryClipId) {
+          primaryClipId = newId;
+          primaryTrackId = item.trackId;
+        }
       }
     }
 
@@ -2783,8 +2914,14 @@ export default function App() {
     setState((prev) => ({
       ...prev,
       tracks: prev.tracks.map((t) => {
-        const added = additionsByTrack.get(t.id);
-        return added ? { ...t, clips: [...t.clips, ...added] } : t;
+        const addedMidi = midiAdditionsByTrack.get(t.id);
+        const addedAudio = audioAdditionsByTrack.get(t.id);
+        if (!addedMidi && !addedAudio) return t;
+        return {
+          ...t,
+          ...(addedMidi ? { clips: [...t.clips, ...addedMidi] } : {}),
+          ...(addedAudio ? { audioClips: [...(t.audioClips ?? []), ...addedAudio] } : {}),
+        };
       }),
       selectedTrackId: primaryTrackId ?? prev.selectedTrackId,
       selectedClipId: primaryClipId ?? prev.selectedClipId,
@@ -3991,6 +4128,8 @@ export default function App() {
           onUpdateAudioClip={handleUpdateAudioClip}
           onUpdateMultipleAudioClips={handleUpdateMultipleAudioClips}
           onDeleteAudioClip={handleDeleteAudioClip}
+          onCopySelectedClips={handleCopySelectedClips}
+          onDuplicateSelectedClips={handleDuplicateSelectedClips}
           onSeekBeat={handleSeekBeat}
           vstLoadStates={vstLoadStates}
           onOpenVstWindow={(trackId) => void handleOpenVstWindow(trackId)}
@@ -4172,6 +4311,7 @@ export default function App() {
                     handleDropAudioItem(trackId, item, startBeat)
                   }
                   onDeleteAudioClip={handleDeleteAudioClip}
+                  onUpdateAutoTune={handleUpdateTrackAutoTune}
                 />
               ) : selectedTrack?.kind === 'sampler' ? (
                 <SamplerDock

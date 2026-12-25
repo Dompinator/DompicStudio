@@ -120,8 +120,8 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
   const [lastDurationBeats, setLastDurationBeats] = useState(0.5);
   const [slideMode, setSlideMode] = useState(false);
   const [scaleSnapEnabled, setScaleSnapEnabled] = useState(false);
-  const [scaleRoot, setScaleRoot] = useState(0); // C
-  const [scaleId, setScaleId] = useState<ScaleId>('minor');
+  const [scaleRoot, setScaleRoot] = useState<number | null>(null);
+  const [scaleId, setScaleId] = useState<ScaleId | null>(null);
   const [scaleMenuAnchor, setScaleMenuAnchor] = useState<{
     left: number;
     top: number;
@@ -287,7 +287,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
                 Math.min(maxPitchBound, it.origPitch + appliedPitchDelta)
               );
               const nextPitch =
-                !isPadGrid && scaleSnapEnabled
+                !isPadGrid && scaleSnapEnabled && scaleRoot !== null && scaleId !== null
                   ? snapPitchToScale(rawTargetPitch, scaleRoot, scaleId, minPitchBound, maxPitchBound, preferDir)
                   : rawTargetPitch;
               return {
@@ -303,7 +303,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
           const rawPitch = Math.max(minPitchBound, Math.min(maxPitchBound, dragState.origPitch + deltaSemis));
           const preferDir: -1 | 1 = deltaSemis < 0 ? -1 : 1;
           const nextPitch =
-            !isPadGrid && scaleSnapEnabled
+            !isPadGrid && scaleSnapEnabled && scaleRoot !== null && scaleId !== null
               ? snapPitchToScale(rawPitch, scaleRoot, scaleId, minPitchBound, maxPitchBound, preferDir)
               : rawPitch;
           const nextStart = Math.max(
@@ -550,7 +550,14 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
         }
 
         // Step through key notes cleanly when Key Snap is active on Shift+ArrowUp/Down
-        if (!isPadGrid && scaleSnapEnabled && !isMod && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+        if (
+          !isPadGrid &&
+          scaleSnapEnabled &&
+          scaleRoot !== null &&
+          scaleId !== null &&
+          !isMod &&
+          (e.key === 'ArrowUp' || e.key === 'ArrowDown')
+        ) {
           const dir: -1 | 1 = e.key === 'ArrowUp' ? 1 : -1;
           const updates = chosen.map((n) => ({
             id: n.id,
@@ -761,8 +768,11 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
 
   const subdivisions = Math.max(1, Math.round(clip.lengthBeats / snapBeats));
 
-  const activeScaleDef = getScaleDef(scaleId);
-  const activeKeyLabel = `${NOTE_NAMES[scaleRoot]} ${activeScaleDef.shortName}`;
+  const hasSelectedKey = scaleRoot !== null && scaleId !== null;
+  const isScaleActive = scaleSnapEnabled && hasSelectedKey;
+  const activeScaleDef = scaleId !== null ? getScaleDef(scaleId) : null;
+  const activeKeyLabel =
+    hasSelectedKey && activeScaleDef ? `${NOTE_NAMES[scaleRoot]} ${activeScaleDef.shortName}` : 'Key';
 
   const handleGridClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (justDraggedRef.current) return;
@@ -776,7 +786,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
     const rowIdx = Math.max(0, Math.min(pitches.length - 1, Math.floor(y / rowHeight)));
     const rawPitch = pitches[rowIdx];
     const pitch =
-      !isPadGrid && scaleSnapEnabled
+      !isPadGrid && isScaleActive && scaleRoot !== null && scaleId !== null
         ? snapPitchToScale(rawPitch, scaleRoot, scaleId, minPitchBound, maxPitchBound)
         : rawPitch;
 
@@ -893,7 +903,18 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
                   ref={scaleBtnRef}
                   data-tutorial="midi-key-btn"
                   type="button"
-                  onClick={() => setScaleSnapEnabled((prev) => !prev)}
+                  onClick={(e) => {
+                    if (!hasSelectedKey) {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      setScaleMenuAnchor({
+                        left: Math.min(window.innerWidth - 324, Math.max(8, rect.left)),
+                        top: rect.top,
+                        bottom: rect.bottom,
+                      });
+                      return;
+                    }
+                    setScaleSnapEnabled((prev) => !prev);
+                  }}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -909,17 +930,19 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
                     });
                   }}
                   className={`h-6 px-2 rounded border flex items-center gap-1.5 text-[11px] transition-colors shrink-0 whitespace-nowrap ${
-                    scaleSnapEnabled
+                    isScaleActive
                       ? 'bg-[#4E8CC7] border-[#6BA6DF] text-[#0D1117] font-semibold shadow-[0_0_8px_rgba(78,140,199,0.4)]'
                       : 'bg-[#1E222A] border-[#2B303A] text-[#C5CBD6] hover:text-[#ECEEF2]'
                   }`}
                   title={
-                    scaleSnapEnabled
-                      ? `Key Snap ON (${NOTE_NAMES[scaleRoot]} ${activeScaleDef.name}) — Left-click to turn off · Right-click to choose Key & Scale`
-                      : `Key Snap OFF (${NOTE_NAMES[scaleRoot]} ${activeScaleDef.name}) — Left-click to activate · Right-click to choose Key & Scale`
+                    isScaleActive && activeScaleDef
+                      ? `Key Snap ON (${NOTE_NAMES[scaleRoot!]} ${activeScaleDef.name}) — Left-click to turn off · Right-click to choose Key & Scale`
+                      : hasSelectedKey && activeScaleDef
+                      ? `Key Snap OFF (${NOTE_NAMES[scaleRoot!]} ${activeScaleDef.name}) — Left-click to activate · Right-click to choose Key & Scale`
+                      : 'No key selected — Click or right-click to choose a Key & Scale'
                   }
                   aria-label="Toggle Scale Key Snap"
-                  aria-pressed={scaleSnapEnabled}
+                  aria-pressed={isScaleActive}
                 >
                   <Music className="w-3.5 h-3.5 shrink-0" />
                   <span className="font-mono">{activeKeyLabel}</span>
@@ -1104,8 +1127,12 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
 
               const black = isBlackKey(pitch);
               const isC = pitch % 12 === 0;
-              const inScale = scaleSnapEnabled ? isPitchInScale(pitch, scaleRoot, scaleId) : true;
-              const isRoot = scaleSnapEnabled && isPitchScaleRoot(pitch, scaleRoot);
+              const inScale =
+                isScaleActive && scaleRoot !== null && scaleId !== null
+                  ? isPitchInScale(pitch, scaleRoot, scaleId)
+                  : true;
+              const isRoot =
+                isScaleActive && scaleRoot !== null && isPitchScaleRoot(pitch, scaleRoot);
               return (
                 <button
                   key={pitch}
@@ -1128,12 +1155,12 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
                   }}
                   className={`w-full px-1.5 flex items-center justify-between text-[10px] font-mono border-b border-[#232730] transition-colors ${
                     black
-                      ? scaleSnapEnabled && !inScale
+                      ? isScaleActive && !inScale
                         ? 'bg-[#111318] text-[#4C5361] hover:bg-[#1D2129]'
                         : 'bg-[#1D2129] text-[#7D8594] hover:bg-[#292F3B]'
                       : isC
                       ? 'bg-[#E3E6EC] text-[#111317] font-semibold hover:bg-[#E88D3F]'
-                      : scaleSnapEnabled && !inScale
+                      : isScaleActive && !inScale
                       ? 'bg-[#949AA6] text-[#2B303A] hover:bg-[#E88D3F]'
                       : 'bg-[#CBD0DA] text-[#2B303A] hover:bg-[#E88D3F]'
                   }`}
@@ -1143,14 +1170,14 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
                     className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                       isRoot
                         ? 'bg-[#4E8CC7]'
-                        : scaleSnapEnabled && inScale
+                        : isScaleActive && inScale
                         ? black
                           ? 'bg-[#6BA6DF]/70'
                           : 'bg-[#3B6FA3]/55'
                         : 'opacity-0'
                     }`}
                   />
-                  <span>{isC ? midiToNoteName(pitch) : isRoot ? NOTE_NAMES[scaleRoot] : ''}</span>
+                  <span>{isC ? midiToNoteName(pitch) : isRoot && scaleRoot !== null ? NOTE_NAMES[scaleRoot] : ''}</span>
                 </button>
               );
             })}
@@ -1222,7 +1249,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
             >
               {pitches.map((pitch, idx) => {
                 const black = isPadGrid ? idx % 2 === 1 : isBlackKey(pitch);
-                if (!isPadGrid && scaleSnapEnabled) {
+                if (!isPadGrid && isScaleActive && scaleRoot !== null && scaleId !== null) {
                   const inScale = isPitchInScale(pitch, scaleRoot, scaleId);
                   const isRoot = isPitchScaleRoot(pitch, scaleRoot);
                   return (
@@ -1275,9 +1302,12 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
               {clip.notes.map((note) => {
                 const rowIdx = pitchToRowIdx(note.pitch);
                 if (rowIdx < 0 || rowIdx >= pitches.length) return null;
+                const visStart = Math.max(0, note.startBeat);
+                const visEnd = Math.min(clip.lengthBeats, note.startBeat + note.durationBeats);
+                if (visEnd <= visStart + 0.001) return null;
                 const isSelected = selectedNoteIds.has(note.id);
-                const left = note.startBeat * BEAT_WIDTH_PX;
-                const width = Math.max(20, note.durationBeats * BEAT_WIDTH_PX);
+                const left = visStart * BEAT_WIDTH_PX;
+                const width = Math.max(12, (visEnd - visStart) * BEAT_WIDTH_PX);
                 const top = rowIdx * rowHeight;
 
                 const drumPadDef =
@@ -1481,17 +1511,34 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
               <Music className="w-3.5 h-3.5 text-[#5D9EE0]" />
               <span>Scale Highlight &amp; Snap</span>
             </div>
-            <button
-              type="button"
-              onClick={() => setScaleSnapEnabled((prev) => !prev)}
-              className={`h-5 px-2 rounded text-[10px] font-semibold transition-colors ${
-                scaleSnapEnabled
-                  ? 'bg-[#4E8CC7] text-[#0D1117]'
-                  : 'bg-[#232833] text-[#9BA3B1] hover:text-[#ECEEF2]'
-              }`}
-            >
-              {scaleSnapEnabled ? 'Active' : 'Off'}
-            </button>
+            <div className="flex items-center gap-1">
+              {hasSelectedKey && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScaleRoot(null);
+                    setScaleId(null);
+                    setScaleSnapEnabled(false);
+                  }}
+                  className="h-5 px-1.5 rounded text-[10px] font-medium bg-[#1E222A] text-[#9BA3B1] hover:text-[#FCA5A5] transition-colors"
+                  title="Clear selected key"
+                >
+                  Clear
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={!hasSelectedKey}
+                onClick={() => setScaleSnapEnabled((prev) => !prev)}
+                className={`h-5 px-2 rounded text-[10px] font-semibold transition-colors disabled:opacity-40 ${
+                  isScaleActive
+                    ? 'bg-[#4E8CC7] text-[#0D1117]'
+                    : 'bg-[#232833] text-[#9BA3B1] hover:text-[#ECEEF2]'
+                }`}
+              >
+                {isScaleActive ? 'Active' : 'Off'}
+              </button>
+            </div>
           </div>
 
           <div className="mb-2.5">
@@ -1507,7 +1554,9 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
                     type="button"
                     onClick={() => {
                       setScaleRoot(semitone);
-                      setScaleSnapEnabled(true);
+                      if (scaleId !== null) {
+                        setScaleSnapEnabled(true);
+                      }
                     }}
                     className={`h-6 rounded font-mono text-[11px] border transition-colors ${
                       selected
@@ -1535,7 +1584,9 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
                     type="button"
                     onClick={() => {
                       setScaleId(scale.id);
-                      setScaleSnapEnabled(true);
+                      if (scaleRoot !== null) {
+                        setScaleSnapEnabled(true);
+                      }
                     }}
                     className={`h-7 px-2 rounded border text-left flex items-center justify-between text-[11px] transition-colors ${
                       selected
@@ -1552,7 +1603,9 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
           </div>
 
           <div className="mt-2.5 pt-2 border-t border-[#252A34] text-[10px] text-[#7D8594]">
-            Left-click the note button to toggle snap · Right-click to pick key
+            {hasSelectedKey
+              ? 'Left-click the note button to toggle snap · Right-click to pick key'
+              : 'Pick both a Root Key and a Scale to activate key highlighting & snap'}
           </div>
         </div>
       )}

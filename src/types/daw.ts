@@ -16,6 +16,7 @@ import {
   TrackSidechainConfig,
   evaluateAutomationCurve,
 } from './automation';
+import type { ScaleId } from '../utils/music';
 
 export * from './dompicWave';
 export * from './trackFx';
@@ -430,9 +431,17 @@ export interface Track {
   fx?: TrackFxParams;
   automation?: TrackAutomationState;
   sidechain?: TrackSidechainConfig;
+  autoTune?: TrackAutoTuneConfig;
   clips: MidiClip[];
   audioClips?: AudioClip[];
   samplerPads?: SamplerPad[];
+}
+
+export interface TrackAutoTuneConfig {
+  enabled: boolean;
+  root: number | null; // 0..11 (C..B) or null when unselected
+  scaleId: ScaleId | null;
+  retuneSpeed: number; // 0 (natural) .. 1 (hard snap)
 }
 
 export function getTrackDompicWaveParams(track: Track): DompicWaveParams {

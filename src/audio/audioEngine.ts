@@ -16,6 +16,7 @@ import {
 } from '../types/automation';
 import { midiToFrequency } from '../utils/music';
 import { getDecodedAudioBuffer, preloadAudioAssetForContext } from './audioStore';
+import { getAutoTunedBuffer } from './autoTune';
 import { dompicModRuntime } from './dompicModRuntime';
 import { DompicWaveFxBus, spawnDompicWaveVoice } from './dompicWaveEngine';
 import { spawnInstrumentVoice } from './instruments';
@@ -1073,8 +1074,12 @@ class StudioAudioEngine {
       const maxPlayDurSec = Math.min(playDurationSec - lateSec, maxSourceRemaining / speed);
       if (maxPlayDurSec <= 0.01) return;
 
+      const processedBuffer =
+        track.autoTune?.enabled && track.autoTune.root !== null && track.autoTune.scaleId !== null
+          ? getAutoTunedBuffer(buffer, clip.audioAssetId, track.autoTune, ctx)
+          : buffer;
       const src = ctx.createBufferSource();
-      src.buffer = buffer;
+      src.buffer = processedBuffer;
       src.playbackRate.value = speed;
       if (transposeSemis !== 0) {
         src.detune.value = transposeSemis * 100;

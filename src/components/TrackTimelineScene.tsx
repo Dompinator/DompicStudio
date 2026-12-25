@@ -120,6 +120,8 @@ interface TrackTimelineSceneProps {
     updates: Array<{ trackId: string; clipId: string; patch: Partial<AudioClip> }>
   ) => void;
   onDeleteAudioClip: (trackId: string, clipId: string) => void;
+  onCopySelectedClips?: () => void;
+  onDuplicateSelectedClips?: () => void;
   onSeekBeat: (beat: number) => void;
   vstLoadStates?: Record<string, { status: 'loading' | 'loaded' | 'error'; error?: string }>;
   onOpenVstWindow?: (trackId: string) => void;
@@ -233,6 +235,26 @@ type DragMode =
         clipId: string;
         origLengthBeats: number;
         maxLengthBeats: number;
+      }>;
+    }
+  | {
+      type: 'audio-resize-left';
+      trackId: string;
+      clipId: string;
+      startX: number;
+      origStartBeat: number;
+      origLengthBeats: number;
+      origOffsetSec: number;
+      speed: number;
+      maxExtendLeftBeats: number;
+      items?: Array<{
+        trackId: string;
+        clipId: string;
+        origStartBeat: number;
+        origLengthBeats: number;
+        origOffsetSec: number;
+        speed: number;
+        maxExtendLeftBeats: number;
       }>;
     }
   | {
@@ -475,6 +497,8 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   onUpdateAudioClip,
   onUpdateMultipleAudioClips,
   onDeleteAudioClip,
+  onCopySelectedClips,
+  onDuplicateSelectedClips,
   onSeekBeat,
   vstLoadStates,
   onOpenVstWindow,
@@ -827,6 +851,8 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
     origScrollLeft: number;
     origScrollTop: number;
   } | null>(null);
+  const isPanningRef = useRef(false);
+  const userPanPauseUntilRef = useRef(0);
 
   const totalBeats = totalBars * BEATS_PER_BAR;
   const gridWidthPx = totalBeats * beatWidth;
@@ -842,14 +868,16 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   // Camera follow when playhead resets to the beginning (Stop / Rewind / Seek to 0)
   useEffect(() => {
     if (scrollResetToken === 0) return;
+    userPanPauseUntilRef.current = 0;
     if (timelineScrollRef.current) {
       timelineScrollRef.current.scrollTo({ left: 0, behavior: 'smooth' });
     }
   }, [scrollResetToken]);
 
-  // Gently keep playhead inside viewport during playback
+  // Gently keep playhead inside viewport during playback (paused while panning/scrolling manually)
   useEffect(() => {
     if (!isPlaying) return;
+    if (isPanningRef.current || Date.now() < userPanPauseUntilRef.current) return;
     const scroller = timelineScrollRef.current;
     if (!scroller) return;
     const x = playheadBeat * beatWidth;
@@ -867,7 +895,11 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
     const scroller = timelineScrollRef.current;
     if (!scroller) return;
     const handleWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey && !e.metaKey) return;
+      if (!e.ctrlKey && !e.metaKey) {
+        // Pause auto-follow briefly when user scrolls manually during playback
+        userPanPauseUntilRef.current = Date.now() + 4000;
+        return;
+      }
       e.preventDefault();
       const prevWidth = beatWidthRef.current;
       const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
@@ -884,13 +916,14 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
     return () => scroller.removeEventListener('wheel', handleWheel);
   }, []);
 
-  // Middle mouse button panning (moves horizontally & vertically)
+  // Middle mouse button panning (moves horizontally & vertically, even during playback)
   useEffect(() => {
     if (!isPanning) return;
     const handleMove = (e: PointerEvent) => {
       const p = panStateRef.current;
       const scroller = timelineScrollRef.current;
       if (!p || !scroller) return;
+      userPanPauseUntilRef.current = Date.now() + 4000;
       scroller.scrollLeft = Math.max(0, p.origScrollLeft - (e.clientX - p.startX));
       scroller.scrollTop = Math.max(0, p.origScrollTop - (e.clientY - p.startY));
       if (trackListScrollRef.current) {
@@ -899,6 +932,8 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
     };
     const handleUp = () => {
       panStateRef.current = null;
+      isPanningRef.current = false;
+      userPanPauseUntilRef.current = Date.now() + 4000;
       setIsPanning(false);
     };
     window.addEventListener('pointermove', handleMove);
@@ -914,8 +949,11 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   const handleTimelinePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button === 1) {
       e.preventDefault();
+      e.stopPropagation();
       const scroller = timelineScrollRef.current;
       if (!scroller) return;
+      isPanningRef.current = true;
+      userPanPauseUntilRef.current = Date.now() + 4000;
       panStateRef.current = {
         startX: e.clientX,
         startY: e.clientY,
@@ -1166,6 +1204,48 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
             text: `${formatBarLength(snappedLen)}`,
           });
         }
+      } else if (dragState.type === 'audio-resize-left') {
+        const secPerBeat = 60 / Math.max(40, bpm);
+        const snappedStart = snapBeat(dragState.origStartBeat + deltaBeatsRaw, 0.25);
+        let dBeat = snappedStart - dragState.origStartBeat;
+        if (dragState.items && dragState.items.length > 1 && onUpdateMultipleAudioClips) {
+          let minDelta = -Infinity;
+          let maxDelta = Infinity;
+          for (const it of dragState.items) {
+            minDelta = Math.max(minDelta, -it.maxExtendLeftBeats);
+            maxDelta = Math.min(maxDelta, it.origLengthBeats - 0.5);
+          }
+          dBeat = Math.max(minDelta, Math.min(maxDelta, dBeat));
+          onUpdateMultipleAudioClips(
+            dragState.items.map((it) => ({
+              trackId: it.trackId,
+              clipId: it.clipId,
+              patch: {
+                startBeat: Math.max(0, it.origStartBeat + dBeat),
+                offsetSec: Math.max(0, it.origOffsetSec + dBeat * secPerBeat * it.speed),
+                lengthBeats: Math.max(0.5, it.origLengthBeats - dBeat),
+              },
+            }))
+          );
+          setDragHint({
+            clipId: dragState.clipId,
+            text: `${dragState.items.length} clips · ${formatBarLength(Math.max(0.5, dragState.origLengthBeats - dBeat))}`,
+          });
+        } else {
+          dBeat = Math.max(-dragState.maxExtendLeftBeats, Math.min(dragState.origLengthBeats - 0.5, dBeat));
+          const nextStart = Math.max(0, dragState.origStartBeat + dBeat);
+          const nextOffset = Math.max(0, dragState.origOffsetSec + dBeat * secPerBeat * dragState.speed);
+          const nextLen = Math.max(0.5, dragState.origLengthBeats - dBeat);
+          onUpdateAudioClip?.(dragState.trackId, dragState.clipId, {
+            startBeat: nextStart,
+            offsetSec: nextOffset,
+            lengthBeats: nextLen,
+          });
+          setDragHint({
+            clipId: dragState.clipId,
+            text: `${formatBarLength(nextLen)}`,
+          });
+        }
       } else if (dragState.type === 'audio-fade-in') {
         const maxFade = Math.max(0, dragState.clipLengthBeats - dragState.otherFadeBeats);
         const rawFade = dragState.origFadeBeats + deltaBeatsRaw;
@@ -1266,6 +1346,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
     onResizeMultipleAudioClips,
     onUpdateAudioClip,
     onUpdateMultipleAudioClips,
+    bpm,
   ]);
 
   // Shift + mouse drag marquee box selection across tracks (selects multiple MIDI and Audio clips)
@@ -1456,11 +1537,13 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
     for (let repOffset = 0; repOffset < totalClipBeats - 0.001; repOffset += patternLen) {
       const isRepeat = repOffset > 0.001;
       clip.notes.forEach((note) => {
-        if (note.startBeat >= patternLen - 0.001) return;
-        const absBeat = repOffset + note.startBeat;
+        const noteEnd = note.startBeat + note.durationBeats;
+        if (noteEnd <= 0.001 || note.startBeat >= patternLen - 0.001) return;
+        const visStart = Math.max(0, note.startBeat);
+        const visEnd = Math.min(patternLen, noteEnd);
+        const absBeat = repOffset + visStart;
         if (absBeat >= totalClipBeats - 0.001) return;
-        const maxDur = Math.min(patternLen - note.startBeat, totalClipBeats - absBeat);
-        const dur = Math.max(0.05, Math.min(note.durationBeats, maxDur));
+        const dur = Math.max(0.05, Math.min(visEnd - visStart, totalClipBeats - absBeat));
 
         const leftPct = (absBeat / totalClipBeats) * 100;
         const widthPct = Math.max(1.2, (dur / totalClipBeats) * 100);
@@ -1486,11 +1569,15 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   const renderAudioWaveform = (clip: AudioClip, color: string) => {
     const peaks = clip.peaks.length > 0 ? clip.peaks : [0.2, 0.5, 0.3, 0.6];
     const speed = Math.max(0.25, Math.min(4, clip.playbackRate ?? 1));
-    const fullBeats = Math.max(0.25, (clip.durationSec / speed) * (bpm / 60));
-    const visibleFraction = Math.max(0.05, Math.min(1, clip.lengthBeats / fullBeats));
-    const visibleCount = Math.max(4, Math.ceil(peaks.length * visibleFraction));
-    const slice = peaks.slice(0, visibleCount);
-    const barW = 100 / slice.length;
+    const safeDur = Math.max(0.01, clip.durationSec);
+    const safeOffset = Math.max(0, Math.min(safeDur - 0.01, clip.offsetSec ?? 0));
+    const visibleSec = Math.max(0.01, clip.lengthBeats * (60 / Math.max(40, bpm)) * speed);
+    const startFrac = Math.max(0, Math.min(0.99, safeOffset / safeDur));
+    const endFrac = Math.max(startFrac + 0.01, Math.min(1, (safeOffset + visibleSec) / safeDur));
+    const startIdx = Math.max(0, Math.min(peaks.length - 1, Math.floor(startFrac * peaks.length)));
+    const endIdx = Math.max(startIdx + 1, Math.min(peaks.length, Math.ceil(endFrac * peaks.length)));
+    const slice = peaks.slice(startIdx, endIdx);
+    const barW = 100 / Math.max(1, slice.length);
 
     return (
       <svg
@@ -2196,6 +2283,9 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
         data-beat-width={beatWidth}
         data-snap-beats={snapBeats}
         onPointerDown={handleTimelinePointerDown}
+        onMouseDown={(e) => {
+          if (e.button === 1) e.preventDefault();
+        }}
         onAuxClick={(e) => {
           if (e.button === 1) e.preventDefault();
         }}
@@ -2780,7 +2870,10 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                     {audioClips.map((clip) => {
                       const speed = Math.max(0.25, Math.min(4, clip.playbackRate ?? 1));
                       const widthPx = Math.max(18, clip.lengthBeats * beatWidth);
-                      const maxLenBeats = Math.max(0.25, (clip.durationSec / speed) * (bpm / 60));
+                      const maxLenBeats = Math.max(
+                        0.25,
+                        ((clip.durationSec - Math.max(0, clip.offsetSec ?? 0)) / speed) * (bpm / 60)
+                      );
                       const hint = dragHint?.clipId === clip.id ? dragHint.text : null;
 
                       const fadeInBeats = Math.max(0, Math.min(clip.lengthBeats, clip.fadeInBeats ?? 0));
@@ -2811,7 +2904,12 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                             .filter((ac) => selectedClipIds.has(ac.id))
                             .map((ac) => {
                               const acSpeed = Math.max(0.25, Math.min(4, ac.playbackRate ?? 1));
-                              const acMaxLen = Math.max(0.25, (ac.durationSec / acSpeed) * (bpm / 60));
+                              const acOffset = Math.max(0, ac.offsetSec ?? 0);
+                              const acMaxLen = Math.max(0.25, ((ac.durationSec - acOffset) / acSpeed) * (bpm / 60));
+                              const acMaxExtendLeft = Math.min(
+                                ac.startBeat,
+                                (acOffset / acSpeed) * (bpm / 60)
+                              );
                               const acFadeIn = Math.max(0, Math.min(ac.lengthBeats, ac.fadeInBeats ?? 0));
                               const acFadeOut = Math.max(0, Math.min(ac.lengthBeats - acFadeIn, ac.fadeOutBeats ?? 0));
                               return {
@@ -2819,6 +2917,9 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                                 clipId: ac.id,
                                 origStartBeat: ac.startBeat,
                                 origLengthBeats: ac.lengthBeats,
+                                origOffsetSec: acOffset,
+                                speed: acSpeed,
+                                maxExtendLeftBeats: acMaxExtendLeft,
                                 maxLengthBeats: acMaxLen,
                                 origFadeInBeats: acFadeIn,
                                 origFadeOutBeats: acFadeOut,
@@ -3107,6 +3208,45 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                             />
                           )}
 
+                          {/* Left trim handle */}
+                          <div
+                            data-resize="audio-left"
+                            onPointerDown={(e) => {
+                              if (e.button !== 0) return;
+                              e.stopPropagation();
+                              const keepGroup = isAudioClipSelected && selectedClipIds.size > 1;
+                              const safeOffset = Math.max(0, clip.offsetSec ?? 0);
+                              const maxExtendLeftBeats = Math.min(
+                                clip.startBeat,
+                                (safeOffset / speed) * (bpm / 60)
+                              );
+                              setDragState({
+                                type: 'audio-resize-left',
+                                trackId: track.id,
+                                clipId: clip.id,
+                                startX: e.clientX,
+                                origStartBeat: clip.startBeat,
+                                origLengthBeats: clip.lengthBeats,
+                                origOffsetSec: safeOffset,
+                                speed,
+                                maxExtendLeftBeats,
+                                items: keepGroup
+                                  ? collectSelectedAudioItems().map((it) => ({
+                                      trackId: it.trackId,
+                                      clipId: it.clipId,
+                                      origStartBeat: it.origStartBeat,
+                                      origLengthBeats: it.origLengthBeats,
+                                      origOffsetSec: it.origOffsetSec,
+                                      speed: it.speed,
+                                      maxExtendLeftBeats: it.maxExtendLeftBeats,
+                                    }))
+                                  : undefined,
+                              });
+                            }}
+                            className="absolute left-0 top-5 bottom-0 w-2.5 cursor-ew-resize hover:bg-[#ECEEF2]/35 transition-colors z-10"
+                            title="Drag to trim or extend audio start (keeps audio anchored)"
+                          />
+
                           {/* Right trim handle */}
                           <div
                             data-resize="audio-right"
@@ -3132,7 +3272,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                               });
                             }}
                             className="absolute right-0 top-5 bottom-0 w-2.5 cursor-ew-resize hover:bg-[#ECEEF2]/35 transition-colors z-10"
-                            title="Drag to trim audio clip"
+                            title="Drag to trim or extend audio end"
                           />
                         </div>
                       );
@@ -3493,7 +3633,37 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                 />
               </div>
 
-              <div className="pt-1 border-t border-[#282E3A]">
+              <div className="pt-1 border-t border-[#282E3A] space-y-1.5">
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!selectedClipIds.has(clip.id)) {
+                        onSelectClips([clip.id], track.id);
+                      }
+                      onCopySelectedClips?.();
+                      setAudioClipMenu(null);
+                    }}
+                    className="h-7 rounded bg-[#252B36] hover:bg-[#303847] border border-[#363E4E] text-[11px] font-medium text-[#ECEEF2] transition-colors"
+                    title="Copy selected clip(s) (Ctrl+C)"
+                  >
+                    Copy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!selectedClipIds.has(clip.id)) {
+                        onSelectClips([clip.id], track.id);
+                      }
+                      onDuplicateSelectedClips?.();
+                      setAudioClipMenu(null);
+                    }}
+                    className="h-7 rounded bg-[#252B36] hover:bg-[#303847] border border-[#363E4E] text-[11px] font-medium text-[#ECEEF2] transition-colors"
+                    title="Duplicate selected clip(s) (Ctrl+D)"
+                  >
+                    Duplicate
+                  </button>
+                </div>
                 <button
                   type="button"
                   onClick={() => {
