@@ -53,6 +53,7 @@ import { AutomationLane } from './AutomationLane';
 interface TrackTimelineSceneProps {
   tracks: Track[];
   selectedTrackId: string | null;
+  selectedTrackIds?: Set<string>;
   selectedClipId: string | null;
   selectedClipIds: Set<string>;
   vstLibrary: VstPluginRef[];
@@ -65,7 +66,7 @@ interface TrackTimelineSceneProps {
   loopEndBeat: number;
   snapBeats: number;
   totalBars: number;
-  onSelectTrack: (trackId: string) => void;
+  onSelectTrack: (trackId: string, mods?: { shiftKey?: boolean; metaOrCtrl?: boolean }) => void;
   onSelectClip: (trackId: string, clipId: string, openMidi?: boolean) => void;
   onSelectClips: (clipIds: string[], primaryTrackId?: string, primaryClipId?: string) => void;
   onAddInstrumentTrack: () => void;
@@ -78,20 +79,46 @@ interface TrackTimelineSceneProps {
   onRemoveVstFromLibrary: (pluginId: string) => void;
   onRenameTrack: (trackId: string, name: string) => void;
   onUpdateTrack: (trackId: string, patch: Partial<Pick<Track, 'volume' | 'pan' | 'muted' | 'solo'>>) => void;
+  onUpdateMultipleTracks?: (
+    updates: Array<{ trackId: string; patch: Partial<Pick<Track, 'volume' | 'pan' | 'muted' | 'solo'>> }>
+  ) => void;
   onDeleteTrack: (trackId: string) => void;
+  onDeleteTracksBatch?: (trackIds: string[]) => void;
   onCreateClipAt: (trackId: string, startBeat: number) => void;
   onMoveClip: (trackId: string, clipId: string, newStartBeat: number, targetTrackId?: string) => void;
   onMoveMultipleClips: (
     moves: Array<{ sourceTrackId: string; clipId: string; targetTrackId: string; newStartBeat: number }>
   ) => void;
   onResizeClip: (trackId: string, clipId: string, newStartBeat: number, newLengthBeats: number, clearLoop?: boolean) => void;
+  onResizeMultipleClips?: (
+    updates: Array<{
+      trackId: string;
+      clipId: string;
+      newStartBeat: number;
+      newLengthBeats: number;
+      clearLoop?: boolean;
+    }>
+  ) => void;
   onLoopResizeClip: (trackId: string, clipId: string, newLoopBeats: number) => void;
+  onLoopResizeMultipleClips?: (
+    updates: Array<{ trackId: string; clipId: string; newLoopBeats: number }>
+  ) => void;
   onDeleteClip: (trackId: string, clipId: string) => void;
+  onDeleteClipsBatch?: (clipIds: string[]) => void;
   onDropMidiClip: (targetTrackId: string | null, clipData: ImportedMidiClipData, startBeat: number) => void;
   onDropAudioItem: (trackId: string | null, item: ExplorerAudioItem, startBeat: number) => void;
   onMoveAudioClip: (trackId: string, clipId: string, newStartBeat: number) => void;
+  onMoveMultipleAudioClips?: (
+    moves: Array<{ trackId: string; clipId: string; newStartBeat: number }>
+  ) => void;
   onResizeAudioClip: (trackId: string, clipId: string, newLengthBeats: number) => void;
+  onResizeMultipleAudioClips?: (
+    updates: Array<{ trackId: string; clipId: string; newLengthBeats: number }>
+  ) => void;
   onUpdateAudioClip?: (trackId: string, clipId: string, patch: Partial<AudioClip>) => void;
+  onUpdateMultipleAudioClips?: (
+    updates: Array<{ trackId: string; clipId: string; patch: Partial<AudioClip> }>
+  ) => void;
   onDeleteAudioClip: (trackId: string, clipId: string) => void;
   onSeekBeat: (beat: number) => void;
   vstLoadStates?: Record<string, { status: 'loading' | 'loaded' | 'error'; error?: string }>;
@@ -144,6 +171,13 @@ type DragMode =
       origLengthBeats: number;
       origTotalBeats: number;
       clearLoop: boolean;
+      items?: Array<{
+        trackId: string;
+        clipId: string;
+        origStartBeat: number;
+        origLengthBeats: number;
+        origTotalBeats: number;
+      }>;
     }
   | {
       type: 'resize-left';
@@ -153,6 +187,12 @@ type DragMode =
       origStartBeat: number;
       origLengthBeats: number;
       origTotalBeats: number;
+      items?: Array<{
+        trackId: string;
+        clipId: string;
+        origStartBeat: number;
+        origLengthBeats: number;
+      }>;
     }
   | {
       type: 'resize-loop';
@@ -162,6 +202,12 @@ type DragMode =
       origStartBeat: number;
       origLengthBeats: number;
       origTotalBeats: number;
+      items?: Array<{
+        trackId: string;
+        clipId: string;
+        origLengthBeats: number;
+        origTotalBeats: number;
+      }>;
     }
   | {
       type: 'audio-move';
@@ -169,6 +215,11 @@ type DragMode =
       clipId: string;
       startX: number;
       origStartBeat: number;
+      items?: Array<{
+        trackId: string;
+        clipId: string;
+        origStartBeat: number;
+      }>;
     }
   | {
       type: 'audio-resize-right';
@@ -177,6 +228,12 @@ type DragMode =
       startX: number;
       origLengthBeats: number;
       maxLengthBeats: number;
+      items?: Array<{
+        trackId: string;
+        clipId: string;
+        origLengthBeats: number;
+        maxLengthBeats: number;
+      }>;
     }
   | {
       type: 'audio-fade-in';
@@ -186,6 +243,13 @@ type DragMode =
       origFadeBeats: number;
       clipLengthBeats: number;
       otherFadeBeats: number;
+      items?: Array<{
+        trackId: string;
+        clipId: string;
+        origFadeBeats: number;
+        clipLengthBeats: number;
+        otherFadeBeats: number;
+      }>;
     }
   | {
       type: 'audio-fade-out';
@@ -195,6 +259,13 @@ type DragMode =
       origFadeBeats: number;
       clipLengthBeats: number;
       otherFadeBeats: number;
+      items?: Array<{
+        trackId: string;
+        clipId: string;
+        origFadeBeats: number;
+        clipLengthBeats: number;
+        otherFadeBeats: number;
+      }>;
     }
   | {
       type: 'audio-fade-in-curve';
@@ -202,6 +273,11 @@ type DragMode =
       clipId: string;
       startY: number;
       origCurve: number;
+      items?: Array<{
+        trackId: string;
+        clipId: string;
+        origCurve: number;
+      }>;
     }
   | {
       type: 'audio-fade-out-curve';
@@ -209,6 +285,11 @@ type DragMode =
       clipId: string;
       startY: number;
       origCurve: number;
+      items?: Array<{
+        trackId: string;
+        clipId: string;
+        origCurve: number;
+      }>;
     };
 
 const formatPanLabel = (pan: number): string => {
@@ -373,18 +454,26 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   onRemoveVstFromLibrary,
   onRenameTrack,
   onUpdateTrack,
+  onUpdateMultipleTracks,
   onDeleteTrack,
+  onDeleteTracksBatch,
   onCreateClipAt,
   onMoveClip,
   onMoveMultipleClips,
   onResizeClip,
+  onResizeMultipleClips,
   onLoopResizeClip,
+  onLoopResizeMultipleClips,
   onDeleteClip,
+  onDeleteClipsBatch,
   onDropMidiClip,
   onDropAudioItem,
   onMoveAudioClip,
+  onMoveMultipleAudioClips,
   onResizeAudioClip,
+  onResizeMultipleAudioClips,
   onUpdateAudioClip,
+  onUpdateMultipleAudioClips,
   onDeleteAudioClip,
   onSeekBeat,
   vstLoadStates,
@@ -401,7 +490,69 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   onConnectSidechain,
   onDisconnectSidechain,
   onUpdateSidechain,
+  selectedTrackIds,
 }) => {
+  const effectiveSelectedTrackIds = useMemo(() => {
+    if (selectedTrackIds && selectedTrackIds.size > 0) return selectedTrackIds;
+    return selectedTrackId ? new Set([selectedTrackId]) : new Set<string>();
+  }, [selectedTrackIds, selectedTrackId]);
+
+  const applyTrackUpdate = (
+    track: Track,
+    patch: Partial<Pick<Track, 'volume' | 'pan' | 'muted' | 'solo'>>,
+    options?: { absolutePan?: boolean }
+  ) => {
+    if (effectiveSelectedTrackIds.has(track.id) && effectiveSelectedTrackIds.size > 1 && onUpdateMultipleTracks) {
+      const updates: Array<{ trackId: string; patch: Partial<Pick<Track, 'volume' | 'pan' | 'muted' | 'solo'>> }> = [];
+      const volDelta = patch.volume !== undefined ? patch.volume - track.volume : 0;
+      const panDelta = patch.pan !== undefined ? patch.pan - (track.pan ?? 0) : 0;
+      for (const tr of tracks) {
+        if (!effectiveSelectedTrackIds.has(tr.id)) continue;
+        const p: Partial<Pick<Track, 'volume' | 'pan' | 'muted' | 'solo'>> = {};
+        if (patch.muted !== undefined) p.muted = patch.muted;
+        if (patch.solo !== undefined) p.solo = patch.solo;
+        if (patch.volume !== undefined) {
+          p.volume = Math.max(0, Math.min(1, Number((tr.volume + volDelta).toFixed(3))));
+        }
+        if (patch.pan !== undefined) {
+          p.pan = options?.absolutePan
+            ? patch.pan
+            : Math.max(-1, Math.min(1, Number(((tr.pan ?? 0) + panDelta).toFixed(2))));
+        }
+        updates.push({ trackId: tr.id, patch: p });
+      }
+      onUpdateMultipleTracks(updates);
+      return;
+    }
+    onUpdateTrack(track.id, patch);
+  };
+
+  const applyAudioMenuUpdate = (
+    sourceTrackId: string,
+    sourceClipId: string,
+    buildPatch: (clip: AudioClip) => Partial<AudioClip>
+  ) => {
+    if (selectedClipIds.has(sourceClipId) && selectedClipIds.size > 1 && onUpdateMultipleAudioClips) {
+      const updates: Array<{ trackId: string; clipId: string; patch: Partial<AudioClip> }> = [];
+      for (const tr of tracks) {
+        for (const ac of tr.audioClips ?? []) {
+          if (selectedClipIds.has(ac.id)) {
+            updates.push({ trackId: tr.id, clipId: ac.id, patch: buildPatch(ac) });
+          }
+        }
+      }
+      if (updates.length > 0) {
+        onUpdateMultipleAudioClips(updates);
+        return;
+      }
+    }
+    const tr = tracks.find((t) => t.id === sourceTrackId);
+    const ac = tr?.audioClips?.find((c) => c.id === sourceClipId);
+    if (ac) {
+      onUpdateAudioClip?.(sourceTrackId, sourceClipId, buildPatch(ac));
+    }
+  };
+
   const [beatWidth, setBeatWidth] = useState(DEFAULT_BEAT_WIDTH);
   const [isPanning, setIsPanning] = useState(false);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
@@ -875,55 +1026,165 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
         }
       } else if (dragState.type === 'resize-zone-right') {
         const baseForResize = dragState.clearLoop ? dragState.origTotalBeats : dragState.origLengthBeats;
-        const rawLen = baseForResize + deltaBeatsRaw;
-        const snappedLen = Math.max(MIN_CLIP_BEATS, snapBeat(rawLen, gridStep));
-        onResizeClip(dragState.trackId, dragState.clipId, dragState.origStartBeat, snappedLen, dragState.clearLoop);
-        setDragHint({
-          clipId: dragState.clipId,
-          text: `Zone: ${formatBarLength(snappedLen)}`,
-        });
+        const snappedAnchorLen = Math.max(MIN_CLIP_BEATS, snapBeat(baseForResize + deltaBeatsRaw, gridStep));
+        const dLen = snappedAnchorLen - baseForResize;
+        if (dragState.items && dragState.items.length > 1 && onResizeMultipleClips) {
+          let clampedDelta = dLen;
+          for (const it of dragState.items) {
+            const itBase = dragState.clearLoop ? it.origTotalBeats : it.origLengthBeats;
+            clampedDelta = Math.max(clampedDelta, MIN_CLIP_BEATS - itBase);
+          }
+          onResizeMultipleClips(
+            dragState.items.map((it) => {
+              const itBase = dragState.clearLoop ? it.origTotalBeats : it.origLengthBeats;
+              return {
+                trackId: it.trackId,
+                clipId: it.clipId,
+                newStartBeat: it.origStartBeat,
+                newLengthBeats: Math.max(MIN_CLIP_BEATS, itBase + clampedDelta),
+                clearLoop: dragState.clearLoop,
+              };
+            })
+          );
+          setDragHint({
+            clipId: dragState.clipId,
+            text: `${dragState.items.length} zones · ${formatBarLength(Math.max(MIN_CLIP_BEATS, baseForResize + clampedDelta))}`,
+          });
+        } else {
+          onResizeClip(dragState.trackId, dragState.clipId, dragState.origStartBeat, snappedAnchorLen, dragState.clearLoop);
+          setDragHint({
+            clipId: dragState.clipId,
+            text: `Zone: ${formatBarLength(snappedAnchorLen)}`,
+          });
+        }
       } else if (dragState.type === 'resize-loop') {
-        const rawTotal = dragState.origTotalBeats + deltaBeatsRaw;
-        const snappedTotal = Math.max(dragState.origLengthBeats, snapBeat(rawTotal, gridStep));
-        onLoopResizeClip(dragState.trackId, dragState.clipId, snappedTotal);
-        const repeats = snappedTotal / Math.max(0.25, dragState.origLengthBeats);
-        setDragHint({
-          clipId: dragState.clipId,
-          text:
-            snappedTotal <= dragState.origLengthBeats + 0.01
-              ? `No loop · ${formatBarLength(dragState.origLengthBeats)}`
-              : `Loop ×${Number.isInteger(repeats) ? repeats : repeats.toFixed(1)} · ${formatBarLength(snappedTotal)}`,
-        });
+        const snappedAnchorTotal = Math.max(dragState.origLengthBeats, snapBeat(dragState.origTotalBeats + deltaBeatsRaw, gridStep));
+        const dTotal = snappedAnchorTotal - dragState.origTotalBeats;
+        if (dragState.items && dragState.items.length > 1 && onLoopResizeMultipleClips) {
+          onLoopResizeMultipleClips(
+            dragState.items.map((it) => ({
+              trackId: it.trackId,
+              clipId: it.clipId,
+              newLoopBeats: Math.max(it.origLengthBeats, it.origTotalBeats + dTotal),
+            }))
+          );
+          setDragHint({
+            clipId: dragState.clipId,
+            text: `Loop ${dragState.items.length} clips · ${formatBarLength(snappedAnchorTotal)}`,
+          });
+        } else {
+          onLoopResizeClip(dragState.trackId, dragState.clipId, snappedAnchorTotal);
+          const repeats = snappedAnchorTotal / Math.max(0.25, dragState.origLengthBeats);
+          setDragHint({
+            clipId: dragState.clipId,
+            text:
+              snappedAnchorTotal <= dragState.origLengthBeats + 0.01
+                ? `No loop · ${formatBarLength(dragState.origLengthBeats)}`
+                : `Loop ×${Number.isInteger(repeats) ? repeats : repeats.toFixed(1)} · ${formatBarLength(snappedAnchorTotal)}`,
+          });
+        }
       } else if (dragState.type === 'resize-left') {
         const origEnd = dragState.origStartBeat + dragState.origLengthBeats;
-        const newStart = Math.max(
+        const snappedAnchorStart = Math.max(
           0,
           Math.min(origEnd - MIN_CLIP_BEATS, snapBeat(dragState.origStartBeat + deltaBeatsRaw, gridStep))
         );
-        const newLen = Math.max(MIN_CLIP_BEATS, origEnd - newStart);
-        onResizeClip(dragState.trackId, dragState.clipId, newStart, newLen, false);
-        setDragHint({ clipId: dragState.clipId, text: `Zone: ${formatBarLength(newLen)}` });
+        const dStart = snappedAnchorStart - dragState.origStartBeat;
+        if (dragState.items && dragState.items.length > 1 && onResizeMultipleClips) {
+          let minD = -Infinity;
+          let maxD = Infinity;
+          for (const it of dragState.items) {
+            minD = Math.max(minD, -it.origStartBeat);
+            maxD = Math.min(maxD, it.origLengthBeats - MIN_CLIP_BEATS);
+          }
+          const clampedD = Math.max(minD, Math.min(maxD, dStart));
+          onResizeMultipleClips(
+            dragState.items.map((it) => ({
+              trackId: it.trackId,
+              clipId: it.clipId,
+              newStartBeat: Math.max(0, it.origStartBeat + clampedD),
+              newLengthBeats: Math.max(MIN_CLIP_BEATS, it.origLengthBeats - clampedD),
+              clearLoop: false,
+            }))
+          );
+          setDragHint({
+            clipId: dragState.clipId,
+            text: `${dragState.items.length} zones · ${formatBarLength(Math.max(MIN_CLIP_BEATS, dragState.origLengthBeats - clampedD))}`,
+          });
+        } else {
+          const newLen = Math.max(MIN_CLIP_BEATS, origEnd - snappedAnchorStart);
+          onResizeClip(dragState.trackId, dragState.clipId, snappedAnchorStart, newLen, false);
+          setDragHint({ clipId: dragState.clipId, text: `Zone: ${formatBarLength(newLen)}` });
+        }
       } else if (dragState.type === 'audio-move') {
         const snappedStart = Math.max(0, snapBeat(dragState.origStartBeat + deltaBeatsRaw, Math.min(1, snapBeats)));
-        onMoveAudioClip(dragState.trackId, dragState.clipId, snappedStart);
-        setDragHint({
-          clipId: dragState.clipId,
-          text: `Bar ${(snappedStart / BEATS_PER_BAR + 1).toFixed(snappedStart % 4 === 0 ? 0 : 1)}`,
-        });
+        const dBeat = snappedStart - dragState.origStartBeat;
+        if (dragState.items && dragState.items.length > 1 && onMoveMultipleAudioClips) {
+          const minOrig = Math.min(...dragState.items.map((it) => it.origStartBeat));
+          const applied = Math.max(-minOrig, dBeat);
+          onMoveMultipleAudioClips(
+            dragState.items.map((it) => ({
+              trackId: it.trackId,
+              clipId: it.clipId,
+              newStartBeat: Math.max(0, it.origStartBeat + applied),
+            }))
+          );
+          setDragHint({
+            clipId: dragState.clipId,
+            text: `${dragState.items.length} clips · Bar ${((dragState.origStartBeat + applied) / BEATS_PER_BAR + 1).toFixed(
+              (dragState.origStartBeat + applied) % 4 === 0 ? 0 : 1
+            )}`,
+          });
+        } else {
+          onMoveAudioClip(dragState.trackId, dragState.clipId, snappedStart);
+          setDragHint({
+            clipId: dragState.clipId,
+            text: `Bar ${(snappedStart / BEATS_PER_BAR + 1).toFixed(snappedStart % 4 === 0 ? 0 : 1)}`,
+          });
+        }
       } else if (dragState.type === 'audio-resize-right') {
         const rawLen = dragState.origLengthBeats + deltaBeatsRaw;
         const clamped = Math.max(0.5, Math.min(dragState.maxLengthBeats, rawLen));
         const snappedLen = Math.max(0.5, Math.min(dragState.maxLengthBeats, snapBeat(clamped, 0.25)));
-        onResizeAudioClip(dragState.trackId, dragState.clipId, snappedLen);
-        setDragHint({
-          clipId: dragState.clipId,
-          text: `${formatBarLength(snappedLen)}`,
-        });
+        const dLen = snappedLen - dragState.origLengthBeats;
+        if (dragState.items && dragState.items.length > 1 && onResizeMultipleAudioClips) {
+          onResizeMultipleAudioClips(
+            dragState.items.map((it) => ({
+              trackId: it.trackId,
+              clipId: it.clipId,
+              newLengthBeats: Math.max(0.5, Math.min(it.maxLengthBeats, it.origLengthBeats + dLen)),
+            }))
+          );
+          setDragHint({
+            clipId: dragState.clipId,
+            text: `${dragState.items.length} clips · ${formatBarLength(snappedLen)}`,
+          });
+        } else {
+          onResizeAudioClip(dragState.trackId, dragState.clipId, snappedLen);
+          setDragHint({
+            clipId: dragState.clipId,
+            text: `${formatBarLength(snappedLen)}`,
+          });
+        }
       } else if (dragState.type === 'audio-fade-in') {
         const maxFade = Math.max(0, dragState.clipLengthBeats - dragState.otherFadeBeats);
         const rawFade = dragState.origFadeBeats + deltaBeatsRaw;
         const nextFade = Math.max(0, Math.min(maxFade, e.shiftKey ? rawFade : Math.round(rawFade * 8) / 8));
-        onUpdateAudioClip?.(dragState.trackId, dragState.clipId, { fadeInBeats: nextFade });
+        const dFade = nextFade - dragState.origFadeBeats;
+        if (dragState.items && dragState.items.length > 1 && onUpdateMultipleAudioClips) {
+          onUpdateMultipleAudioClips(
+            dragState.items.map((it) => {
+              const itMax = Math.max(0, it.clipLengthBeats - it.otherFadeBeats);
+              return {
+                trackId: it.trackId,
+                clipId: it.clipId,
+                patch: { fadeInBeats: Math.max(0, Math.min(itMax, it.origFadeBeats + dFade)) },
+              };
+            })
+          );
+        } else {
+          onUpdateAudioClip?.(dragState.trackId, dragState.clipId, { fadeInBeats: nextFade });
+        }
         setDragHint({
           clipId: dragState.clipId,
           text: nextFade <= 0.01 ? 'Fade In: Off' : `Fade In: ${nextFade.toFixed(2)} b`,
@@ -932,7 +1193,21 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
         const maxFade = Math.max(0, dragState.clipLengthBeats - dragState.otherFadeBeats);
         const rawFade = dragState.origFadeBeats - deltaBeatsRaw;
         const nextFade = Math.max(0, Math.min(maxFade, e.shiftKey ? rawFade : Math.round(rawFade * 8) / 8));
-        onUpdateAudioClip?.(dragState.trackId, dragState.clipId, { fadeOutBeats: nextFade });
+        const dFade = nextFade - dragState.origFadeBeats;
+        if (dragState.items && dragState.items.length > 1 && onUpdateMultipleAudioClips) {
+          onUpdateMultipleAudioClips(
+            dragState.items.map((it) => {
+              const itMax = Math.max(0, it.clipLengthBeats - it.otherFadeBeats);
+              return {
+                trackId: it.trackId,
+                clipId: it.clipId,
+                patch: { fadeOutBeats: Math.max(0, Math.min(itMax, it.origFadeBeats + dFade)) },
+              };
+            })
+          );
+        } else {
+          onUpdateAudioClip?.(dragState.trackId, dragState.clipId, { fadeOutBeats: nextFade });
+        }
         setDragHint({
           clipId: dragState.clipId,
           text: nextFade <= 0.01 ? 'Fade Out: Off' : `Fade Out: ${nextFade.toFixed(2)} b`,
@@ -941,10 +1216,17 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
         const dy = dragState.startY - e.clientY;
         const nextCurve = Math.max(-1, Math.min(1, dragState.origCurve + dy / 28));
         const rounded = Math.abs(nextCurve) < 0.04 ? 0 : Number(nextCurve.toFixed(2));
-        if (dragState.type === 'audio-fade-in-curve') {
-          onUpdateAudioClip?.(dragState.trackId, dragState.clipId, { fadeInCurve: rounded });
+        const field = dragState.type === 'audio-fade-in-curve' ? 'fadeInCurve' : 'fadeOutCurve';
+        if (dragState.items && dragState.items.length > 1 && onUpdateMultipleAudioClips) {
+          onUpdateMultipleAudioClips(
+            dragState.items.map((it) => ({
+              trackId: it.trackId,
+              clipId: it.clipId,
+              patch: { [field]: rounded },
+            }))
+          );
         } else {
-          onUpdateAudioClip?.(dragState.trackId, dragState.clipId, { fadeOutCurve: rounded });
+          onUpdateAudioClip?.(dragState.trackId, dragState.clipId, { [field]: rounded });
         }
         setDragHint({
           clipId: dragState.clipId,
@@ -975,13 +1257,18 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
     onMoveClip,
     onMoveMultipleClips,
     onResizeClip,
+    onResizeMultipleClips,
     onLoopResizeClip,
+    onLoopResizeMultipleClips,
     onMoveAudioClip,
+    onMoveMultipleAudioClips,
     onResizeAudioClip,
+    onResizeMultipleAudioClips,
     onUpdateAudioClip,
+    onUpdateMultipleAudioClips,
   ]);
 
-  // Shift + mouse drag marquee box selection across tracks (selects multiple MIDI sections)
+  // Shift + mouse drag marquee box selection across tracks (selects multiple MIDI and Audio clips)
   useEffect(() => {
     if (!marquee) return;
 
@@ -996,7 +1283,6 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
       let primaryClipId: string | undefined;
 
       tracks.forEach((track, tIdx) => {
-        if (track.kind === 'audio') return;
         const laneTop = tIdx * TRACK_HEIGHT + 6;
         const laneBottom = (tIdx + 1) * TRACK_HEIGHT - 6;
         if (laneBottom < minY || laneTop > maxY) return;
@@ -1007,6 +1293,16 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
             matched.push(clip.id);
             if (!primaryClipId) {
               primaryClipId = clip.id;
+              primaryTrackId = track.id;
+            }
+          }
+        }
+        for (const aClip of track.audioClips ?? []) {
+          const left = aClip.startBeat * beatWidth;
+          const right = left + Math.max(18, aClip.lengthBeats * beatWidth);
+          if (right >= minX && left <= maxX) {
+            matched.push(aClip.id);
+            if (!primaryTrackId) {
               primaryTrackId = track.id;
             }
           }
@@ -1367,7 +1663,9 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
           ) : (
             <div ref={trackHeadersInnerRef} className="relative divide-y divide-[#2B303A]">
               {tracks.map((track) => {
-                const isSelected = track.id === selectedTrackId;
+                const isPrimarySelected = track.id === selectedTrackId;
+                const isMultiSelected = effectiveSelectedTrackIds.has(track.id);
+                const isSelected = isPrimarySelected || isMultiSelected;
                 const isHeaderDropTarget = activeDropTargetId === track.id;
                 const isFxDropTarget = fxDropTargetId === track.id;
                 const fxCount = track.fx?.chain?.length ?? 0;
@@ -1384,7 +1682,12 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                   data-drop-track-kind={track.kind}
                   data-drop-track-name={track.name}
                   data-drop-surface="header"
-                  onClick={() => onSelectTrack(track.id)}
+                  onClick={(e) =>
+                    onSelectTrack(track.id, {
+                      shiftKey: e.shiftKey,
+                      metaOrCtrl: e.metaKey || e.ctrlKey,
+                    })
+                  }
                   onDragOver={(e) => {
                     if (hasFxDrag(e)) {
                       if (draggingFxSource && draggingFxSource.sourceTrackId === track.id) return;
@@ -1448,7 +1751,9 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                       : isHeaderDropTarget
                       ? 'bg-[#4FA686]/20 ring-1 ring-inset ring-[#4FA686]/80'
                       : isSelected
-                      ? 'bg-[#222731]'
+                      ? effectiveSelectedTrackIds.size > 1 && isMultiSelected
+                        ? 'bg-[#262C38] ring-1 ring-inset ring-[#E88D3F]/45'
+                        : 'bg-[#222731]'
                       : 'bg-[#181B21] hover:bg-[#1D2129]'
                   }`}
                   style={{ height: TRACK_HEIGHT }}
@@ -1607,10 +1912,18 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          onDeleteTrack(track.id);
+                          if (effectiveSelectedTrackIds.has(track.id) && effectiveSelectedTrackIds.size > 1 && onDeleteTracksBatch) {
+                            onDeleteTracksBatch(Array.from(effectiveSelectedTrackIds));
+                          } else {
+                            onDeleteTrack(track.id);
+                          }
                         }}
                         className="opacity-0 group-hover:opacity-100 focus:opacity-100 w-6 h-6 flex items-center justify-center rounded text-[#8E96A4] hover:text-[#E56B6F] hover:bg-[#111317] transition-all shrink-0"
-                        title="Delete track"
+                        title={
+                          effectiveSelectedTrackIds.has(track.id) && effectiveSelectedTrackIds.size > 1
+                            ? `Delete ${effectiveSelectedTrackIds.size} selected tracks`
+                            : 'Delete track'
+                        }
                         aria-label={`Delete ${track.name}`}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -1624,7 +1937,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            onUpdateTrack(track.id, { muted: !track.muted });
+                            applyTrackUpdate(track, { muted: !track.muted });
                           }}
                           className={`w-6 h-5 rounded text-[11px] font-semibold transition-colors ${
                             track.muted
@@ -1639,7 +1952,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            onUpdateTrack(track.id, { solo: !track.solo });
+                            applyTrackUpdate(track, { solo: !track.solo });
                           }}
                           className={`w-6 h-5 rounded text-[11px] font-semibold transition-colors ${
                             track.solo
@@ -1657,7 +1970,9 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                         <PanKnob
                           value={track.pan ?? 0}
                           trackName={track.name}
-                          onChange={(nextPan) => onUpdateTrack(track.id, { pan: nextPan })}
+                          onChange={(nextPan) =>
+                            applyTrackUpdate(track, { pan: nextPan }, { absolutePan: nextPan === 0 })
+                          }
                         />
 
                         {/* Sidechain cable button: drag to patch/reconnect, click while sidechained to adjust Impact % / dB */}
@@ -1713,7 +2028,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                             max={1}
                             step={0.01}
                             value={track.volume}
-                            onChange={(e) => onUpdateTrack(track.id, { volume: Number(e.target.value) })}
+                            onChange={(e) => applyTrackUpdate(track, { volume: Number(e.target.value) })}
                             className="studio-slider w-14 relative z-10"
                             aria-label={`${track.name} volume`}
                           />
@@ -2278,10 +2593,18 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  onDeleteClip(track.id, clip.id);
+                                  if (selectedClipIds.has(clip.id) && selectedClipIds.size > 1 && onDeleteClipsBatch) {
+                                    onDeleteClipsBatch(Array.from(selectedClipIds));
+                                  } else {
+                                    onDeleteClip(track.id, clip.id);
+                                  }
                                 }}
                                 className="opacity-0 group-hover/clip:opacity-100 w-4 h-4 flex items-center justify-center rounded-sm hover:bg-black/20 transition-opacity shrink-0"
-                                title="Delete MIDI zone"
+                                title={
+                                  selectedClipIds.has(clip.id) && selectedClipIds.size > 1
+                                    ? `Delete ${selectedClipIds.size} selected clips`
+                                    : 'Delete MIDI zone'
+                                }
                                 aria-label="Delete MIDI zone"
                               >
                                 <X className="w-2.5 h-2.5" />
@@ -2292,7 +2615,22 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                                 onPointerDown={(e) => {
                                   if (e.button !== 0) return;
                                   e.stopPropagation();
-                                  onSelectClip(track.id, clip.id, false);
+                                  const keepGroup = selectedClipIds.has(clip.id) && selectedClipIds.size > 1;
+                                  if (!keepGroup) {
+                                    onSelectClip(track.id, clip.id, false);
+                                  }
+                                  const items = keepGroup
+                                    ? tracks.flatMap((tr) =>
+                                        tr.clips
+                                          .filter((c) => selectedClipIds.has(c.id))
+                                          .map((c) => ({
+                                            trackId: tr.id,
+                                            clipId: c.id,
+                                            origLengthBeats: c.lengthBeats,
+                                            origTotalBeats: getClipTotalBeats(c),
+                                          }))
+                                      )
+                                    : undefined;
                                   setDragState({
                                     type: 'resize-loop',
                                     trackId: track.id,
@@ -2301,6 +2639,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                                     origStartBeat: clip.startBeat,
                                     origLengthBeats: clip.lengthBeats,
                                     origTotalBeats: totalClipBeats,
+                                    items,
                                   });
                                 }}
                                 className={`h-full px-1.5 flex items-center justify-center cursor-ew-resize transition-colors border-l border-black/15 ${
@@ -2325,7 +2664,23 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                               onPointerDown={(e) => {
                                 if (e.button !== 0) return;
                                 e.stopPropagation();
-                                onSelectClip(track.id, clip.id, false);
+                                const keepGroup = selectedClipIds.has(clip.id) && selectedClipIds.size > 1;
+                                if (!keepGroup) {
+                                  onSelectClip(track.id, clip.id, false);
+                                }
+                                const items = keepGroup
+                                  ? tracks.flatMap((tr) =>
+                                      tr.clips
+                                        .filter((c) => selectedClipIds.has(c.id))
+                                        .map((c) => ({
+                                          trackId: tr.id,
+                                          clipId: c.id,
+                                          origStartBeat: c.startBeat,
+                                          origLengthBeats: c.lengthBeats,
+                                          origTotalBeats: getClipTotalBeats(c),
+                                        }))
+                                    )
+                                  : undefined;
                                 setDragState({
                                   type: 'resize-zone-right',
                                   trackId: track.id,
@@ -2335,6 +2690,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                                   origLengthBeats: clip.lengthBeats,
                                   origTotalBeats: totalClipBeats,
                                   clearLoop: false,
+                                  items,
                                 });
                               }}
                               className="absolute top-5 bottom-0 w-2 -ml-1 cursor-ew-resize hover:bg-[#ECEEF2]/35 transition-colors z-10"
@@ -2348,7 +2704,22 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                             onPointerDown={(e) => {
                               if (e.button !== 0) return;
                               e.stopPropagation();
-                              onSelectClip(track.id, clip.id, false);
+                              const keepGroup = selectedClipIds.has(clip.id) && selectedClipIds.size > 1;
+                              if (!keepGroup) {
+                                onSelectClip(track.id, clip.id, false);
+                              }
+                              const items = keepGroup
+                                ? tracks.flatMap((tr) =>
+                                    tr.clips
+                                      .filter((c) => selectedClipIds.has(c.id))
+                                      .map((c) => ({
+                                        trackId: tr.id,
+                                        clipId: c.id,
+                                        origStartBeat: c.startBeat,
+                                        origLengthBeats: c.lengthBeats,
+                                      }))
+                                  )
+                                : undefined;
                               setDragState({
                                 type: 'resize-left',
                                 trackId: track.id,
@@ -2357,6 +2728,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                                 origStartBeat: clip.startBeat,
                                 origLengthBeats: clip.lengthBeats,
                                 origTotalBeats: totalClipBeats,
+                                items,
                               });
                             }}
                             className="absolute left-0 top-5 bottom-0 w-2 cursor-ew-resize hover:bg-[#ECEEF2]/35 transition-colors z-10"
@@ -2368,7 +2740,23 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                             onPointerDown={(e) => {
                               if (e.button !== 0) return;
                               e.stopPropagation();
-                              onSelectClip(track.id, clip.id, false);
+                              const keepGroup = selectedClipIds.has(clip.id) && selectedClipIds.size > 1;
+                              if (!keepGroup) {
+                                onSelectClip(track.id, clip.id, false);
+                              }
+                              const items = keepGroup
+                                ? tracks.flatMap((tr) =>
+                                    tr.clips
+                                      .filter((c) => selectedClipIds.has(c.id))
+                                      .map((c) => ({
+                                        trackId: tr.id,
+                                        clipId: c.id,
+                                        origStartBeat: c.startBeat,
+                                        origLengthBeats: c.lengthBeats,
+                                        origTotalBeats: getClipTotalBeats(c),
+                                      }))
+                                  )
+                                : undefined;
                               setDragState({
                                 type: 'resize-zone-right',
                                 trackId: track.id,
@@ -2378,6 +2766,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                                 origLengthBeats: clip.lengthBeats,
                                 origTotalBeats: totalClipBeats,
                                 clearLoop: true,
+                                items,
                               });
                             }}
                             className="absolute right-0 top-5 bottom-0 w-2.5 cursor-ew-resize flex items-center justify-center hover:bg-[#ECEEF2]/35 transition-colors z-10"
@@ -2415,17 +2804,45 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                           ? `${clip.name} · ${badges.join(' ')}`
                           : `${clip.name} · ${formatAudioDuration(clip.durationSec / speed)}`;
 
+                      const isAudioClipSelected = selectedClipIds.has(clip.id);
+                      const collectSelectedAudioItems = () =>
+                        tracks.flatMap((tr) =>
+                          (tr.audioClips ?? [])
+                            .filter((ac) => selectedClipIds.has(ac.id))
+                            .map((ac) => {
+                              const acSpeed = Math.max(0.25, Math.min(4, ac.playbackRate ?? 1));
+                              const acMaxLen = Math.max(0.25, (ac.durationSec / acSpeed) * (bpm / 60));
+                              const acFadeIn = Math.max(0, Math.min(ac.lengthBeats, ac.fadeInBeats ?? 0));
+                              const acFadeOut = Math.max(0, Math.min(ac.lengthBeats - acFadeIn, ac.fadeOutBeats ?? 0));
+                              return {
+                                trackId: tr.id,
+                                clipId: ac.id,
+                                origStartBeat: ac.startBeat,
+                                origLengthBeats: ac.lengthBeats,
+                                maxLengthBeats: acMaxLen,
+                                origFadeInBeats: acFadeIn,
+                                origFadeOutBeats: acFadeOut,
+                                origFadeInCurve: Math.max(-1, Math.min(1, ac.fadeInCurve ?? 0)),
+                                origFadeOutCurve: Math.max(-1, Math.min(1, ac.fadeOutCurve ?? 0)),
+                              };
+                            })
+                        );
+
                       return (
                         <div
                           key={clip.id}
                           data-clip="true"
                           onClick={(e) => {
                             e.stopPropagation();
+                            if (e.shiftKey) return;
                             onSelectTrack(track.id);
                           }}
                           onContextMenu={(e) => {
                             e.preventDefault();
                             e.stopPropagation();
+                            if (!selectedClipIds.has(clip.id)) {
+                              onSelectClips([clip.id], track.id);
+                            }
                             onSelectTrack(track.id);
                             setSidechainPopover(null);
                             setAudioClipMenu({
@@ -2439,22 +2856,45 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                             if (e.button !== 0) return;
                             if ((e.target as HTMLElement).closest('[data-resize], [data-fade-handle], button')) return;
                             e.stopPropagation();
-                            onSelectTrack(track.id);
+                            if (e.shiftKey) {
+                              const nextSelected = new Set(selectedClipIds);
+                              if (nextSelected.has(clip.id)) nextSelected.delete(clip.id);
+                              else nextSelected.add(clip.id);
+                              onSelectClips(Array.from(nextSelected), track.id);
+                              return;
+                            }
+                            const keepGroup = selectedClipIds.has(clip.id) && selectedClipIds.size > 1;
+                            if (!keepGroup) {
+                              onSelectClips([clip.id], track.id);
+                              onSelectTrack(track.id);
+                            }
+                            const audioItems = keepGroup
+                              ? collectSelectedAudioItems().map((it) => ({
+                                  trackId: it.trackId,
+                                  clipId: it.clipId,
+                                  origStartBeat: it.origStartBeat,
+                                }))
+                              : undefined;
                             setDragState({
                               type: 'audio-move',
                               trackId: track.id,
                               clipId: clip.id,
                               startX: e.clientX,
                               origStartBeat: clip.startBeat,
+                              items: audioItems,
                             });
                           }}
-                          className="group/clip absolute top-1.5 bottom-1.5 rounded-[5px] overflow-hidden cursor-grab active:cursor-grabbing ring-1 ring-black/40 hover:ring-[#ECEEF2]/70 transition-shadow"
+                          className={`group/clip absolute top-1.5 bottom-1.5 rounded-[5px] overflow-hidden cursor-grab active:cursor-grabbing transition-shadow ${
+                            isAudioClipSelected
+                              ? 'ring-2 ring-[#ECEEF2] shadow-lg z-10'
+                              : 'ring-1 ring-black/40 hover:ring-[#ECEEF2]/70'
+                          }`}
                           style={{
                             left: clip.startBeat * beatWidth,
                             width: widthPx,
                             backgroundColor: `${track.color}26`,
                           }}
-                          title="Drag to move · Drag top corners to fade in/out · Right-click for Gain (dB), Transpose & Speed"
+                          title="Drag to move · Shift+click to multi-select · Drag top corners to fade in/out · Right-click for Gain (dB), Transpose & Speed"
                         >
                           <div
                             className="h-5 px-2 flex items-center justify-between gap-1 text-[11px] font-medium text-[#111317] relative z-10"
@@ -2467,10 +2907,18 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                onDeleteAudioClip(track.id, clip.id);
+                                if (isAudioClipSelected && selectedClipIds.size > 1 && onDeleteClipsBatch) {
+                                  onDeleteClipsBatch(Array.from(selectedClipIds));
+                                } else {
+                                  onDeleteAudioClip(track.id, clip.id);
+                                }
                               }}
                               className="opacity-0 group-hover/clip:opacity-100 w-4 h-4 flex items-center justify-center rounded-sm hover:bg-black/20 transition-opacity shrink-0"
-                              title="Delete audio clip"
+                              title={
+                                isAudioClipSelected && selectedClipIds.size > 1
+                                  ? `Delete ${selectedClipIds.size} selected clips`
+                                  : 'Delete audio clip'
+                              }
                               aria-label="Delete audio clip"
                             >
                               <X className="w-2.5 h-2.5" />
@@ -2519,6 +2967,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                             onPointerDown={(e) => {
                               if (e.button !== 0) return;
                               e.stopPropagation();
+                              const keepGroup = isAudioClipSelected && selectedClipIds.size > 1;
                               setDragState({
                                 type: 'audio-fade-in',
                                 trackId: track.id,
@@ -2527,6 +2976,15 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                                 origFadeBeats: fadeInBeats,
                                 clipLengthBeats: clip.lengthBeats,
                                 otherFadeBeats: fadeOutBeats,
+                                items: keepGroup
+                                  ? collectSelectedAudioItems().map((it) => ({
+                                      trackId: it.trackId,
+                                      clipId: it.clipId,
+                                      origFadeBeats: it.origFadeInBeats,
+                                      clipLengthBeats: it.origLengthBeats,
+                                      otherFadeBeats: it.origFadeOutBeats,
+                                    }))
+                                  : undefined,
                               });
                             }}
                             className={`absolute top-5 w-2.5 h-2.5 -ml-[1px] z-20 cursor-ew-resize transition-opacity ${
@@ -2547,17 +3005,25 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                               onPointerDown={(e) => {
                                 if (e.button !== 0) return;
                                 e.stopPropagation();
+                                const keepGroup = isAudioClipSelected && selectedClipIds.size > 1;
                                 setDragState({
                                   type: 'audio-fade-in-curve',
                                   trackId: track.id,
                                   clipId: clip.id,
                                   startY: e.clientY,
                                   origCurve: fadeInCurve,
+                                  items: keepGroup
+                                    ? collectSelectedAudioItems().map((it) => ({
+                                        trackId: it.trackId,
+                                        clipId: it.clipId,
+                                        origCurve: it.origFadeInCurve,
+                                      }))
+                                    : undefined,
                                 });
                               }}
                               onDoubleClick={(e) => {
                                 e.stopPropagation();
-                                onUpdateAudioClip?.(track.id, clip.id, { fadeInCurve: 0 });
+                                applyAudioMenuUpdate(track.id, clip.id, () => ({ fadeInCurve: 0 }));
                               }}
                               className="absolute w-2.5 h-2.5 rounded-full bg-[#ECEEF2] border border-[#111317] shadow cursor-ns-resize z-30 -translate-x-1/2 -translate-y-1/2 hover:scale-125 hover:bg-[#E88D3F] transition-transform"
                               style={{
@@ -2574,6 +3040,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                             onPointerDown={(e) => {
                               if (e.button !== 0) return;
                               e.stopPropagation();
+                              const keepGroup = isAudioClipSelected && selectedClipIds.size > 1;
                               setDragState({
                                 type: 'audio-fade-out',
                                 trackId: track.id,
@@ -2582,6 +3049,15 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                                 origFadeBeats: fadeOutBeats,
                                 clipLengthBeats: clip.lengthBeats,
                                 otherFadeBeats: fadeInBeats,
+                                items: keepGroup
+                                  ? collectSelectedAudioItems().map((it) => ({
+                                      trackId: it.trackId,
+                                      clipId: it.clipId,
+                                      origFadeBeats: it.origFadeOutBeats,
+                                      clipLengthBeats: it.origLengthBeats,
+                                      otherFadeBeats: it.origFadeInBeats,
+                                    }))
+                                  : undefined,
                               });
                             }}
                             className={`absolute top-5 w-2.5 h-2.5 -mr-[1px] z-20 cursor-ew-resize transition-opacity ${
@@ -2602,17 +3078,25 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                               onPointerDown={(e) => {
                                 if (e.button !== 0) return;
                                 e.stopPropagation();
+                                const keepGroup = isAudioClipSelected && selectedClipIds.size > 1;
                                 setDragState({
                                   type: 'audio-fade-out-curve',
                                   trackId: track.id,
                                   clipId: clip.id,
                                   startY: e.clientY,
                                   origCurve: fadeOutCurve,
+                                  items: keepGroup
+                                    ? collectSelectedAudioItems().map((it) => ({
+                                        trackId: it.trackId,
+                                        clipId: it.clipId,
+                                        origCurve: it.origFadeOutCurve,
+                                      }))
+                                    : undefined,
                                 });
                               }}
                               onDoubleClick={(e) => {
                                 e.stopPropagation();
-                                onUpdateAudioClip?.(track.id, clip.id, { fadeOutCurve: 0 });
+                                applyAudioMenuUpdate(track.id, clip.id, () => ({ fadeOutCurve: 0 }));
                               }}
                               className="absolute w-2.5 h-2.5 rounded-full bg-[#ECEEF2] border border-[#111317] shadow cursor-ns-resize z-30 -translate-x-1/2 -translate-y-1/2 hover:scale-125 hover:bg-[#E88D3F] transition-transform"
                               style={{
@@ -2629,6 +3113,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                             onPointerDown={(e) => {
                               if (e.button !== 0) return;
                               e.stopPropagation();
+                              const keepGroup = isAudioClipSelected && selectedClipIds.size > 1;
                               setDragState({
                                 type: 'audio-resize-right',
                                 trackId: track.id,
@@ -2636,6 +3121,14 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                                 startX: e.clientX,
                                 origLengthBeats: clip.lengthBeats,
                                 maxLengthBeats: maxLenBeats,
+                                items: keepGroup
+                                  ? collectSelectedAudioItems().map((it) => ({
+                                      trackId: it.trackId,
+                                      clipId: it.clipId,
+                                      origLengthBeats: it.origLengthBeats,
+                                      maxLengthBeats: it.maxLengthBeats,
+                                    }))
+                                  : undefined,
                               });
                             }}
                             className="absolute right-0 top-5 bottom-0 w-2.5 cursor-ew-resize hover:bg-[#ECEEF2]/35 transition-colors z-10"
@@ -2873,12 +3366,14 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    const prevSpeed = Math.max(0.25, Math.min(4, clip.playbackRate ?? 1));
-                    onUpdateAudioClip?.(track.id, clip.id, {
-                      gainDb: 0,
-                      transposeSemis: 0,
-                      playbackRate: 1,
-                      lengthBeats: Math.max(0.25, clip.lengthBeats * prevSpeed),
+                    applyAudioMenuUpdate(track.id, clip.id, (c) => {
+                      const prevSpeed = Math.max(0.25, Math.min(4, c.playbackRate ?? 1));
+                      return {
+                        gainDb: 0,
+                        transposeSemis: 0,
+                        playbackRate: 1,
+                        lengthBeats: Math.max(0.25, c.lengthBeats * prevSpeed),
+                      };
                     });
                   }}
                   className="text-[10px] px-1.5 py-0.5 rounded bg-[#252B36] text-[#C5CBD6] hover:text-[#ECEEF2]"
@@ -2903,7 +3398,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                 <div className="flex items-center justify-between text-[11px] mb-1">
                   <button
                     type="button"
-                    onClick={() => onUpdateAudioClip?.(track.id, clip.id, { gainDb: 0 })}
+                    onClick={() => applyAudioMenuUpdate(track.id, clip.id, () => ({ gainDb: 0 }))}
                     className="text-[#C5CBD6] hover:text-[#E88D3F] transition-colors"
                     title="Click to reset to 0.0 dB"
                   >
@@ -2919,7 +3414,10 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                   max={12}
                   step={0.5}
                   value={gainDb}
-                  onChange={(e) => onUpdateAudioClip?.(track.id, clip.id, { gainDb: Number(e.target.value) })}
+                  onChange={(e) => {
+                    const nextVal = Number(e.target.value);
+                    applyAudioMenuUpdate(track.id, clip.id, () => ({ gainDb: nextVal }));
+                  }}
                   className="studio-slider w-full"
                 />
               </div>
@@ -2929,7 +3427,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                 <div className="flex items-center justify-between text-[11px] mb-1">
                   <button
                     type="button"
-                    onClick={() => onUpdateAudioClip?.(track.id, clip.id, { transposeSemis: 0 })}
+                    onClick={() => applyAudioMenuUpdate(track.id, clip.id, () => ({ transposeSemis: 0 }))}
                     className="text-[#C5CBD6] hover:text-[#E88D3F] transition-colors"
                     title="Click to reset to 0 st"
                   >
@@ -2945,7 +3443,10 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                   max={24}
                   step={1}
                   value={transpose}
-                  onChange={(e) => onUpdateAudioClip?.(track.id, clip.id, { transposeSemis: Number(e.target.value) })}
+                  onChange={(e) => {
+                    const nextVal = Number(e.target.value);
+                    applyAudioMenuUpdate(track.id, clip.id, () => ({ transposeSemis: nextVal }));
+                  }}
                   className="studio-slider w-full"
                 />
               </div>
@@ -2956,9 +3457,12 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      onUpdateAudioClip?.(track.id, clip.id, {
-                        playbackRate: 1,
-                        lengthBeats: Math.max(0.25, clip.lengthBeats * speed),
+                      applyAudioMenuUpdate(track.id, clip.id, (c) => {
+                        const cs = Math.max(0.25, Math.min(4, c.playbackRate ?? 1));
+                        return {
+                          playbackRate: 1,
+                          lengthBeats: Math.max(0.25, c.lengthBeats * cs),
+                        };
                       })
                     }
                     className="text-[#C5CBD6] hover:text-[#E88D3F] transition-colors"
@@ -2976,10 +3480,13 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                   value={speed}
                   onChange={(e) => {
                     const nextSpeed = Math.max(0.25, Math.min(4, Number(e.target.value)));
-                    const ratio = speed / nextSpeed;
-                    onUpdateAudioClip?.(track.id, clip.id, {
-                      playbackRate: nextSpeed,
-                      lengthBeats: Math.max(0.25, clip.lengthBeats * ratio),
+                    applyAudioMenuUpdate(track.id, clip.id, (c) => {
+                      const cs = Math.max(0.25, Math.min(4, c.playbackRate ?? 1));
+                      const ratio = cs / nextSpeed;
+                      return {
+                        playbackRate: nextSpeed,
+                        lengthBeats: Math.max(0.25, c.lengthBeats * ratio),
+                      };
                     });
                   }}
                   className="studio-slider w-full"
@@ -2990,12 +3497,18 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    onDeleteAudioClip(track.id, clip.id);
+                    if (selectedClipIds.has(clip.id) && selectedClipIds.size > 1 && onDeleteClipsBatch) {
+                      onDeleteClipsBatch(Array.from(selectedClipIds));
+                    } else {
+                      onDeleteAudioClip(track.id, clip.id);
+                    }
                     setAudioClipMenu(null);
                   }}
                   className="w-full h-7 rounded bg-[#272D39] hover:bg-[#DC2626]/25 border border-[#363E4E] hover:border-[#EF4444]/60 text-[11px] font-medium text-[#FCA5A5] transition-colors"
                 >
-                  Delete Clip
+                  {selectedClipIds.has(clip.id) && selectedClipIds.size > 1
+                    ? `Delete ${selectedClipIds.size} Clips`
+                    : 'Delete Clip'}
                 </button>
               </div>
             </div>

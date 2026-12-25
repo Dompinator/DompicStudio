@@ -245,22 +245,10 @@ const activePresetLoads = new Map<PianoPresetId, Promise<void>>();
 const listeners = new Set<() => void>();
 
 let sampleDbPromise: Promise<IDBDatabase> | null = null;
-let sharedLiveDecodeCtx: AudioContext | null = null;
+let emitStatusTimer: number | null = null;
 
-function getFallbackDecodeCtx(): AudioContext | null {
-  if (typeof window === 'undefined') return null;
-  if (!sharedLiveDecodeCtx) {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (AudioCtx) {
-      sharedLiveDecodeCtx = new AudioCtx();
-    }
-  }
-  return sharedLiveDecodeCtx;
-}
-
-function emitStatusChange(): void {
+function flushStatusChange(): void {
+  emitStatusTimer = null;
   listeners.forEach((fn) => {
     try {
       fn();
@@ -268,6 +256,18 @@ function emitStatusChange(): void {
       // Ignore subscriber errors
     }
   });
+}
+
+function emitStatusChange(immediate = false): void {
+  if (immediate) {
+    if (emitStatusTimer !== null) {
+      window.clearTimeout(emitStatusTimer);
+    }
+    flushStatusChange();
+    return;
+  }
+  if (emitStatusTimer !== null) return;
+  emitStatusTimer = window.setTimeout(flushStatusChange, 120);
 }
 
 export function subscribeSampleLoadStatus(listener: () => void): () => void {
@@ -538,14 +538,17 @@ export async function preloadInstrumentSamples(
   const bank = SAMPLE_BANKS[preset];
   if (!bank) return;
 
-  const decodeCtx = ctx ?? getFallbackDecodeCtx();
+  const decodeCtx = ctx;
   const isOffline = typeof OfflineAudioContext !== 'undefined' && decodeCtx instanceof OfflineAudioContext;
 
-  // Check if already ready for this context
+  // Check if already ready for this context (or bytes cached if no context yet)
   if (decodeCtx) {
     const map = getContextMap(decodeCtx);
     const allDecoded = bank.zones.every((z) => map.has(z.url) || failedUrls.has(z.url));
     if (allDecoded) return;
+  } else {
+    const allBytes = bank.zones.every((z) => rawByteCache.has(z.url) || failedUrls.has(z.url));
+    if (allBytes) return;
   }
 
   // Only share the promise for live playback; OfflineAudioContext always decodes its own buffers
@@ -554,7 +557,11 @@ export async function preloadInstrumentSamples(
     if (existing) {
       await existing;
       if (decodeCtx) {
-        await Promise.all(bank.zones.map((z) => decodeUrlForContext(decodeCtx, z.url)));
+        const batchSize = 2;
+        for (let i = 0; i < bank.zones.length; i += batchSize) {
+          const batch = bank.zones.slice(i, i + batchSize);
+          await Promise.all(batch.map((z) => decodeUrlForContext(decodeCtx, z.url)));
+        }
       }
       return;
     }
@@ -566,8 +573,8 @@ export async function preloadInstrumentSamples(
   );
 
   const runLoad = async () => {
-    emitStatusChange();
-    const batchSize = 4;
+    emitStatusChange(true);
+    const batchSize = 2;
     for (let i = 0; i < orderedZones.length; i += batchSize) {
       const batch = orderedZones.slice(i, i + batchSize);
       await Promise.all(
@@ -581,6 +588,7 @@ export async function preloadInstrumentSamples(
         })
       );
     }
+    emitStatusChange(true);
   };
 
   if (isOffline) {

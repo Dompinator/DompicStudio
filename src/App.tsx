@@ -194,6 +194,7 @@ export default function App() {
   const [isUpdating, setIsUpdating] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [selectedClipIds, setSelectedClipIds] = useState<Set<string>>(() => new Set());
+  const [selectedTrackIds, setSelectedTrackIds] = useState<Set<string>>(() => new Set());
   const [isExportingAudio, setIsExportingAudio] = useState(false);
   const [exportNotice, setExportNotice] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
   const [externalAudioDropTarget, setExternalAudioDropTarget] = useState<string | 'new' | null>(null);
@@ -216,8 +217,12 @@ export default function App() {
   projectsRef.current = projects;
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
+  const schedulerRunIdRef = useRef(0);
   const selectedClipIdsRef = useRef<Set<string>>(selectedClipIds);
   selectedClipIdsRef.current = selectedClipIds;
+  const selectedTrackIdsRef = useRef<Set<string>>(selectedTrackIds);
+  selectedTrackIdsRef.current = selectedTrackIds;
+  const lastSelectedTrackAnchorRef = useRef<string | null>(null);
   const clipboardClipsRef = useRef<Array<{ trackId: string; clip: MidiClip }>>([]);
   const undoStackRef = useRef<string[]>([]);
   const redoStackRef = useRef<string[]>([]);
@@ -304,32 +309,33 @@ export default function App() {
     }
   }, []);
 
-  // Debounced autosave to local .dsp project file (1.2s, skips no-op writes)
+  // Debounced autosave to localStorage + local .dsp project file (avoids synchronous JSON.stringify during drag/playback)
   useEffect(() => {
     if (!activeProjectId) return;
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      // Ignore quota issues
-    }
-
-    const sig = buildSaveSignature(state);
-    if (sig === lastSavedSignatureRef.current) return;
 
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
     }
 
-    setSaveStatus('saving');
     const targetProjectId = activeProjectId;
     const snapshot = state;
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
+      try {
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+      } catch {
+        // Ignore quota issues
+      }
+
+      const sig = buildSaveSignature(snapshot);
+      if (sig === lastSavedSignatureRef.current) return;
+
       const currentRecord = projectsRef.current.find((p) => p.id === targetProjectId);
       if (!currentRecord) {
         setSaveStatus('error');
         return;
       }
+      setSaveStatus('saving');
       void saveProjectState(currentRecord, snapshot)
         .then((updated) => {
           lastSavedSignatureRef.current = sig;
@@ -343,7 +349,7 @@ export default function App() {
         .catch(() => {
           setSaveStatus('error');
         });
-    }, 1200);
+    }, 900);
 
     return () => {
       if (saveTimerRef.current !== null) {
@@ -381,9 +387,14 @@ export default function App() {
       syncHistoryCounts();
       setState(nextState);
       audioEngine.setBpm(nextState.bpm);
-      void preloadProjectDrumSamples(nextState.tracks);
+      window.setTimeout(() => {
+        void preloadProjectDrumSamples(nextState.tracks, audioEngine.getExistingContext() ?? undefined);
+      }, 150);
       setActiveProjectId(proj.id);
       setSelectedClipIds(new Set());
+      const firstTrackId = nextState.selectedTrackId;
+      setSelectedTrackIds(firstTrackId ? new Set([firstTrackId]) : new Set());
+      lastSelectedTrackAnchorRef.current = firstTrackId;
       setSaveStatus('saved');
       setPlayheadBeat(0);
       setScrollResetToken((n) => n + 1);
@@ -481,14 +492,16 @@ export default function App() {
     anchorBeat: number;
     lastScheduledBeat: number;
     lastMetronomeBeat: number;
+    lastTickAudioNow: number;
     firedAudioKeys: Set<string>;
   }>({
     timerId: null,
     rafId: null,
     anchorTime: 0,
     anchorBeat: 0,
-    lastScheduledBeat: -0.001,
+    lastScheduledBeat: -0.005,
     lastMetronomeBeat: -1,
+    lastTickAudioNow: 0,
     firedAudioKeys: new Set(),
   });
 
@@ -691,33 +704,28 @@ export default function App() {
       return;
     }
 
-    const serialized = JSON.stringify(state.tracks);
     if (!lastCommittedTracksRef.current) {
-      lastCommittedTracksRef.current = serialized;
+      lastCommittedTracksRef.current = JSON.stringify(state.tracks);
       return;
     }
-    if (serialized === lastCommittedTracksRef.current) return;
 
-    if (pendingUndoSnapshotRef.current === null) {
-      pendingUndoSnapshotRef.current = lastCommittedTracksRef.current;
-      syncHistoryCounts();
-    }
     if (historyTimerRef.current !== null) {
       window.clearTimeout(historyTimerRef.current);
     }
+    const tracksSnapshot = state.tracks;
     historyTimerRef.current = window.setTimeout(() => {
       historyTimerRef.current = null;
-      if (pendingUndoSnapshotRef.current !== null) {
-        undoStackRef.current.push(pendingUndoSnapshotRef.current);
-        if (undoStackRef.current.length > 60) {
-          undoStackRef.current.shift();
-        }
-        redoStackRef.current = [];
-        pendingUndoSnapshotRef.current = null;
+      const serialized = JSON.stringify(tracksSnapshot);
+      if (serialized === lastCommittedTracksRef.current) return;
+      undoStackRef.current.push(lastCommittedTracksRef.current);
+      if (undoStackRef.current.length > 60) {
+        undoStackRef.current.shift();
       }
+      redoStackRef.current = [];
+      pendingUndoSnapshotRef.current = null;
       lastCommittedTracksRef.current = serialized;
       syncHistoryCounts();
-    }, 280);
+    }, 320);
   }, [state.tracks, activeProjectId, syncHistoryCounts]);
 
   const flushPendingHistory = useCallback(() => {
@@ -903,6 +911,7 @@ export default function App() {
 
   // Transport stop helper
   const stopScheduler = useCallback((resetToZero: boolean) => {
+    schedulerRunIdRef.current += 1;
     const s = schedulerRef.current;
     if (s.timerId !== null) {
       window.clearInterval(s.timerId);
@@ -912,8 +921,13 @@ export default function App() {
       window.cancelAnimationFrame(s.rafId);
       s.rafId = null;
     }
-    audioEngine.stopAllVoices(true);
+    isPlayingRef.current = false;
     setIsPlaying(false);
+    try {
+      audioEngine.stopAllVoices(true);
+    } catch {
+      // Ignore audio shutdown issues so UI transport always recovers
+    }
     if (resetToZero) {
       playheadRef.current = 0;
       setPlayheadBeat(0);
@@ -974,6 +988,7 @@ export default function App() {
   );
 
   const startScheduler = useCallback(() => {
+    const runId = ++schedulerRunIdRef.current;
     const s = schedulerRef.current;
     // Defensive cleanup so two schedulers can never run simultaneously
     if (s.timerId !== null) {
@@ -984,263 +999,293 @@ export default function App() {
       window.cancelAnimationFrame(s.rafId);
       s.rafId = null;
     }
-    audioEngine.stopAllVoices(true);
-
-    const currentAtStart = stateRef.current;
-    audioEngine.setBpm(currentAtStart.bpm);
-    const now = audioEngine.getCurrentTime();
-    const startBeat = playheadRef.current;
-    s.anchorTime = now;
-    s.anchorBeat = startBeat;
-    s.lastScheduledBeat = startBeat - 0.0001;
-    s.lastMetronomeBeat = Math.floor(startBeat) - 1;
-    s.firedAudioKeys.clear();
-    setIsPlaying(true);
-
-    if (hostStatus.connected) {
-      const transportLoopEnd = computeEffectivePlayLoopEnd(currentAtStart);
-      if ((hostStatus.apiLevel ?? 1) >= 2) {
-        void vstBridge.syncSequences(buildVstSequencePayload(currentAtStart.tracks), {
-          playing: true,
-          bpm: currentAtStart.bpm,
-          positionBeats: startBeat,
-          loopEnabled: currentAtStart.loopEnabled,
-          loopStartBeat: 0,
-          loopEndBeat: transportLoopEnd,
-        });
-      } else {
-        void vstBridge.setTransport(true, currentAtStart.bpm, startBeat, {
-          loopEnabled: currentAtStart.loopEnabled,
-          loopStartBeat: 0,
-          loopEndBeat: transportLoopEnd,
-        });
-      }
+    try {
+      audioEngine.stopAllVoices(true);
+    } catch {
+      // Ignore voice stop errors
     }
 
-    const LOOKAHEAD_SEC = 0.18;
-    let lastTickAudioNow = now;
-    let lastUiUpdateMs = 0;
+    isPlayingRef.current = true;
+    setIsPlaying(true);
 
-    const tick = () => {
-      // Skip scheduling while tab is hidden so notes never pile up against a throttled timer
-      if (document.hidden) return;
+    const launchLoop = () => {
+      if (schedulerRunIdRef.current !== runId || !isPlayingRef.current) return;
 
-      const currentState = stateRef.current;
-      const secPerBeat = 60 / Math.max(40, currentState.bpm);
-      const audioNow = audioEngine.getCurrentTime();
-      const dtAudio = audioNow - lastTickAudioNow;
-      lastTickAudioNow = audioNow;
+      const currentAtStart = stateRef.current;
+      audioEngine.setBpm(currentAtStart.bpm);
+      const now = audioEngine.getCurrentTime();
+      const startBeat = Math.max(0, playheadRef.current);
+      s.anchorTime = now;
+      s.anchorBeat = startBeat;
+      s.lastScheduledBeat = startBeat - 0.005;
+      s.lastMetronomeBeat = Math.floor(startBeat) - 1;
+      s.lastTickAudioNow = now;
+      s.firedAudioKeys.clear();
 
-      const elapsedBeats = (audioNow - s.anchorTime) / secPerBeat;
-      let currentBeat = s.anchorBeat + elapsedBeats;
-
-      // Loop boundary
-      let maxEnd = 0;
-      for (const t of currentState.tracks) {
-        for (const c of t.clips) {
-          maxEnd = Math.max(maxEnd, c.startBeat + getClipTotalBeats(c));
-        }
-        for (const c of t.audioClips ?? []) {
-          maxEnd = Math.max(maxEnd, c.startBeat + c.lengthBeats);
+      if (hostStatus.connected) {
+        const transportLoopEnd = computeEffectivePlayLoopEnd(currentAtStart);
+        if ((hostStatus.apiLevel ?? 1) >= 2) {
+          void vstBridge.syncSequences(buildVstSequencePayload(currentAtStart.tracks), {
+            playing: true,
+            bpm: currentAtStart.bpm,
+            positionBeats: startBeat,
+            loopEnabled: currentAtStart.loopEnabled,
+            loopStartBeat: 0,
+            loopEndBeat: transportLoopEnd,
+          });
+        } else {
+          void vstBridge.setTransport(true, currentAtStart.bpm, startBeat, {
+            loopEnabled: currentAtStart.loopEnabled,
+            loopStartBeat: 0,
+            loopEndBeat: transportLoopEnd,
+          });
         }
       }
-      const loopEnd = currentState.loopEnabled
-        ? Math.max(BEATS_PER_BAR, maxEnd > 0 ? Math.ceil(maxEnd / BEATS_PER_BAR) * BEATS_PER_BAR : currentState.loopEndBeat)
-        : Math.max(currentState.totalBars * BEATS_PER_BAR, maxEnd + BEATS_PER_BAR);
 
-      // Catch-up guard: if the tab slept/stalled (>0.35s jump or >2 beats behind),
-      // fast-forward cleanly instead of spawning hundreds of missed notes in one frame!
-      if (dtAudio > 0.35 || currentBeat - s.lastScheduledBeat > 2.0) {
-        audioEngine.stopAllVoices((hostStatus.apiLevel ?? 1) < 2);
-        if (currentState.loopEnabled && loopEnd > 0) {
-          currentBeat = ((currentBeat % loopEnd) + loopEnd) % loopEnd;
-          s.anchorBeat = currentBeat;
-          s.anchorTime = audioNow;
+      const LOOKAHEAD_SEC = 0.18;
+      let lastUiUpdateMs = 0;
+
+      const tick = () => {
+        if (schedulerRunIdRef.current !== runId || !isPlayingRef.current) return;
+        // Skip scheduling while tab is hidden so notes never pile up against a throttled timer
+        if (document.hidden) return;
+
+        const currentState = stateRef.current;
+        const secPerBeat = 60 / Math.max(40, currentState.bpm);
+        const audioNow = audioEngine.getCurrentTime();
+        const dtAudio = audioNow - s.lastTickAudioNow;
+        s.lastTickAudioNow = audioNow;
+
+        const elapsedBeats = (audioNow - s.anchorTime) / secPerBeat;
+        let currentBeat = s.anchorBeat + elapsedBeats;
+
+        // Loop boundary
+        let maxEnd = 0;
+        for (const t of currentState.tracks) {
+          for (const c of t.clips) {
+            maxEnd = Math.max(maxEnd, c.startBeat + getClipTotalBeats(c));
+          }
+          for (const c of t.audioClips ?? []) {
+            maxEnd = Math.max(maxEnd, c.startBeat + c.lengthBeats);
+          }
         }
-        s.lastScheduledBeat = currentBeat - 0.005;
-        s.lastMetronomeBeat = Math.floor(currentBeat) - 1;
-        s.firedAudioKeys.clear();
-        playheadRef.current = currentBeat;
-      }
+        const loopEnd = currentState.loopEnabled
+          ? Math.max(BEATS_PER_BAR, maxEnd > 0 ? Math.ceil(maxEnd / BEATS_PER_BAR) * BEATS_PER_BAR : currentState.loopEndBeat)
+          : Math.max(currentState.totalBars * BEATS_PER_BAR, maxEnd + BEATS_PER_BAR);
 
-      const windowEndBeat = currentBeat + LOOKAHEAD_SEC / secPerBeat;
-
-      if (currentBeat >= loopEnd) {
-        if (currentState.loopEnabled) {
-          // When native C++ sequencer is active, let C++ handle the loop boundary sample-accurately without HTTP panic!
+        // Catch-up guard: if the tab slept/stalled (>0.35s jump or >2 beats behind),
+        // fast-forward cleanly instead of spawning hundreds of missed notes in one frame!
+        if (dtAudio > 0.35 || currentBeat - s.lastScheduledBeat > 2.0) {
           audioEngine.stopAllVoices((hostStatus.apiLevel ?? 1) < 2);
-          s.anchorTime = audioNow;
-          s.anchorBeat = 0;
-          s.lastScheduledBeat = -0.0001;
-          s.lastMetronomeBeat = -1;
+          if (currentState.loopEnabled && loopEnd > 0) {
+            currentBeat = ((currentBeat % loopEnd) + loopEnd) % loopEnd;
+            s.anchorBeat = currentBeat;
+            s.anchorTime = audioNow;
+          }
+          s.lastScheduledBeat = currentBeat - 0.005;
+          s.lastMetronomeBeat = Math.floor(currentBeat) - 1;
+          s.lastTickAudioNow = audioNow;
           s.firedAudioKeys.clear();
-          playheadRef.current = 0;
-          setScrollResetToken((n) => n + 1);
-          return;
+          playheadRef.current = currentBeat;
         }
-        stopScheduler(true);
-        return;
-      }
 
-      // Metronome click
-      if (currentState.metronomeEnabled) {
-        const nextBeatInt = Math.ceil(currentBeat);
-        if (nextBeatInt <= windowEndBeat && nextBeatInt > s.lastMetronomeBeat) {
-          const clickTime = s.anchorTime + (nextBeatInt - s.anchorBeat) * secPerBeat;
-          audioEngine.scheduleMetronomeClick(clickTime, nextBeatInt % BEATS_PER_BAR === 0);
-          s.lastMetronomeBeat = nextBeatInt;
+        if (currentBeat >= loopEnd) {
+          if (currentState.loopEnabled) {
+            // Wrap immediately and fall through so Beat 0 fires right on the downbeat
+            audioEngine.stopAllVoices((hostStatus.apiLevel ?? 1) < 2);
+            s.anchorTime = audioNow;
+            s.anchorBeat = 0;
+            s.lastScheduledBeat = -0.005;
+            s.lastMetronomeBeat = -1;
+            s.lastTickAudioNow = audioNow;
+            s.firedAudioKeys.clear();
+            currentBeat = 0;
+            playheadRef.current = 0;
+            setScrollResetToken((n) => n + 1);
+          } else {
+            stopScheduler(true);
+            return;
+          }
         }
-      }
 
-      // Solo check
-      const anySolo = currentState.tracks.some((t) => t.solo);
-      const firedKeys = new Set<string>();
+        const windowEndBeat = currentBeat + LOOKAHEAD_SEC / secPerBeat;
 
-      for (const track of currentState.tracks) {
-        if (track.muted || (anySolo && !track.solo)) continue;
-        const normalToPlay: Array<{ pitch: number; velocity: number; scheduleTime: number; durationSec: number }> = [];
-        const slideToPlay: Array<{ pitch: number; scheduleTime: number; durationSec: number }> = [];
+        // Metronome click
+        if (currentState.metronomeEnabled) {
+          let nextBeatInt = Math.max(s.lastMetronomeBeat + 1, Math.ceil(currentBeat));
+          while (nextBeatInt <= windowEndBeat && nextBeatInt < loopEnd) {
+            const clickTime = s.anchorTime + (nextBeatInt - s.anchorBeat) * secPerBeat;
+            audioEngine.scheduleMetronomeClick(clickTime, nextBeatInt % BEATS_PER_BAR === 0);
+            s.lastMetronomeBeat = nextBeatInt;
+            nextBeatInt += 1;
+          }
+        }
 
-        for (const clip of track.clips) {
-          const totalClipBeats = getClipTotalBeats(clip);
-          const patternLen = Math.max(0.25, clip.lengthBeats);
-          for (let repOffset = 0; repOffset < totalClipBeats - 0.001; repOffset += patternLen) {
-            for (const note of clip.notes) {
-              if (note.startBeat >= patternLen - 0.001) continue;
-              const relStart = repOffset + note.startBeat;
-              if (relStart >= totalClipBeats - 0.001) continue;
-              const noteStart = clip.startBeat + relStart;
-              if (noteStart > s.lastScheduledBeat && noteStart <= windowEndBeat && noteStart < loopEnd) {
-                const dedupKey = `${track.id}:${note.slide ? 'S' : 'N'}:${note.pitch}:${Math.round(noteStart * 64)}`;
-                if (firedKeys.has(dedupKey)) continue;
-                firedKeys.add(dedupKey);
-                const scheduleTime = s.anchorTime + (noteStart - s.anchorBeat) * secPerBeat;
-                const maxDurBeats = Math.min(patternLen - note.startBeat, totalClipBeats - relStart);
-                const clippedDurBeats = Math.min(note.durationBeats, Math.max(0.05, maxDurBeats));
-                if (note.slide) {
-                  slideToPlay.push({
-                    pitch: note.pitch,
-                    scheduleTime,
-                    durationSec: clippedDurBeats * secPerBeat,
-                  });
-                } else {
-                  normalToPlay.push({
-                    pitch: note.pitch,
-                    velocity: note.velocity,
-                    scheduleTime,
-                    durationSec: clippedDurBeats * secPerBeat,
-                  });
+        // Solo check
+        const anySolo = currentState.tracks.some((t) => t.solo);
+        const firedKeys = new Set<string>();
+
+        for (const track of currentState.tracks) {
+          if (track.muted || (anySolo && !track.solo)) continue;
+          const normalToPlay: Array<{ pitch: number; velocity: number; scheduleTime: number; durationSec: number }> = [];
+          const slideToPlay: Array<{ pitch: number; scheduleTime: number; durationSec: number }> = [];
+
+          for (const clip of track.clips) {
+            const totalClipBeats = getClipTotalBeats(clip);
+            const patternLen = Math.max(0.25, clip.lengthBeats);
+            for (let repOffset = 0; repOffset < totalClipBeats - 0.001; repOffset += patternLen) {
+              for (const note of clip.notes) {
+                if (note.startBeat >= patternLen - 0.001) continue;
+                const relStart = repOffset + note.startBeat;
+                if (relStart >= totalClipBeats - 0.001) continue;
+                const noteStart = clip.startBeat + relStart;
+                if (noteStart > s.lastScheduledBeat && noteStart <= windowEndBeat && noteStart < loopEnd) {
+                  const dedupKey = `${track.id}:${note.slide ? 'S' : 'N'}:${note.pitch}:${Math.round(noteStart * 64)}`;
+                  if (firedKeys.has(dedupKey)) continue;
+                  firedKeys.add(dedupKey);
+                  const scheduleTime = s.anchorTime + (noteStart - s.anchorBeat) * secPerBeat;
+                  const maxDurBeats = Math.min(patternLen - note.startBeat, totalClipBeats - relStart);
+                  const clippedDurBeats = Math.min(note.durationBeats, Math.max(0.05, maxDurBeats));
+                  if (note.slide) {
+                    slideToPlay.push({
+                      pitch: note.pitch,
+                      scheduleTime,
+                      durationSec: clippedDurBeats * secPerBeat,
+                    });
+                  } else {
+                    normalToPlay.push({
+                      pitch: note.pitch,
+                      velocity: note.velocity,
+                      scheduleTime,
+                      durationSec: clippedDurBeats * secPerBeat,
+                    });
+                  }
                 }
               }
             }
           }
-        }
 
-        // First trigger non-slide notes, then apply slide glides so voices starting on the same beat also glide cleanly
-        for (const n of normalToPlay) {
-          audioEngine.scheduleNote(track, n.pitch, n.velocity, n.scheduleTime, n.durationSec);
-        }
-        for (const sl of slideToPlay) {
-          audioEngine.scheduleSlideNote(track, sl.pitch, sl.scheduleTime, sl.durationSec);
-        }
+          // First trigger non-slide notes, then apply slide glides so voices starting on the same beat also glide cleanly
+          for (const n of normalToPlay) {
+            audioEngine.scheduleNote(track, n.pitch, n.velocity, n.scheduleTime, n.durationSec);
+          }
+          for (const sl of slideToPlay) {
+            audioEngine.scheduleSlideNote(track, sl.pitch, sl.scheduleTime, sl.durationSec);
+          }
 
-        // Schedule Sound Track audio clips (.mp3, .wav, .ogg, mic recordings)
-        for (const aClip of track.audioClips ?? []) {
-          const clipStart = aClip.startBeat;
-          const clipEnd = aClip.startBeat + aClip.lengthBeats;
-          const audioKey = `${track.id}:${aClip.id}`;
-          if (s.firedAudioKeys.has(audioKey)) continue;
+          // Schedule Sound Track audio clips (.mp3, .wav, .ogg, mic recordings)
+          for (const aClip of track.audioClips ?? []) {
+            const clipStart = aClip.startBeat;
+            const clipEnd = aClip.startBeat + aClip.lengthBeats;
+            const audioKey = `${track.id}:${aClip.id}`;
+            if (s.firedAudioKeys.has(audioKey)) continue;
 
-          if (clipStart > s.lastScheduledBeat && clipStart <= windowEndBeat && clipStart < loopEnd) {
-            s.firedAudioKeys.add(audioKey);
-            const scheduleTime = s.anchorTime + (clipStart - s.anchorBeat) * secPerBeat;
-            audioEngine.scheduleAudioClip(
-              track,
-              aClip,
-              scheduleTime,
-              aClip.offsetSec,
-              aClip.lengthBeats * secPerBeat
-            );
-          } else if (
-            s.lastScheduledBeat < s.anchorBeat &&
-            s.anchorBeat > clipStart &&
-            s.anchorBeat < clipEnd
-          ) {
-            s.firedAudioKeys.add(audioKey);
-            const speed = Math.max(0.25, Math.min(4, aClip.playbackRate ?? 1));
-            const offsetIntoClipSec = (s.anchorBeat - clipStart) * secPerBeat;
-            const remainingSec = (clipEnd - s.anchorBeat) * secPerBeat;
-            audioEngine.scheduleAudioClip(
-              track,
-              aClip,
-              s.anchorTime,
-              aClip.offsetSec + offsetIntoClipSec * speed,
-              remainingSec
-            );
+            if (clipStart > s.lastScheduledBeat && clipStart <= windowEndBeat && clipStart < loopEnd) {
+              s.firedAudioKeys.add(audioKey);
+              const scheduleTime = s.anchorTime + (clipStart - s.anchorBeat) * secPerBeat;
+              audioEngine.scheduleAudioClip(
+                track,
+                aClip,
+                scheduleTime,
+                aClip.offsetSec,
+                aClip.lengthBeats * secPerBeat
+              );
+            } else if (
+              s.lastScheduledBeat < s.anchorBeat &&
+              s.anchorBeat > clipStart &&
+              s.anchorBeat < clipEnd
+            ) {
+              s.firedAudioKeys.add(audioKey);
+              const speed = Math.max(0.25, Math.min(4, aClip.playbackRate ?? 1));
+              const offsetIntoClipSec = (s.anchorBeat - clipStart) * secPerBeat;
+              const remainingSec = (clipEnd - s.anchorBeat) * secPerBeat;
+              audioEngine.scheduleAudioClip(
+                track,
+                aClip,
+                s.anchorTime,
+                aClip.offsetSec + offsetIntoClipSec * speed,
+                remainingSec
+              );
+            }
           }
         }
-      }
 
-      s.lastScheduledBeat = Math.max(s.lastScheduledBeat, windowEndBeat);
-    };
+        s.lastScheduledBeat = Math.max(s.lastScheduledBeat, windowEndBeat);
+      };
 
-    const animate = (ts: number) => {
-      if (!document.hidden) {
-        const currentState = stateRef.current;
-        const secPerBeat = 60 / Math.max(40, currentState.bpm);
-        const audioNow = audioEngine.getCurrentTime();
-        const beat = Math.max(0, s.anchorBeat + (audioNow - s.anchorTime) / secPerBeat);
-        playheadRef.current = beat;
+      const animate = (ts: number) => {
+        if (schedulerRunIdRef.current !== runId || !isPlayingRef.current) return;
+        if (!document.hidden) {
+          const currentState = stateRef.current;
+          const secPerBeat = 60 / Math.max(40, currentState.bpm);
+          const audioNow = audioEngine.getCurrentTime();
+          const beat = Math.max(0, s.anchorBeat + (audioNow - s.anchorTime) / secPerBeat);
+          playheadRef.current = beat;
 
-        // Real-time track automation evaluation and sidechain ducking
-        audioEngine.updateLiveAutomationAndSidechain(currentState.tracks, beat);
+          // Real-time track automation evaluation and sidechain ducking
+          audioEngine.updateLiveAutomationAndSidechain(currentState.tracks, beat);
 
-        // Throttle full-app React re-renders (~30fps) so UI never starves audio scheduling
-        if (ts - lastUiUpdateMs >= 33) {
-          lastUiUpdateMs = ts;
-          setPlayheadBeat(beat);
+          // Throttle full-app React re-renders (~30fps) so UI never starves audio scheduling
+          if (ts - lastUiUpdateMs >= 33) {
+            lastUiUpdateMs = ts;
+            setPlayheadBeat(beat);
+          }
         }
-      }
+        s.rafId = window.requestAnimationFrame(animate);
+      };
+
+      tick();
+      s.timerId = window.setInterval(tick, 25);
       s.rafId = window.requestAnimationFrame(animate);
     };
 
-    tick();
-    s.timerId = window.setInterval(tick, 25);
-    s.rafId = window.requestAnimationFrame(animate);
+    const resumePromise = audioEngine.resumeContext();
+    if (audioEngine.getExistingContext()?.state === 'running') {
+      launchLoop();
+    } else {
+      void resumePromise.then(() => {
+        launchLoop();
+      });
+    }
   }, [hostStatus.connected, hostStatus.apiLevel, stopScheduler, buildVstSequencePayload, computeEffectivePlayLoopEnd]);
 
   // Adjust anchor smoothly if BPM changes while playing
   const handleChangeBpm = useCallback((nextBpm: number) => {
+    const oldBpm = stateRef.current.bpm;
     audioEngine.setBpm(nextBpm);
     stateRef.current.tracks.forEach((t) => {
       audioEngine.syncTrackFx(t, nextBpm);
       if (t.kind === 'dompicwave') audioEngine.syncDompicWaveTrack(t, nextBpm);
     });
     setState((prev) => ({ ...prev, bpm: nextBpm }));
-    if (isPlaying) {
+    if (isPlayingRef.current) {
       const s = schedulerRef.current;
       const now = audioEngine.getCurrentTime();
-      const oldSecPerBeat = 60 / Math.max(40, stateRef.current.bpm);
-      s.anchorBeat = s.anchorBeat + (now - s.anchorTime) / oldSecPerBeat;
+      const oldSecPerBeat = 60 / Math.max(40, oldBpm);
+      const currentBeat = Math.max(0, s.anchorBeat + (now - s.anchorTime) / oldSecPerBeat);
+      s.anchorBeat = currentBeat;
       s.anchorTime = now;
+      s.lastTickAudioNow = now;
+      s.lastScheduledBeat = currentBeat - 0.005;
+      s.lastMetronomeBeat = Math.floor(currentBeat) - 1;
       if (hostStatus.connected) {
         const current = stateRef.current;
-        void vstBridge.setTransport(true, nextBpm, s.anchorBeat, {
+        void vstBridge.setTransport(true, nextBpm, currentBeat, {
           loopEnabled: current.loopEnabled,
           loopStartBeat: 0,
           loopEndBeat: computeEffectivePlayLoopEnd(current),
         });
       }
     }
-  }, [isPlaying, hostStatus.connected, computeEffectivePlayLoopEnd]);
+  }, [hostStatus.connected, computeEffectivePlayLoopEnd]);
 
   const handleTogglePlay = useCallback(() => {
-    if (isPlaying) {
+    if (isPlayingRef.current) {
       stopScheduler(false);
     } else {
       startScheduler();
     }
-  }, [isPlaying, startScheduler, stopScheduler]);
+  }, [startScheduler, stopScheduler]);
 
   const handleSeekBeat = useCallback((beat: number) => {
     const safeBeat = Math.max(0, beat);
@@ -1249,12 +1294,14 @@ export default function App() {
     if (safeBeat === 0) {
       setScrollResetToken((n) => n + 1);
     }
-    if (isPlaying) {
+    if (isPlayingRef.current) {
       audioEngine.stopAllVoices(true);
       const s = schedulerRef.current;
-      s.anchorTime = audioEngine.getCurrentTime();
+      const now = audioEngine.getCurrentTime();
+      s.anchorTime = now;
       s.anchorBeat = safeBeat;
-      s.lastScheduledBeat = safeBeat - 0.0001;
+      s.lastTickAudioNow = now;
+      s.lastScheduledBeat = safeBeat - 0.005;
       s.lastMetronomeBeat = Math.floor(safeBeat) - 1;
       s.firedAudioKeys.clear();
       if (hostStatus.connected) {
@@ -1266,12 +1313,12 @@ export default function App() {
         });
       }
     }
-  }, [isPlaying, hostStatus.connected, computeEffectivePlayLoopEnd]);
+  }, [hostStatus.connected, computeEffectivePlayLoopEnd]);
 
   // Spacebar play/pause shortcut
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.code !== 'Space') return;
+      if (e.code !== 'Space' || e.repeat) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       if (
@@ -1767,6 +1814,12 @@ export default function App() {
   );
 
   const handleDeleteAudioClip = useCallback((trackId: string, clipId: string) => {
+    setSelectedClipIds((prev) => {
+      if (!prev.has(clipId)) return prev;
+      const next = new Set(prev);
+      next.delete(clipId);
+      return next;
+    });
     setState((prev) => ({
       ...prev,
       tracks: prev.tracks.map((t) =>
@@ -1779,6 +1832,105 @@ export default function App() {
       ),
     }));
   }, []);
+
+  const handleMoveMultipleAudioClips = useCallback(
+    (moves: Array<{ trackId: string; clipId: string; newStartBeat: number }>) => {
+      if (moves.length === 0) return;
+      const byClipId = new Map(moves.map((m) => [m.clipId, Math.max(0, m.newStartBeat)]));
+      setState((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) => {
+          const aClips = t.audioClips ?? [];
+          if (!aClips.some((c) => byClipId.has(c.id))) return t;
+          return {
+            ...t,
+            audioClips: aClips.map((c) =>
+              byClipId.has(c.id) ? { ...c, startBeat: byClipId.get(c.id)! } : c
+            ),
+          };
+        }),
+      }));
+    },
+    []
+  );
+
+  const handleResizeMultipleAudioClips = useCallback(
+    (updates: Array<{ trackId: string; clipId: string; newLengthBeats: number }>) => {
+      if (updates.length === 0) return;
+      const byClipId = new Map(updates.map((u) => [u.clipId, Math.max(0.25, u.newLengthBeats)]));
+      setState((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) => {
+          const aClips = t.audioClips ?? [];
+          if (!aClips.some((c) => byClipId.has(c.id))) return t;
+          return {
+            ...t,
+            audioClips: aClips.map((c) => {
+              const safeLen = byClipId.get(c.id);
+              if (safeLen === undefined) return c;
+              let fadeIn = Math.max(0, c.fadeInBeats ?? 0);
+              let fadeOut = Math.max(0, c.fadeOutBeats ?? 0);
+              if (fadeIn + fadeOut > safeLen) {
+                const scale = safeLen / Math.max(0.001, fadeIn + fadeOut);
+                fadeIn *= scale;
+                fadeOut *= scale;
+              }
+              return {
+                ...c,
+                lengthBeats: safeLen,
+                ...(c.fadeInBeats !== undefined ? { fadeInBeats: fadeIn } : {}),
+                ...(c.fadeOutBeats !== undefined ? { fadeOutBeats: fadeOut } : {}),
+              };
+            }),
+          };
+        }),
+      }));
+    },
+    []
+  );
+
+  const handleUpdateMultipleAudioClips = useCallback(
+    (updates: Array<{ trackId: string; clipId: string; patch: Partial<AudioClip> }>) => {
+      if (updates.length === 0) return;
+      const byClipId = new Map(updates.map((u) => [u.clipId, u.patch]));
+      setState((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) => {
+          const aClips = t.audioClips ?? [];
+          if (!aClips.some((c) => byClipId.has(c.id))) return t;
+          return {
+            ...t,
+            audioClips: aClips.map((c) => {
+              const patch = byClipId.get(c.id);
+              if (!patch) return c;
+              const next: AudioClip = { ...c, ...patch };
+              const len = Math.max(0.25, next.lengthBeats);
+              let fadeIn = Math.max(0, next.fadeInBeats ?? 0);
+              let fadeOut = Math.max(0, next.fadeOutBeats ?? 0);
+              if (fadeIn + fadeOut > len) {
+                if (patch.fadeInBeats !== undefined && patch.fadeOutBeats === undefined) {
+                  fadeIn = Math.min(len, fadeIn);
+                  fadeOut = Math.max(0, len - fadeIn);
+                } else if (patch.fadeOutBeats !== undefined && patch.fadeInBeats === undefined) {
+                  fadeOut = Math.min(len, fadeOut);
+                  fadeIn = Math.max(0, len - fadeOut);
+                } else {
+                  const scale = len / Math.max(0.001, fadeIn + fadeOut);
+                  fadeIn *= scale;
+                  fadeOut *= scale;
+                }
+              }
+              if (next.fadeInBeats !== undefined) next.fadeInBeats = fadeIn;
+              if (next.fadeOutBeats !== undefined) next.fadeOutBeats = fadeOut;
+              next.lengthBeats = len;
+              return next;
+            }),
+          };
+        }),
+      }));
+    },
+    []
+  );
 
   const handleAddVstTrack = useCallback(
     (plugin: VstPluginRef) => {
@@ -1887,6 +2039,29 @@ export default function App() {
     [hostStatus.connected]
   );
 
+  const handleUpdateMultipleTracks = useCallback(
+    (updates: Array<{ trackId: string; patch: Partial<Pick<Track, 'volume' | 'pan' | 'muted' | 'solo'>> }>) => {
+      if (updates.length === 0) return;
+      const byTrackId = new Map(updates.map((u) => [u.trackId, u.patch]));
+      setState((prev) => {
+        const tracks = prev.tracks.map((t) => {
+          const patch = byTrackId.get(t.id);
+          return patch ? { ...t, ...patch } : t;
+        });
+        if (hostStatus.connected) {
+          const anySolo = tracks.some((t) => t.solo);
+          tracks.forEach((t) => {
+            if (!byTrackId.has(t.id)) return;
+            const effMuted = t.muted || (anySolo && !t.solo);
+            void vstBridge.setTrackVolume(t.id, t.volume, effMuted);
+          });
+        }
+        return { ...prev, tracks };
+      });
+    },
+    [hostStatus.connected]
+  );
+
   const handleDeleteTrack = useCallback(
     (trackId: string) => {
       audioEngine.disposeDompicWaveTrack(trackId);
@@ -1905,10 +2080,63 @@ export default function App() {
         delete next[trackId];
         return next;
       });
+      setSelectedTrackIds((prev) => {
+        if (!prev.has(trackId)) return prev;
+        const next = new Set(prev);
+        next.delete(trackId);
+        return next;
+      });
       setState((prev) => {
         const nextTracks = prev.tracks.filter((t) => t.id !== trackId);
         const nextSelectedTrack = prev.selectedTrackId === trackId ? nextTracks[0]?.id ?? null : prev.selectedTrackId;
         const nextSelectedClip = prev.selectedTrackId === trackId ? nextTracks[0]?.clips[0]?.id ?? null : prev.selectedClipId;
+        return {
+          ...prev,
+          tracks: nextTracks,
+          selectedTrackId: nextSelectedTrack,
+          selectedClipId: nextSelectedClip,
+        };
+      });
+    },
+    [hostStatus.connected]
+  );
+
+  const handleDeleteTracksBatch = useCallback(
+    (trackIds: string[]) => {
+      if (trackIds.length === 0) return;
+      const idSet = new Set(trackIds);
+      const pid = activeProjectIdRef.current ?? '';
+      trackIds.forEach((tid) => {
+        audioEngine.disposeDompicWaveTrack(tid);
+        audioEngine.disposeTrackFx(tid);
+        if (hostStatus.connected) {
+          void vstBridge.removePlugin(tid);
+          if (pid) void vstBridge.deleteTrackState(pid, tid);
+        }
+      });
+      setDompicWaveTrackId((cur) => (cur && idSet.has(cur) ? null : cur));
+      setVstLoadStates((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        trackIds.forEach((tid) => {
+          if (tid in next) {
+            delete next[tid];
+            changed = true;
+          }
+        });
+        return changed ? next : prev;
+      });
+      setSelectedTrackIds(new Set());
+      setState((prev) => {
+        const nextTracks = prev.tracks.filter((t) => !idSet.has(t.id));
+        const nextSelectedTrack =
+          prev.selectedTrackId && idSet.has(prev.selectedTrackId)
+            ? nextTracks[0]?.id ?? null
+            : prev.selectedTrackId;
+        const nextSelectedClip =
+          prev.selectedTrackId && idSet.has(prev.selectedTrackId)
+            ? nextTracks[0]?.clips[0]?.id ?? null
+            : prev.selectedClipId;
         return {
           ...prev,
           tracks: nextTracks,
@@ -2295,6 +2523,109 @@ export default function App() {
     }));
   }, []);
 
+  const handleResizeMultipleClips = useCallback(
+    (
+      updates: Array<{
+        trackId: string;
+        clipId: string;
+        newStartBeat: number;
+        newLengthBeats: number;
+        clearLoop?: boolean;
+      }>
+    ) => {
+      if (updates.length === 0) return;
+      const byClipId = new Map(updates.map((u) => [u.clipId, u]));
+      setState((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) => {
+          if (!t.clips.some((c) => byClipId.has(c.id))) return t;
+          return {
+            ...t,
+            clips: t.clips.map((c) => {
+              const u = byClipId.get(c.id);
+              if (!u) return c;
+              const safeLen = Math.max(MIN_CLIP_BEATS, u.newLengthBeats);
+              const nextLoopBeats = u.clearLoop
+                ? undefined
+                : c.loopBeats !== undefined && c.loopBeats > safeLen
+                ? c.loopBeats
+                : undefined;
+              return {
+                ...c,
+                startBeat: Math.max(0, u.newStartBeat),
+                lengthBeats: safeLen,
+                loopBeats: nextLoopBeats,
+              };
+            }),
+          };
+        }),
+      }));
+    },
+    []
+  );
+
+  const handleLoopResizeMultipleClips = useCallback(
+    (updates: Array<{ trackId: string; clipId: string; newLoopBeats: number }>) => {
+      if (updates.length === 0) return;
+      const byClipId = new Map(updates.map((u) => [u.clipId, u.newLoopBeats]));
+      setState((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) => {
+          if (!t.clips.some((c) => byClipId.has(c.id))) return t;
+          return {
+            ...t,
+            clips: t.clips.map((c) => {
+              const req = byClipId.get(c.id);
+              if (req === undefined) return c;
+              const clamped = Math.max(c.lengthBeats, req);
+              return {
+                ...c,
+                loopBeats: clamped > c.lengthBeats + 0.01 ? clamped : undefined,
+              };
+            }),
+          };
+        }),
+      }));
+    },
+    []
+  );
+
+  const handleDeleteClipsBatch = useCallback(
+    (clipIds: string[]) => {
+      if (clipIds.length === 0) return;
+      const idsCopy = new Set(clipIds);
+      if (hostStatus.connected) {
+        const affectedTracks = new Set<string>();
+        for (const t of stateRef.current.tracks) {
+          if (t.kind === 'vst' && t.clips.some((c) => idsCopy.has(c.id))) {
+            affectedTracks.add(t.id);
+          }
+        }
+        affectedTracks.forEach((tid) => void vstBridge.panicTrack(tid));
+      }
+      setSelectedClipIds((prev) => {
+        const next = new Set(prev);
+        let changed = false;
+        idsCopy.forEach((id) => {
+          if (next.delete(id)) changed = true;
+        });
+        return changed ? next : prev;
+      });
+      setState((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) => ({
+          ...t,
+          clips: t.clips.filter((c) => !idsCopy.has(c.id)),
+          ...(t.audioClips
+            ? { audioClips: t.audioClips.filter((c) => !idsCopy.has(c.id)) }
+            : {}),
+        })),
+        selectedClipId: prev.selectedClipId && idsCopy.has(prev.selectedClipId) ? null : prev.selectedClipId,
+      }));
+    },
+    [hostStatus.connected]
+  );
+
   const handleDeleteClip = useCallback((trackId: string, clipId: string) => {
     if (hostStatus.connected) {
       void vstBridge.panicTrack(trackId);
@@ -2536,6 +2867,9 @@ export default function App() {
           tracks: prev.tracks.map((t) => ({
             ...t,
             clips: t.clips.filter((c) => !idsCopy.has(c.id)),
+            ...(t.audioClips
+              ? { audioClips: t.audioClips.filter((c) => !idsCopy.has(c.id)) }
+              : {}),
           })),
           selectedClipId: prev.selectedClipId && idsCopy.has(prev.selectedClipId) ? null : prev.selectedClipId,
         }));
@@ -3566,6 +3900,7 @@ export default function App() {
         <TrackTimelineScene
           tracks={state.tracks}
           selectedTrackId={state.selectedTrackId}
+          selectedTrackIds={selectedTrackIds}
           selectedClipId={selectedClip?.id ?? null}
           selectedClipIds={selectedClipIds}
           vstLibrary={globalVstLibrary}
@@ -3578,8 +3913,36 @@ export default function App() {
           loopEndBeat={effectiveLoopEnd}
           snapBeats={state.snapBeats}
           totalBars={state.totalBars}
-          onSelectTrack={(trackId) => {
-            const target = stateRef.current.tracks.find((t) => t.id === trackId);
+          onSelectTrack={(trackId, mods) => {
+            const tracksList = stateRef.current.tracks;
+            const target = tracksList.find((t) => t.id === trackId);
+            if (mods?.shiftKey && lastSelectedTrackAnchorRef.current) {
+              const aIdx = tracksList.findIndex((t) => t.id === lastSelectedTrackAnchorRef.current);
+              const bIdx = tracksList.findIndex((t) => t.id === trackId);
+              if (aIdx >= 0 && bIdx >= 0) {
+                const start = Math.min(aIdx, bIdx);
+                const end = Math.max(aIdx, bIdx);
+                const range = new Set<string>(tracksList.slice(start, end + 1).map((t) => t.id));
+                setSelectedTrackIds(range);
+              } else {
+                setSelectedTrackIds(new Set([trackId]));
+                lastSelectedTrackAnchorRef.current = trackId;
+              }
+            } else if (mods?.metaOrCtrl) {
+              setSelectedTrackIds((prev) => {
+                const next = new Set(prev.size > 0 ? prev : stateRef.current.selectedTrackId ? [stateRef.current.selectedTrackId] : []);
+                if (next.has(trackId) && next.size > 1) {
+                  next.delete(trackId);
+                } else {
+                  next.add(trackId);
+                }
+                return next;
+              });
+              lastSelectedTrackAnchorRef.current = trackId;
+            } else {
+              setSelectedTrackIds(new Set([trackId]));
+              lastSelectedTrackAnchorRef.current = trackId;
+            }
             setState((prev) => {
               const track = prev.tracks.find((t) => t.id === trackId);
               return {
@@ -3607,18 +3970,26 @@ export default function App() {
           onRemoveVstFromLibrary={handleRemoveVstFromLibrary}
           onRenameTrack={handleRenameTrack}
           onUpdateTrack={handleUpdateTrack}
+          onUpdateMultipleTracks={handleUpdateMultipleTracks}
           onDeleteTrack={handleDeleteTrack}
+          onDeleteTracksBatch={handleDeleteTracksBatch}
           onCreateClipAt={handleCreateClipAt}
           onMoveClip={handleMoveClip}
           onMoveMultipleClips={handleMoveMultipleClips}
           onResizeClip={handleResizeClip}
+          onResizeMultipleClips={handleResizeMultipleClips}
           onLoopResizeClip={handleLoopResizeClip}
+          onLoopResizeMultipleClips={handleLoopResizeMultipleClips}
           onDeleteClip={handleDeleteClip}
+          onDeleteClipsBatch={handleDeleteClipsBatch}
           onDropMidiClip={handleDropMidiClip}
           onDropAudioItem={handleDropAudioItem}
           onMoveAudioClip={handleMoveAudioClip}
+          onMoveMultipleAudioClips={handleMoveMultipleAudioClips}
           onResizeAudioClip={handleResizeAudioClip}
+          onResizeMultipleAudioClips={handleResizeMultipleAudioClips}
           onUpdateAudioClip={handleUpdateAudioClip}
+          onUpdateMultipleAudioClips={handleUpdateMultipleAudioClips}
           onDeleteAudioClip={handleDeleteAudioClip}
           onSeekBeat={handleSeekBeat}
           vstLoadStates={vstLoadStates}

@@ -81,6 +81,7 @@ type NoteDragState = {
     id: string;
     origStartBeat: number;
     origPitch: number;
+    origDuration: number;
   }>;
 };
 
@@ -315,21 +316,67 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
           });
         }
       } else if (dragState.type === 'resize-right') {
-        const rawDur = dragState.origDuration + deltaBeats;
-        const maxDur = Math.max(minStep, clip.lengthBeats - dragState.origStartBeat);
-        const nextDur = Math.max(snapBeats, Math.min(maxDur, snapBeat(rawDur, snapBeats)));
-        setLastDurationBeats(nextDur);
-        onUpdateNote(track.id, clip.id, dragState.noteId, { durationBeats: nextDur });
+        if (dragState.groupItems && dragState.groupItems.length > 1 && onUpdateNotesBatch) {
+          const rawAnchorDur = dragState.origDuration + deltaBeats;
+          const snappedAnchorDur = Math.max(snapBeats, snapBeat(rawAnchorDur, snapBeats));
+          let dDur = snappedAnchorDur - dragState.origDuration;
+          let minDelta = -Infinity;
+          let maxDelta = Infinity;
+          for (const it of dragState.groupItems) {
+            minDelta = Math.max(minDelta, snapBeats - it.origDuration);
+            maxDelta = Math.min(maxDelta, clip.lengthBeats - (it.origStartBeat + it.origDuration));
+          }
+          dDur = Math.max(minDelta, Math.min(maxDelta, dDur));
+          setLastDurationBeats(Math.max(snapBeats, dragState.origDuration + dDur));
+          onUpdateNotesBatch(
+            track.id,
+            clip.id,
+            dragState.groupItems.map((it) => ({
+              id: it.id,
+              patch: { durationBeats: Math.max(snapBeats, it.origDuration + dDur) },
+            }))
+          );
+        } else {
+          const rawDur = dragState.origDuration + deltaBeats;
+          const maxDur = Math.max(minStep, clip.lengthBeats - dragState.origStartBeat);
+          const nextDur = Math.max(snapBeats, Math.min(maxDur, snapBeat(rawDur, snapBeats)));
+          setLastDurationBeats(nextDur);
+          onUpdateNote(track.id, clip.id, dragState.noteId, { durationBeats: nextDur });
+        }
       } else if (dragState.type === 'resize-left') {
-        const origEnd = dragState.origStartBeat + dragState.origDuration;
-        const rawStart = dragState.origStartBeat + deltaBeats;
-        const nextStart = Math.max(0, Math.min(origEnd - snapBeats, snapBeat(rawStart, snapBeats)));
-        const nextDur = Math.max(snapBeats, origEnd - nextStart);
-        setLastDurationBeats(nextDur);
-        onUpdateNote(track.id, clip.id, dragState.noteId, {
-          startBeat: nextStart,
-          durationBeats: nextDur,
-        });
+        if (dragState.groupItems && dragState.groupItems.length > 1 && onUpdateNotesBatch) {
+          const snappedAnchorStart = snapBeat(dragState.origStartBeat + deltaBeats, snapBeats);
+          let dStart = snappedAnchorStart - dragState.origStartBeat;
+          let minDelta = -Infinity;
+          let maxDelta = Infinity;
+          for (const it of dragState.groupItems) {
+            minDelta = Math.max(minDelta, -it.origStartBeat);
+            maxDelta = Math.min(maxDelta, it.origDuration - snapBeats);
+          }
+          dStart = Math.max(minDelta, Math.min(maxDelta, dStart));
+          setLastDurationBeats(Math.max(snapBeats, dragState.origDuration - dStart));
+          onUpdateNotesBatch(
+            track.id,
+            clip.id,
+            dragState.groupItems.map((it) => ({
+              id: it.id,
+              patch: {
+                startBeat: Math.max(0, it.origStartBeat + dStart),
+                durationBeats: Math.max(snapBeats, it.origDuration - dStart),
+              },
+            }))
+          );
+        } else {
+          const origEnd = dragState.origStartBeat + dragState.origDuration;
+          const rawStart = dragState.origStartBeat + deltaBeats;
+          const nextStart = Math.max(0, Math.min(origEnd - snapBeats, snapBeat(rawStart, snapBeats)));
+          const nextDur = Math.max(snapBeats, origEnd - nextStart);
+          setLastDurationBeats(nextDur);
+          onUpdateNote(track.id, clip.id, dragState.noteId, {
+            startBeat: nextStart,
+            durationBeats: nextDur,
+          });
+        }
       }
     };
 
@@ -807,7 +854,23 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
               <>
                 <button
                   type="button"
-                  onClick={() => setSlideMode((prev) => !prev)}
+                  onClick={() => {
+                    if (selectedNoteIds.size > 0 && onUpdateNotesBatch) {
+                      const selNotes = clip.notes.filter((n) => selectedNoteIds.has(n.id));
+                      if (selNotes.length > 0) {
+                        const allSlide = selNotes.every((n) => Boolean(n.slide));
+                        const nextSlide = !allSlide;
+                        setSlideMode(nextSlide);
+                        onUpdateNotesBatch(
+                          track.id,
+                          clip.id,
+                          selNotes.map((n) => ({ id: n.id, patch: { slide: nextSlide } }))
+                        );
+                        return;
+                      }
+                    }
+                    setSlideMode((prev) => !prev);
+                  }}
                   className={`h-6 w-7 ml-1 rounded border flex items-center justify-center transition-colors shrink-0 ${
                     slideMode
                       ? 'bg-[#E88D3F] border-[#E88D3F] text-[#111317] shadow-[0_0_8px_rgba(232,141,63,0.4)]'
@@ -1238,6 +1301,11 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
                     }}
                     onDoubleClick={(e) => {
                       e.stopPropagation();
+                      if (selectedNoteIds.has(note.id) && selectedNoteIds.size > 1 && onDeleteNotesBatch) {
+                        onDeleteNotesBatch(track.id, clip.id, Array.from(selectedNoteIds));
+                        setSelectedNoteIds(new Set());
+                        return;
+                      }
                       onDeleteNote(track.id, clip.id, note.id);
                       setSelectedNoteIds((prev) => {
                         const next = new Set(prev);
@@ -1248,6 +1316,11 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
                     onContextMenu={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
+                      if (selectedNoteIds.has(note.id) && selectedNoteIds.size > 1 && onDeleteNotesBatch) {
+                        onDeleteNotesBatch(track.id, clip.id, Array.from(selectedNoteIds));
+                        setSelectedNoteIds(new Set());
+                        return;
+                      }
                       onDeleteNote(track.id, clip.id, note.id);
                       setSelectedNoteIds((prev) => {
                         const next = new Set(prev);
@@ -1280,6 +1353,10 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
                       onAuditionNoteOn(track, note.pitch);
                       window.setTimeout(() => onAuditionNoteOff(track, note.pitch), 140);
 
+                      if (!nextSelected.has(note.id)) {
+                        return;
+                      }
+
                       const target = e.target as HTMLElement;
                       const resizeEdge = target.closest('[data-note-resize]')?.getAttribute('data-note-resize');
                       const type: NoteDragState['type'] =
@@ -1290,13 +1367,14 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
                           : 'move';
 
                       const groupItems =
-                        type === 'move' && nextSelected.size > 1
+                        nextSelected.size > 1
                           ? clip.notes
                               .filter((n) => nextSelected.has(n.id))
                               .map((n) => ({
                                 id: n.id,
                                 origStartBeat: n.startBeat,
                                 origPitch: n.pitch,
+                                origDuration: n.durationBeats,
                               }))
                           : undefined;
 

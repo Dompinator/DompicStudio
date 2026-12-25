@@ -74,6 +74,9 @@ class StudioAudioEngine {
   private lastVoicePruneMs = 0;
   private activeDrumHatChokes = new Map<string, Array<{ gain: GainNode; src?: AudioBufferSourceNode }>>();
   private drumPunchCurve: Float32Array<ArrayBuffer> | null = null;
+  private lastDrumPunch = -1;
+  private lastTrackGainTarget = new Map<string, number>();
+  private lastTrackPanTarget = new Map<string, number>();
 
   setDesktopHostConnected(connected: boolean, apiLevel = 1): void {
     this.desktopHostConnected = connected;
@@ -236,26 +239,38 @@ class StudioAudioEngine {
     for (const track of tracks) {
       const outputGain = this.getOrCreateTrackOutputGain(track.id, track.muted ? 0 : track.volume, track.pan ?? 0);
       const panner = this.trackOutputPanners.get(track.id);
+      const panCurve = track.automation?.lanes?.['pan'];
+      const hasPanAuto = Boolean(panCurve && panCurve.length > 0);
       if (panner) {
-        const panCurve = track.automation?.lanes?.['pan'];
-        const effPan =
-          panCurve && panCurve.length > 0
-            ? evaluateAutomationCurve(panCurve, currentBeat, ((track.pan ?? 0) + 1) * 0.5) * 2 - 1
-            : track.pan ?? 0;
-        panner.pan.setTargetAtTime(Math.max(-1, Math.min(1, effPan)), now, 0.012);
+        const effPan = Math.max(
+          -1,
+          Math.min(
+            1,
+            hasPanAuto
+              ? evaluateAutomationCurve(panCurve!, currentBeat, ((track.pan ?? 0) + 1) * 0.5) * 2 - 1
+              : track.pan ?? 0
+          )
+        );
+        const prevPan = this.lastTrackPanTarget.get(track.id);
+        if (hasPanAuto || prevPan === undefined || Math.abs(prevPan - effPan) > 0.001) {
+          panner.pan.setTargetAtTime(effPan, now, 0.012);
+          this.lastTrackPanTarget.set(track.id, effPan);
+        }
       }
 
       // 1. Calculate effective volume (from static slider or volume automation curve)
       let modVolume = track.volume;
       const volCurve = track.automation?.lanes?.['volume'];
-      if (volCurve && volCurve.length > 0) {
-        modVolume = evaluateAutomationCurve(volCurve, currentBeat, track.volume);
+      const hasVolAuto = Boolean(volCurve && volCurve.length > 0);
+      if (hasVolAuto) {
+        modVolume = evaluateAutomationCurve(volCurve!, currentBeat, track.volume);
       }
 
       // 2. Calculate Sidechain ducking
       // The connected source track ducks THIS track's volume when the source plays
       let duck = 1;
-      if (track.sidechain?.sourceTrackId) {
+      const hasSidechain = Boolean(track.sidechain?.sourceTrackId);
+      if (hasSidechain && track.sidechain?.sourceTrackId) {
         const srcLevel = this.getTrackLiveLevel(track.sidechain.sourceTrackId);
         this.trackSourceLevel.set(track.sidechain.sourceTrackId, srcLevel);
         const amount = Math.max(0, Math.min(1, track.sidechain.amount ?? 0.75));
@@ -279,7 +294,12 @@ class StudioAudioEngine {
       this.trackModVolume.set(track.id, clampedMod);
 
       const isSilenced = track.muted || (hasSolo && !track.solo);
-      outputGain.gain.setTargetAtTime(isSilenced ? 0 : clampedMod, now, 0.015);
+      const targetGain = isSilenced ? 0 : clampedMod;
+      const prevGain = this.lastTrackGainTarget.get(track.id);
+      if (hasVolAuto || hasSidechain || prevGain === undefined || Math.abs(prevGain - targetGain) > 0.001) {
+        outputGain.gain.setTargetAtTime(targetGain, now, 0.015);
+        this.lastTrackGainTarget.set(track.id, targetGain);
+      }
     }
 
     // 3. Automated FX parameters (filter cutoff, reverb mix, delay feedback, etc.)
@@ -374,6 +394,8 @@ class StudioAudioEngine {
       this.dompicBuses.delete(trackId);
     }
     this.disposeTrackFx(trackId);
+    this.lastTrackGainTarget.delete(trackId);
+    this.lastTrackPanTarget.delete(trackId);
   }
 
   getDompicWaveAnalyser(trackId: string): AnalyserNode | null {
@@ -436,8 +458,24 @@ class StudioAudioEngine {
     return this.ctx;
   }
 
+  getExistingContext(): AudioContext | null {
+    return this.ctx;
+  }
+
+  async resumeContext(): Promise<void> {
+    const ctx = this.ensureContext();
+    const state = ctx.state as string;
+    if (state === 'suspended' || state === 'interrupted') {
+      try {
+        await ctx.resume();
+      } catch {
+        // Ignore resume errors (e.g., before user gesture)
+      }
+    }
+  }
+
   getCurrentTime(): number {
-    return this.ensureContext().currentTime;
+    return this.ctx ? this.ctx.currentTime : 0;
   }
 
   getContextState(): string {
@@ -774,17 +812,19 @@ class StudioAudioEngine {
   }
 
   private getDrumPunchCurve(punch: number): Float32Array<ArrayBuffer> {
-    if (this.drumPunchCurve && Math.abs((this.drumPunchCurve[0] ?? 0) - punch) < 0.05) {
-      // Fallthrough below for simplicity or cache by quantized punch
+    const quantized = Math.round(punch * 20) / 20;
+    if (this.drumPunchCurve && this.lastDrumPunch === quantized) {
+      return this.drumPunchCurve;
     }
     const samples = 1024;
     const curve = new Float32Array(new ArrayBuffer(samples * 4));
-    const drive = 1 + punch * 3.8;
+    const drive = 1 + quantized * 3.8;
     for (let i = 0; i < samples; i++) {
       const x = (i * 2) / samples - 1;
       curve[i] = Math.tanh(x * drive) / Math.tanh(drive);
     }
     this.drumPunchCurve = curve;
+    this.lastDrumPunch = quantized;
     return curve;
   }
 
@@ -886,7 +926,7 @@ class StudioAudioEngine {
     amp.gain.setValueAtTime(totalLevel, safeStart);
 
     const naturalDur = loaded.buffer.duration / rate;
-    if (decay < 0.98) {
+    if (decay < 0.98 && totalLevel > 0.0006) {
       const targetDur = Math.max(0.05, Math.min(naturalDur, naturalDur * decay));
       amp.gain.setValueAtTime(totalLevel, safeStart + targetDur * 0.25);
       amp.gain.exponentialRampToValueAtTime(0.0005, safeStart + targetDur);

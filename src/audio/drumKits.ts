@@ -289,6 +289,59 @@ export function getDompicDrumKit(kitId?: DompicDrumsKitId): DompicDrumKitDefinit
   return (kitId && KIT_MAP.get(kitId)) || DOMPIC_DRUM_KITS[0];
 }
 
+export interface DrumKitCategory {
+  id: string;
+  label: string;
+  kitIds: DompicDrumsKitId[];
+}
+
+export const DRUM_KIT_CATEGORIES: DrumKitCategory[] = [
+  {
+    id: 'all',
+    label: 'All Kits',
+    kitIds: ['indie-rock', 'dubstep', 'tr-909', 'tr-808', 'trap', 'jazz-lofi', 'electro', 'dnb'],
+  },
+  {
+    id: 'acoustic',
+    label: 'Acoustic & Studio',
+    kitIds: ['indie-rock', 'jazz-lofi'],
+  },
+  {
+    id: 'hiphop',
+    label: 'Hip-Hop & Trap',
+    kitIds: ['tr-808', 'trap'],
+  },
+  {
+    id: 'electronic',
+    label: 'Electronic & Bass',
+    kitIds: ['dubstep', 'dnb', 'tr-909'],
+  },
+  {
+    id: 'vintage',
+    label: 'Vintage Machines',
+    kitIds: ['tr-808', 'tr-909', 'electro'],
+  },
+];
+
+export function getDrumKitCategory(kitId: DompicDrumsKitId): string {
+  switch (kitId) {
+    case 'indie-rock':
+    case 'jazz-lofi':
+      return 'acoustic';
+    case 'tr-808':
+    case 'trap':
+      return 'hiphop';
+    case 'dubstep':
+    case 'dnb':
+      return 'electronic';
+    case 'tr-909':
+    case 'electro':
+      return 'vintage';
+    default:
+      return 'all';
+  }
+}
+
 export function getDrumPadUrl(samplePath: string): string {
   const encoded = samplePath
     .split('/')
@@ -307,22 +360,10 @@ const activeKitLoads = new Map<DompicDrumsKitId, Promise<void>>();
 const drumListeners = new Set<() => void>();
 
 let drumDbPromise: Promise<IDBDatabase> | null = null;
-let fallbackDrumDecodeCtx: AudioContext | null = null;
+let emitDrumTimer: number | null = null;
 
-function getFallbackDrumCtx(): AudioContext | null {
-  if (typeof window === 'undefined') return null;
-  if (!fallbackDrumDecodeCtx) {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (AudioCtx) {
-      fallbackDrumDecodeCtx = new AudioCtx();
-    }
-  }
-  return fallbackDrumDecodeCtx;
-}
-
-function emitDrumStatus(): void {
+function flushDrumStatus(): void {
+  emitDrumTimer = null;
   drumListeners.forEach((fn) => {
     try {
       fn();
@@ -330,6 +371,18 @@ function emitDrumStatus(): void {
       // Ignore subscriber errors
     }
   });
+}
+
+function emitDrumStatus(immediate = false): void {
+  if (immediate) {
+    if (emitDrumTimer !== null) {
+      window.clearTimeout(emitDrumTimer);
+    }
+    flushDrumStatus();
+    return;
+  }
+  if (emitDrumTimer !== null) return;
+  emitDrumTimer = window.setTimeout(flushDrumStatus, 120);
 }
 
 export function subscribeDrumLoadStatus(listener: () => void): () => void {
@@ -520,7 +573,7 @@ export async function preloadDrumKitSamples(
   ctx?: BaseAudioContext
 ): Promise<void> {
   const kit = getDompicDrumKit(kitId);
-  const decodeCtx = ctx ?? getFallbackDrumCtx();
+  const decodeCtx = ctx;
   const isOffline = typeof OfflineAudioContext !== 'undefined' && decodeCtx instanceof OfflineAudioContext;
 
   if (decodeCtx) {
@@ -530,6 +583,12 @@ export async function preloadDrumKitSamples(
       return map.has(u) || failedDrumUrls.has(u);
     });
     if (allDecoded) return;
+  } else {
+    const allBytes = kit.pads.every((p) => {
+      const u = getDrumPadUrl(p.samplePath);
+      return rawDrumBytes.has(u) || failedDrumUrls.has(u);
+    });
+    if (allBytes) return;
   }
 
   if (!isOffline) {
@@ -537,15 +596,19 @@ export async function preloadDrumKitSamples(
     if (existing) {
       await existing;
       if (decodeCtx) {
-        await Promise.all(kit.pads.map((p) => decodeDrumUrl(decodeCtx, getDrumPadUrl(p.samplePath))));
+        const batchSize = 2;
+        for (let i = 0; i < kit.pads.length; i += batchSize) {
+          const batch = kit.pads.slice(i, i + batchSize);
+          await Promise.all(batch.map((p) => decodeDrumUrl(decodeCtx, getDrumPadUrl(p.samplePath))));
+        }
       }
       return;
     }
   }
 
   const runLoad = async () => {
-    emitDrumStatus();
-    const batchSize = 4;
+    emitDrumStatus(true);
+    const batchSize = 2;
     for (let i = 0; i < kit.pads.length; i += batchSize) {
       const batch = kit.pads.slice(i, i + batchSize);
       await Promise.all(
@@ -560,6 +623,7 @@ export async function preloadDrumKitSamples(
         })
       );
     }
+    emitDrumStatus(true);
   };
 
   if (isOffline) {
@@ -569,7 +633,7 @@ export async function preloadDrumKitSamples(
 
   const promise = runLoad().finally(() => {
     activeKitLoads.delete(kit.id);
-    emitDrumStatus();
+    emitDrumStatus(true);
   });
   activeKitLoads.set(kit.id, promise);
   await promise;
