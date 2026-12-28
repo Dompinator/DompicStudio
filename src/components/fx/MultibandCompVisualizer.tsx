@@ -1,109 +1,183 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { audioEngine } from '../../audio/audioEngine';
-import { MultibandBandParams } from '../../types/dompicWave';
+import { DompicCompressorMode, MultibandBandParams } from '../../types/dompicWave';
 
 interface MultibandCompVisualizerProps {
   trackId: string;
   source: 'trackFx' | 'dompicWave';
   enabled: boolean;
-  multibandEnabled: boolean;
+  mode?: DompicCompressorMode;
+  multibandEnabled?: boolean;
   lowCrossHz: number;
   highCrossHz: number;
-  kneeDb: number;
-  upwardAmount: number;
+  kneeDb?: number;
+  upwardAmount?: number;
   bands: [MultibandBandParams, MultibandBandParams, MultibandBandParams];
-  selectedBand: number;
+  selectedBand?: number;
   singleThresholdDb: number;
-  singleRatio: number;
-  accentColor: string;
+  singleLowerThresholdDb?: number;
+  singleRatio?: number;
+  accentColor?: string;
   bgColor?: string;
   borderColor?: string;
   height?: number;
-  onSelectBand: (idx: number) => void;
-  onChangeCrossovers: (lowHz: number, highHz: number) => void;
+  onSelectBand?: (idx: number) => void;
+  onChangeCrossovers?: (lowHz: number, highHz: number) => void;
   onChangeBandThreshold: (idx: number, thresholdDb: number) => void;
+  onChangeBandLowerThreshold?: (idx: number, lowerThresholdDb: number) => void;
   onChangeSingleThreshold: (thresholdDb: number) => void;
+  onChangeSingleLowerThreshold?: (lowerThresholdDb: number) => void;
 }
 
-const LOG_MIN = Math.log10(20);
-const LOG_MAX = Math.log10(20000);
-
-function freqToX(freqHz: number, width: number): number {
-  const c = Math.max(20, Math.min(20000, freqHz));
-  return ((Math.log10(c) - LOG_MIN) / (LOG_MAX - LOG_MIN)) * width;
-}
-
-function xToFreq(x: number, width: number): number {
-  const nx = Math.max(0, Math.min(1, x / Math.max(1, width)));
-  return Math.round(Math.pow(10, LOG_MIN + nx * (LOG_MAX - LOG_MIN)));
-}
+const DB_TOP = 0;
+const DB_BOTTOM = -72;
+const DEFAULT_UPPER_DB: [number, number, number] = [-22, -18, -24];
+const DEFAULT_LOWER_DB: [number, number, number] = [-34, -36, -32];
+const BAND_NAMES = ['LOW', 'BAND', 'HIGH'] as const;
 
 function dbToY(db: number, height: number): number {
-  const norm = Math.max(0, Math.min(1, -db / 48));
-  return 6 + norm * (height - 14);
+  const padY = 4;
+  const norm = Math.max(0, Math.min(1, (DB_TOP - db) / (DB_TOP - DB_BOTTOM)));
+  return padY + norm * Math.max(10, height - padY * 2);
 }
 
 function yToDb(y: number, height: number): number {
-  const norm = Math.max(0, Math.min(1, (y - 6) / Math.max(1, height - 14)));
-  return Math.round(-norm * 48);
+  const padY = 4;
+  const norm = Math.max(0, Math.min(1, (y - padY) / Math.max(10, height - padY * 2)));
+  return DB_TOP - norm * (DB_TOP - DB_BOTTOM);
 }
 
-function formatHz(hz: number): string {
-  return hz >= 1000 ? `${(hz / 1000).toFixed(hz >= 10000 ? 0 : 1)}k` : `${Math.round(hz)}`;
-}
-
-const BAND_LABELS = ['LOW', 'MID', 'HIGH'] as const;
-const BAND_TINTS = ['rgba(56,189,248,0.16)', 'rgba(79,166,134,0.16)', 'rgba(232,107,184,0.16)'] as const;
-const BAND_STROKES = ['#38BDF8', '#4FA686', '#E86BB8'] as const;
-
-type DragKind =
-  | { kind: 'crossLow' }
-  | { kind: 'crossHigh' }
-  | { kind: 'bandThresh'; idx: number }
-  | { kind: 'singleThresh' }
+type DragTarget =
+  | { kind: 'upper'; idx: number }
+  | { kind: 'lower'; idx: number }
+  | { kind: 'singleUpper' }
+  | { kind: 'singleLower' }
   | null;
+
+function drawScanlineBlock(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  isTop: boolean,
+  active: boolean,
+  accent: string,
+  energyBoost: number
+) {
+  if (h <= 1 || w <= 2) return;
+  const baseColor = active ? accent : '#475569';
+
+  // Solid gradient body
+  const grad = ctx.createLinearGradient(0, isTop ? y : y + h, 0, isTop ? y + h : y);
+  if (active) {
+    const solidAlpha = Math.min(0.96, 0.72 + energyBoost * 0.24);
+    const fadeAlpha = Math.min(0.75, 0.28 + energyBoost * 0.22);
+    grad.addColorStop(0, baseColor);
+    grad.addColorStop(0.55, `${baseColor}${Math.round(solidAlpha * 255).toString(16).padStart(2, '0')}`);
+    grad.addColorStop(1, `${baseColor}${Math.round(fadeAlpha * 255).toString(16).padStart(2, '0')}`);
+  } else {
+    grad.addColorStop(0, 'rgba(71,85,105,0.42)');
+    grad.addColorStop(1, 'rgba(71,85,105,0.12)');
+  }
+
+  // Draw crisp Vital-style horizontal scanlines fading near the threshold edge
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+
+  // Fill background wash subtly so blocks always read solid yet crisp
+  ctx.fillStyle = active ? 'rgba(18, 28, 34, 0.75)' : 'rgba(18, 22, 28, 0.5)';
+  ctx.fillRect(x, y, w, h);
+
+  const lineStep = 3;
+  const fadeZone = Math.min(h, Math.max(18, h * 0.65));
+
+  if (isTop) {
+    // Upper (downward) block: solid near top, striped toward bottom threshold edge
+    const solidH = Math.max(0, h - fadeZone);
+    if (solidH > 0) {
+      ctx.fillStyle = active ? `${baseColor}A8` : 'rgba(71,85,105,0.34)';
+      ctx.fillRect(x, y, w, solidH);
+    }
+    for (let ly = y + solidH; ly < y + h; ly += lineStep) {
+      const distFromEdge = (y + h - ly) / Math.max(1, fadeZone);
+      const alpha = active
+        ? Math.min(0.95, 0.22 + (1 - distFromEdge) * 0.2 + distFromEdge * 0.52 + energyBoost * 0.18)
+        : 0.18;
+      ctx.fillStyle = active ? baseColor : '#64748B';
+      ctx.globalAlpha = alpha;
+      const barH = Math.max(1, lineStep - (distFromEdge < 0.5 ? 1.15 : 0.85));
+      ctx.fillRect(x, ly, w, barH);
+    }
+    // Crisp Vital bright bottom edge bar
+    ctx.globalAlpha = active ? 0.92 : 0.45;
+    ctx.fillStyle = active ? '#D8FFF4' : '#94A3B8';
+    ctx.fillRect(x, y + h - 1.5, w, 1.5);
+  } else {
+    // Lower (upward) block: bright scanlines rising toward top threshold edge, darker toward bottom
+    for (let ly = y; ly < y + h; ly += lineStep) {
+      const distFromEdge = (ly - y) / Math.max(1, fadeZone);
+      const t = Math.max(0, Math.min(1, distFromEdge));
+      const alpha = active
+        ? Math.min(0.9, 0.52 * (1 - t * 0.72) + 0.14 + energyBoost * 0.22)
+        : 0.16;
+      ctx.fillStyle = active ? baseColor : '#64748B';
+      ctx.globalAlpha = alpha;
+      ctx.fillRect(x, ly, w, Math.max(1, lineStep - 1.15));
+    }
+    // Crisp top edge bar
+    ctx.globalAlpha = active ? 0.9 : 0.42;
+    ctx.fillStyle = active ? '#9EF5DF' : '#94A3B8';
+    ctx.fillRect(x, y, w, 1.5);
+  }
+
+  ctx.restore();
+}
 
 export const MultibandCompVisualizer: React.FC<MultibandCompVisualizerProps> = ({
   trackId,
   source,
   enabled,
+  mode,
   multibandEnabled,
   lowCrossHz,
   highCrossHz,
-  kneeDb,
-  upwardAmount,
   bands,
-  selectedBand,
+  selectedBand = 1,
   singleThresholdDb,
-  singleRatio,
-  accentColor,
-  bgColor = '#0D1016',
-  borderColor = '#2B303A',
-  height = 96,
+  singleLowerThresholdDb = -36,
+  accentColor = '#00E5B0',
+  bgColor = '#14191F',
+  borderColor = '#2A313C',
+  height = 84,
   onSelectBand,
-  onChangeCrossovers,
   onChangeBandThreshold,
+  onChangeBandLowerThreshold,
   onChangeSingleThreshold,
+  onChangeSingleLowerThreshold,
 }) => {
+  const effectiveMode: DompicCompressorMode =
+    mode ?? (multibandEnabled === false ? 'singleBand' : 'multiband');
+
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const dragRef = useRef<DragKind>(null);
-  const [size, setSize] = useState({ w: 300, h: height });
-  const [cursorMode, setCursorMode] = useState<'default' | 'ew-resize' | 'ns-resize'>('default');
+  const dragRef = useRef<DragTarget>(null);
+  const [size, setSize] = useState({ w: 220, h: height });
+  const [hoverInfo, setHoverInfo] = useState<{ label: string; x: number; y: number } | null>(null);
 
   const propsRef = useRef({
     trackId,
     source,
     enabled,
-    multibandEnabled,
+    effectiveMode,
     lowCrossHz,
     highCrossHz,
-    kneeDb,
-    upwardAmount,
     bands,
     selectedBand,
     singleThresholdDb,
-    singleRatio,
+    singleLowerThresholdDb,
     accentColor,
     bgColor,
     borderColor,
@@ -112,15 +186,13 @@ export const MultibandCompVisualizer: React.FC<MultibandCompVisualizerProps> = (
     trackId,
     source,
     enabled,
-    multibandEnabled,
+    effectiveMode,
     lowCrossHz,
     highCrossHz,
-    kneeDb,
-    upwardAmount,
     bands,
     selectedBand,
     singleThresholdDb,
-    singleRatio,
+    singleLowerThresholdDb,
     accentColor,
     bgColor,
     borderColor,
@@ -148,8 +220,10 @@ export const MultibandCompVisualizer: React.FC<MultibandCompVisualizerProps> = (
     if (!ctx) return;
 
     const fftBuf = new Uint8Array(1024);
-    const smoothBandGr: [number, number, number] = [0, 0, 0];
+    const smoothLevel: [number, number, number] = [0, 0, 0];
+    const smoothGr: [number, number, number] = [0, 0, 0];
     let smoothSingleGr = 0;
+    let smoothSingleLevel = 0;
     let rafId = 0;
 
     const draw = () => {
@@ -167,7 +241,7 @@ export const MultibandCompVisualizer: React.FC<MultibandCompVisualizerProps> = (
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      // Background
+      // Deep Vital slate recess background
       ctx.fillStyle = p.bgColor;
       ctx.fillRect(0, 0, w, h);
 
@@ -180,225 +254,153 @@ export const MultibandCompVisualizer: React.FC<MultibandCompVisualizerProps> = (
           ? audioEngine.getDompicWaveCompressorTelemetry(p.trackId)
           : audioEngine.getTrackCompressorTelemetry(p.trackId);
 
-      // Smooth live gain reduction values
+      // Compute live per-band energy directly from existing analyser FFT
+      if (analyser) {
+        analyser.getByteFrequencyData(fftBuf);
+        const nyq = analyser.context.sampleRate / 2;
+        const n = fftBuf.length;
+        const lowBin = Math.max(1, Math.min(n - 2, Math.round((p.lowCrossHz / nyq) * n)));
+        const highBin = Math.max(lowBin + 1, Math.min(n - 1, Math.round((p.highCrossHz / nyq) * n)));
+        const ranges: Array<[number, number]> = [
+          [1, lowBin],
+          [lowBin, highBin],
+          [highBin, Math.min(n, Math.round((16000 / nyq) * n))],
+        ];
+        let totalPeak = 0;
+        for (let i = 0; i < 3; i++) {
+          const [a, b] = ranges[i];
+          let sum = 0;
+          let count = 0;
+          for (let k = a; k < b; k++) {
+            sum += fftBuf[k] / 255;
+            count++;
+          }
+          const avg = count > 0 ? sum / count : 0;
+          const boosted = Math.min(1, avg * 1.9);
+          totalPeak = Math.max(totalPeak, boosted);
+          smoothLevel[i] =
+            boosted > smoothLevel[i] ? smoothLevel[i] + (boosted - smoothLevel[i]) * 0.45 : smoothLevel[i] * 0.88;
+        }
+        smoothSingleLevel =
+          totalPeak > smoothSingleLevel
+            ? smoothSingleLevel + (totalPeak - smoothSingleLevel) * 0.45
+            : smoothSingleLevel * 0.88;
+      } else {
+        for (let i = 0; i < 3; i++) smoothLevel[i] *= 0.85;
+        smoothSingleLevel *= 0.85;
+      }
+
       for (let i = 0; i < 3; i++) {
         const raw = telemetry?.bandGrDb[i] ?? 0;
-        smoothBandGr[i] = raw > smoothBandGr[i] ? raw : smoothBandGr[i] * 0.86;
+        smoothGr[i] = raw > smoothGr[i] ? raw : smoothGr[i] * 0.86;
       }
-      const rawSingle = telemetry?.singleGrDb ?? 0;
-      smoothSingleGr = rawSingle > smoothSingleGr ? rawSingle : smoothSingleGr * 0.86;
+      const rawSingleGr = telemetry?.singleGrDb ?? 0;
+      smoothSingleGr = rawSingleGr > smoothSingleGr ? rawSingleGr : smoothSingleGr * 0.86;
 
-      // Subtle dB horizontal grid
-      ctx.strokeStyle = 'rgba(255,255,255,0.05)';
-      ctx.lineWidth = 1;
-      for (const db of [-12, -24, -36]) {
-        const y = Math.round(dbToY(db, h)) + 0.5;
-        ctx.beginPath();
-        ctx.moveTo(0, y);
-        ctx.lineTo(w, y);
-        ctx.stroke();
-      }
+      // Subtle Vital teal accent (falls back neatly to theme accent)
+      const vitalTeal = '#00E5B0';
+      const activeColor = p.accentColor === '#4FA686' || p.accentColor === '#00E5B0' ? vitalTeal : p.accentColor;
 
-      if (p.multibandEnabled) {
-        // Live FFT spectrum behind pillars
-        if (analyser) {
-          analyser.getByteFrequencyData(fftBuf);
-          const sr = analyser.context.sampleRate;
-          const bins = fftBuf.length;
-          ctx.beginPath();
-          ctx.moveTo(0, h);
-          for (let px = 0; px <= w; px += 3) {
-            const freq = xToFreq(px, w);
-            const bin = Math.min(bins - 1, Math.max(0, Math.round((freq / (sr / 2)) * bins)));
-            const v = fftBuf[bin] / 255;
-            const y = h - v * (h - 6);
-            ctx.lineTo(px, y);
-          }
-          ctx.lineTo(w, h);
-          ctx.closePath();
-          ctx.fillStyle = p.enabled ? 'rgba(255,255,255,0.07)' : 'rgba(255,255,255,0.03)';
-          ctx.fill();
-        }
+      if (p.effectiveMode === 'singleBand') {
+        const padX = 8;
+        const colW = Math.max(24, w - padX * 2);
+        const upperDb = Math.max(-48, Math.min(0, p.singleThresholdDb));
+        const lowerDb = Math.max(-72, Math.min(upperDb - 4, p.singleLowerThresholdDb));
+        const topEdgeY = dbToY(upperDb, h);
+        const botEdgeY = dbToY(lowerDb, h);
+        const grBoost = Math.min(1, smoothSingleGr / 14);
+        const active = p.enabled;
 
-        const x1 = freqToX(p.lowCrossHz, w);
-        const x2 = freqToX(p.highCrossHz, w);
-        const edges = [0, x1, x2, w];
+        drawScanlineBlock(ctx, padX, 2, colW, Math.max(4, topEdgeY - 2), true, active, activeColor, grBoost);
+        drawScanlineBlock(
+          ctx,
+          padX,
+          botEdgeY,
+          colW,
+          Math.max(4, h - botEdgeY - 2),
+          false,
+          active,
+          activeColor,
+          smoothSingleLevel * 0.6
+        );
 
-        for (let i = 0; i < 3; i++) {
-          const left = edges[i];
-          const right = edges[i + 1];
-          const bw = Math.max(12, right - left);
-          const band = p.bands[i];
-          const isSel = p.selectedBand === i;
-          const anySolo = p.bands.some((b) => b.solo);
-          const isAudible = anySolo ? band.solo && !band.muted : !band.muted;
-          const tint = p.enabled && isAudible ? BAND_TINTS[i] : 'rgba(100,116,139,0.08)';
-          const stroke = p.enabled && isAudible ? BAND_STROKES[i] : '#475569';
-          const threshY = dbToY(band.thresholdDb, h);
-
-          // Pillar fill above threshold
-          ctx.fillStyle = tint;
-          ctx.fillRect(left + 1, threshY, bw - 2, Math.max(0, h - threshY));
-
-          // Active band highlight border
-          if (isSel && p.enabled) {
-            ctx.strokeStyle = stroke;
-            ctx.globalAlpha = 0.5;
-            ctx.lineWidth = 1.5;
-            ctx.strokeRect(left + 1.5, 1.5, bw - 3, h - 3);
-            ctx.globalAlpha = 1;
-          }
-
-          // Upward lift glow at bottom
-          const upAmt = Math.max(band.upRatio, p.upwardAmount);
-          if (p.enabled && isAudible && upAmt > 0.02) {
-            const upH = Math.min(26, upAmt * 24);
-            const grad = ctx.createLinearGradient(0, h, 0, h - upH);
-            grad.addColorStop(0, stroke);
-            grad.addColorStop(1, 'transparent');
-            ctx.globalAlpha = 0.28;
-            ctx.fillStyle = grad;
-            ctx.fillRect(left + 2, h - upH, bw - 4, upH);
-            ctx.globalAlpha = 1;
-          }
-
-          // Live Gain Reduction pillar dropping from top!
-          const grDb = Math.min(24, smoothBandGr[i]);
-          if (p.enabled && isAudible && grDb > 0.08) {
-            const grH = Math.min(h - 6, (grDb / 24) * (h - 6));
-            ctx.fillStyle = '#F59E0B';
-            ctx.globalAlpha = 0.38;
-            ctx.fillRect(left + bw - 9, 2, 6, grH);
-            ctx.globalAlpha = 0.9;
-            ctx.fillRect(left + bw - 9, 2 + grH - 2, 6, 2);
-            ctx.globalAlpha = 1;
-          }
-
-          // Draggable Threshold pillar line & handle pill
-          ctx.strokeStyle = stroke;
-          ctx.lineWidth = isSel ? 2.2 : 1.5;
-          ctx.beginPath();
-          ctx.moveTo(left + 2, threshY);
-          ctx.lineTo(right - 2, threshY);
-          ctx.stroke();
-
-          // Small centered grip bar on threshold line
-          const gripW = Math.min(22, bw * 0.45);
-          ctx.fillStyle = stroke;
-          ctx.fillRect(left + bw / 2 - gripW / 2, threshY - 2, gripW, 4);
-
-          // Makeup gain indicator tick
-          const gainOffsetY = Math.max(8, Math.min(h - 8, threshY - band.gainDb * 1.1));
-          ctx.fillStyle = 'rgba(255,255,255,0.6)';
-          ctx.beginPath();
-          ctx.arc(left + 7, gainOffsetY, 2.1, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Label + threshold dB readout
-          ctx.font = 'bold 9px ui-monospace, SFMono-Regular, monospace';
-          ctx.fillStyle = isSel ? '#F8FAFC' : 'rgba(226,232,240,0.68)';
-          ctx.textAlign = 'left';
-          const statusTag = band.muted ? ' M' : band.solo ? ' S' : '';
-          ctx.fillText(`${BAND_LABELS[i]}${statusTag}`, left + 5, 11);
-          ctx.fillStyle = stroke;
-          ctx.textAlign = 'right';
-          ctx.fillText(`${Math.round(band.thresholdDb)}dB`, right - 5, Math.max(21, threshY - 5));
-        }
-
-        // Draggable crossover divider lines
-        for (const [cx, hz] of [
-          [x1, p.lowCrossHz],
-          [x2, p.highCrossHz],
-        ] as const) {
-          ctx.strokeStyle = 'rgba(226,232,240,0.55)';
-          ctx.lineWidth = 1.5;
-          ctx.setLineDash([3, 3]);
-          ctx.beginPath();
-          ctx.moveTo(cx, 0);
-          ctx.lineTo(cx, h);
-          ctx.stroke();
-          ctx.setLineDash([]);
-
-          // Handle diamond at top
-          ctx.fillStyle = '#111317';
-          ctx.strokeStyle = p.accentColor;
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          ctx.arc(cx, h - 10, 4, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-
-          ctx.font = '9px ui-monospace, SFMono-Regular, monospace';
-          ctx.fillStyle = '#E2E8F0';
-          ctx.textAlign = 'center';
-          ctx.fillText(formatHz(hz), cx, h - 17);
+        // Live meter bar inside center gap
+        if (active && smoothSingleLevel > 0.02) {
+          const lvlH = smoothSingleLevel * (h - 6);
+          ctx.fillStyle = activeColor;
+          ctx.globalAlpha = 0.14;
+          ctx.fillRect(padX + colW * 0.25, h - 3 - lvlH, colW * 0.5, lvlH);
+          ctx.globalAlpha = 1;
         }
       } else {
-        // 1-Band interactive transfer curve + live GR meter pillar
-        const grColW = 14;
-        const graphW = w - grColW - 6;
-        const pad = 6;
-        const innerW = graphW - pad * 2;
-        const innerH = h - pad * 2;
+        const gap = 8;
+        const padX = 8;
+        const colW = Math.max(16, (w - padX * 2 - gap * 2) / 3);
 
-        // 1:1 diagonal reference
-        ctx.strokeStyle = 'rgba(255,255,255,0.12)';
-        ctx.setLineDash([3, 3]);
-        ctx.beginPath();
-        ctx.moveTo(pad, h - pad);
-        ctx.lineTo(pad + innerW, pad);
-        ctx.stroke();
-        ctx.setLineDash([]);
+        for (let i = 0; i < 3; i++) {
+          const x = padX + i * (colW + gap);
+          const b = p.bands[i];
+          const bandActiveInMode =
+            p.effectiveMode === 'multiband' ||
+            (p.effectiveMode === 'lowBand' && i === 0) ||
+            (p.effectiveMode === 'highBand' && i === 2);
+          const anySolo = p.bands.some((bd) => bd.solo);
+          const isAudible = anySolo ? b.solo && !b.muted : !b.muted;
+          const active = p.enabled && bandActiveInMode && isAudible;
 
-        // Soft knee curve
-        const threshNorm = Math.max(0, Math.min(1, (p.singleThresholdDb + 48) / 48));
-        const ratio = Math.max(1, p.singleRatio);
-        const kneeNorm = (Math.max(0, p.kneeDb) / 48) * 0.5;
-        ctx.strokeStyle = p.enabled ? p.accentColor : '#64748B';
-        ctx.lineWidth = 2.2;
-        ctx.beginPath();
-        for (let i = 0; i <= 60; i++) {
-          const inN = i / 60;
-          let outN = inN;
-          if (inN > threshNorm + kneeNorm) {
-            outN = threshNorm + (inN - threshNorm) / ratio;
-          } else if (kneeNorm > 0.001 && inN > threshNorm - kneeNorm) {
-            const t = (inN - (threshNorm - kneeNorm)) / (2 * kneeNorm);
-            const hard = threshNorm + (inN - threshNorm) / ratio;
-            outN = inN * (1 - t * t) + hard * (t * t);
+          const upperDb = Math.max(-48, Math.min(0, b.thresholdDb));
+          const lowerDb = Math.max(-72, Math.min(upperDb - 4, b.lowerThresholdDb ?? DEFAULT_LOWER_DB[i]));
+          const topEdgeY = dbToY(upperDb, h);
+          const botEdgeY = dbToY(lowerDb, h);
+          const grBoost = Math.min(1, smoothGr[i] / 12);
+
+          // Upper (downward compression) hanging block
+          drawScanlineBlock(ctx, x, 2, colW, Math.max(4, topEdgeY - 2), true, active, activeColor, grBoost);
+
+          // Live gain reduction flash right below top edge
+          if (active && smoothGr[i] > 0.15) {
+            const grH = Math.min(h * 0.45, (smoothGr[i] / 24) * (h - 8));
+            ctx.fillStyle = '#E6FFF8';
+            ctx.globalAlpha = 0.24;
+            ctx.fillRect(x, topEdgeY, colW, grH);
+            ctx.globalAlpha = 1;
           }
-          const px = pad + inN * innerW;
-          const py = h - pad - outN * innerH;
-          if (i === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
+
+          // Lower (upward compression) rising block
+          drawScanlineBlock(
+            ctx,
+            x,
+            botEdgeY,
+            colW,
+            Math.max(4, h - botEdgeY - 2),
+            false,
+            active,
+            activeColor,
+            smoothLevel[i] * 0.65
+          );
+
+          // Live subtle level strip behind scanlines when active
+          if (active && smoothLevel[i] > 0.025) {
+            const meterH = smoothLevel[i] * (h - 8);
+            ctx.fillStyle = activeColor;
+            ctx.globalAlpha = 0.11;
+            ctx.fillRect(x + 2, h - 3 - meterH, colW - 4, meterH);
+            ctx.globalAlpha = 1;
+          }
+
+          // Vital tiny twin footer notches at very bottom of each band column
+          const notchW = Math.min(10, colW * 0.22);
+          ctx.fillStyle = active ? 'rgba(216,255,244,0.55)' : 'rgba(148,163,184,0.22)';
+          ctx.fillRect(x + colW / 2 - notchW - 1, h - 3, notchW, 1.5);
+          ctx.fillRect(x + colW / 2 + 1, h - 3, notchW, 1.5);
+
+          // Selected subtle rim when hovering/editing
+          if (p.effectiveMode === 'multiband' && p.selectedBand === i && active) {
+            ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(x + 0.5, 1.5, colW - 1, h - 3);
+          }
         }
-        ctx.stroke();
-
-        // Draggable threshold dot
-        const kx = pad + threshNorm * innerW;
-        const ky = h - pad - threshNorm * innerH;
-        ctx.fillStyle = '#0D1016';
-        ctx.strokeStyle = p.enabled ? p.accentColor : '#64748B';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(kx, ky, 5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        // Live GR meter pillar on right
-        const mx = w - grColW;
-        ctx.fillStyle = 'rgba(255,255,255,0.06)';
-        ctx.fillRect(mx, pad, grColW - 3, innerH);
-        const grNorm = Math.min(1, smoothSingleGr / 24);
-        if (p.enabled && grNorm > 0.005) {
-          ctx.fillStyle = '#F59E0B';
-          ctx.fillRect(mx, pad, grColW - 3, grNorm * innerH);
-        }
-
-        ctx.font = 'bold 9px ui-monospace, SFMono-Regular, monospace';
-        ctx.fillStyle = '#E2E8F0';
-        ctx.textAlign = 'left';
-        ctx.fillText(`1-BAND  ${Math.round(p.singleThresholdDb)}dB  ${ratio.toFixed(1)}:1`, 8, 13);
       }
 
       rafId = requestAnimationFrame(draw);
@@ -413,33 +415,49 @@ export const MultibandCompVisualizer: React.FC<MultibandCompVisualizerProps> = (
     return { x: e.clientX - rect.left, y: e.clientY - rect.top, w: rect.width, h: rect.height };
   };
 
+  const resolveColumn = (x: number, w: number) => {
+    if (effectiveMode === 'singleBand') return 0;
+    const gap = 8;
+    const padX = 8;
+    const colW = Math.max(16, (w - padX * 2 - gap * 2) / 3);
+    const rel = x - padX;
+    return Math.max(0, Math.min(2, Math.floor(rel / (colW + gap))));
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const { x, y, w, h } = getLocalPos(e);
     e.currentTarget.setPointerCapture(e.pointerId);
 
-    if (!multibandEnabled) {
-      dragRef.current = { kind: 'singleThresh' };
-      const graphW = Math.max(20, w - 26);
-      const norm = Math.max(0, Math.min(1, (x - 6) / graphW));
-      onChangeSingleThreshold(Math.round(-48 + norm * 48));
+    if (effectiveMode === 'singleBand') {
+      const topY = dbToY(Math.max(-48, Math.min(0, singleThresholdDb)), h);
+      const botY = dbToY(Math.max(-72, Math.min(singleThresholdDb - 4, singleLowerThresholdDb)), h);
+      const isTop = Math.abs(y - topY) <= Math.abs(y - botY);
+      dragRef.current = { kind: isTop ? 'singleUpper' : 'singleLower' };
+      const db = yToDb(y, h);
+      if (isTop) {
+        onChangeSingleThreshold(Math.round(Math.max(-48, Math.min(0, db))));
+      } else if (onChangeSingleLowerThreshold) {
+        onChangeSingleLowerThreshold(Math.round(Math.max(-72, Math.min(singleThresholdDb - 4, db))));
+      }
       return;
     }
 
-    const x1 = freqToX(lowCrossHz, w);
-    const x2 = freqToX(highCrossHz, w);
-    if (Math.abs(x - x1) <= 8) {
-      dragRef.current = { kind: 'crossLow' };
-      return;
-    }
-    if (Math.abs(x - x2) <= 8) {
-      dragRef.current = { kind: 'crossHigh' };
-      return;
-    }
+    const idx = resolveColumn(x, w);
+    onSelectBand?.(idx);
+    const b = bands[idx] ?? bands[0];
+    const upperDb = Math.max(-48, Math.min(0, b.thresholdDb));
+    const lowerDb = Math.max(-72, Math.min(upperDb - 4, b.lowerThresholdDb ?? DEFAULT_LOWER_DB[idx]));
+    const topY = dbToY(upperDb, h);
+    const botY = dbToY(lowerDb, h);
+    const isTop = Math.abs(y - topY) <= Math.abs(y - botY);
 
-    const idx = x < x1 ? 0 : x < x2 ? 1 : 2;
-    onSelectBand(idx);
-    dragRef.current = { kind: 'bandThresh', idx };
-    onChangeBandThreshold(idx, yToDb(y, h));
+    dragRef.current = { kind: isTop ? 'upper' : 'lower', idx };
+    const db = yToDb(y, h);
+    if (isTop) {
+      onChangeBandThreshold(idx, Math.round(Math.max(-48, Math.min(0, db))));
+    } else if (onChangeBandLowerThreshold) {
+      onChangeBandLowerThreshold(idx, Math.round(Math.max(-72, Math.min(upperDb - 4, db))));
+    }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -447,32 +465,42 @@ export const MultibandCompVisualizer: React.FC<MultibandCompVisualizerProps> = (
     const d = dragRef.current;
 
     if (!d) {
-      if (!multibandEnabled) {
-        setCursorMode('ew-resize');
-        return;
-      }
-      const x1 = freqToX(lowCrossHz, w);
-      const x2 = freqToX(highCrossHz, w);
-      if (Math.abs(x - x1) <= 8 || Math.abs(x - x2) <= 8) {
-        setCursorMode('ew-resize');
+      if (effectiveMode === 'singleBand') {
+        setHoverInfo({
+          label: `HI ${Math.round(singleThresholdDb)}dB · LO ${Math.round(singleLowerThresholdDb)}dB`,
+          x,
+          y,
+        });
       } else {
-        setCursorMode('ns-resize');
+        const idx = resolveColumn(x, w);
+        const b = bands[idx] ?? bands[0];
+        setHoverInfo({
+          label: `${BAND_NAMES[idx]}  HI ${Math.round(b.thresholdDb)} · LO ${Math.round(b.lowerThresholdDb ?? DEFAULT_LOWER_DB[idx])}`,
+          x,
+          y,
+        });
       }
       return;
     }
 
-    if (d.kind === 'crossLow') {
-      const nextLow = Math.max(60, Math.min(highCrossHz - 140, Math.min(1200, xToFreq(x, w))));
-      onChangeCrossovers(nextLow, highCrossHz);
-    } else if (d.kind === 'crossHigh') {
-      const nextHigh = Math.max(lowCrossHz + 140, Math.min(10000, Math.max(800, xToFreq(x, w))));
-      onChangeCrossovers(lowCrossHz, nextHigh);
-    } else if (d.kind === 'bandThresh') {
-      onChangeBandThreshold(d.idx, yToDb(y, h));
-    } else if (d.kind === 'singleThresh') {
-      const graphW = Math.max(20, w - 26);
-      const norm = Math.max(0, Math.min(1, (x - 6) / graphW));
-      onChangeSingleThreshold(Math.round(-48 + norm * 48));
+    const db = yToDb(y, h);
+    if (d.kind === 'singleUpper') {
+      const next = Math.round(Math.max(-48, Math.min(0, db)));
+      onChangeSingleThreshold(next);
+      setHoverInfo({ label: `UPPER ${next} dB`, x, y });
+    } else if (d.kind === 'singleLower') {
+      const next = Math.round(Math.max(-72, Math.min(singleThresholdDb - 4, db)));
+      onChangeSingleLowerThreshold?.(next);
+      setHoverInfo({ label: `LOWER ${next} dB`, x, y });
+    } else if (d.kind === 'upper') {
+      const next = Math.round(Math.max(-48, Math.min(0, db)));
+      onChangeBandThreshold(d.idx, next);
+      setHoverInfo({ label: `${BAND_NAMES[d.idx]} UPPER ${next} dB`, x, y });
+    } else if (d.kind === 'lower') {
+      const b = bands[d.idx] ?? bands[0];
+      const next = Math.round(Math.max(-72, Math.min(b.thresholdDb - 4, db)));
+      onChangeBandLowerThreshold?.(d.idx, next);
+      setHoverInfo({ label: `${BAND_NAMES[d.idx]} LOWER ${next} dB`, x, y });
     }
   };
 
@@ -480,26 +508,48 @@ export const MultibandCompVisualizer: React.FC<MultibandCompVisualizerProps> = (
     dragRef.current = null;
   };
 
+  const handleDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const midY = rect.height / 2;
+    if (effectiveMode === 'singleBand') {
+      if (y < midY) onChangeSingleThreshold(-18);
+      else onChangeSingleLowerThreshold?.(-36);
+      return;
+    }
+    const idx = resolveColumn(x, rect.width);
+    if (y < midY) onChangeBandThreshold(idx, DEFAULT_UPPER_DB[idx]);
+    else onChangeBandLowerThreshold?.(idx, DEFAULT_LOWER_DB[idx]);
+  };
+
   return (
     <div
       ref={containerRef}
-      className="w-full rounded overflow-hidden border select-none relative"
+      className="w-full rounded-md overflow-hidden border select-none relative"
       style={{ height, backgroundColor: bgColor, borderColor }}
     >
       <canvas
         ref={canvasRef}
-        className="w-full h-full block touch-none"
-        style={{ cursor: cursorMode }}
+        className="w-full h-full block touch-none cursor-ns-resize"
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
-        title={
-          multibandEnabled
-            ? 'Drag pillars vertically to set band threshold · Drag dotted lines horizontally to move crossovers'
-            : 'Drag horizontally to set threshold'
-        }
+        onPointerLeave={() => {
+          dragRef.current = null;
+          setHoverInfo(null);
+        }}
+        onDoubleClick={handleDoubleClick}
+        title="Drag upper block for downward threshold · Drag lower block for upward threshold · Double-click to reset"
       />
+      {hoverInfo && (
+        <div
+          className="pointer-events-none absolute top-1 right-1.5 px-1.5 py-0.5 rounded bg-black/70 text-[9px] font-mono text-[#D8FFF4] border border-white/10"
+        >
+          {hoverInfo.label}
+        </div>
+      )}
     </div>
   );
 };

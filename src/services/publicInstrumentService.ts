@@ -23,12 +23,15 @@ import {
   normalizeDompicWaveParams,
 } from '../types/daw';
 import {
+  IS_FIREBASE_DISABLED,
   OperationType,
   auth,
   db,
   googleProvider,
   handleFirestoreError,
 } from '../firebase';
+
+export const CLOUD_LIBRARY_ENABLED = !IS_FIREBASE_DISABLED;
 
 export interface PublicInstrumentItem {
   id: string;
@@ -47,6 +50,7 @@ const MAX_WAVE_JSON_BYTES = 65536;
 export const STUDIO_OWNER_EMAIL = 'codompic@gmail.com';
 
 export function isStudioOwner(user: User | null | undefined): boolean {
+  if (!CLOUD_LIBRARY_ENABLED) return false;
   return Boolean(
     user &&
       user.emailVerified &&
@@ -85,6 +89,10 @@ export function hasLoadedPublicInstruments(): boolean {
 }
 
 export function subscribeAuthUser(listener: (user: User | null) => void): () => void {
+  if (!CLOUD_LIBRARY_ENABLED) {
+    listener(null);
+    return () => {};
+  }
   return onAuthStateChanged(auth, (user) => {
     if (user && !isStudioOwner(user)) {
       void signOut(auth).catch(() => {});
@@ -96,6 +104,9 @@ export function subscribeAuthUser(listener: (user: User | null) => void): () => 
 }
 
 export async function signInWithGoogleForPublish(): Promise<User> {
+  if (!CLOUD_LIBRARY_ENABLED) {
+    throw new Error('Community cloud library is disabled in this web build.');
+  }
   const result = await signInWithPopup(auth, googleProvider);
   const user = result.user;
 
@@ -140,6 +151,7 @@ export async function signInWithGoogleForPublish(): Promise<User> {
 }
 
 export async function signOutCreator(): Promise<void> {
+  if (!CLOUD_LIBRARY_ENABLED) return;
   await signOut(auth);
 }
 
@@ -201,6 +213,10 @@ function parseTimestampMs(val: unknown): number {
 }
 
 export async function fetchPublicInstruments(force = false): Promise<PublicInstrumentItem[]> {
+  if (!CLOUD_LIBRARY_ENABLED) {
+    hasFetchedOnce = true;
+    return [];
+  }
   if (!force && hasFetchedOnce && !inflightFetch) {
     return cachedInstruments;
   }
@@ -259,6 +275,9 @@ export async function publishDompicWaveInstrument(input: {
   detail: string;
   waveParams: DompicWaveParams;
 }): Promise<PublicInstrumentItem> {
+  if (!CLOUD_LIBRARY_ENABLED) {
+    throw new Error('Community cloud library is disabled in this web build.');
+  }
   const user = auth.currentUser;
   if (!user) {
     throw new Error('Sign in with the creator Google account first.');
@@ -328,6 +347,9 @@ export async function publishDompicWaveInstrument(input: {
 }
 
 export async function deletePublicInstrument(id: string): Promise<void> {
+  if (!CLOUD_LIBRARY_ENABLED) {
+    throw new Error('Community cloud library is disabled in this web build.');
+  }
   if (!isStudioOwner(auth.currentUser)) {
     throw new Error('Only the studio owner can remove published instruments.');
   }

@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { X, RefreshCw, Search, FolderSearch, Check, Plus, Plug } from 'lucide-react';
+import { X, RefreshCw, Search, FolderSearch, Check, Plus, Plug, Download } from 'lucide-react';
 import { VstPluginRef } from '../types/daw';
-import { HostHealthStatus, ScannedVstPlugin, vstBridge } from '../audio/vstBridge';
+import { HostHealthStatus, ScannedVstPlugin, isDesktopApp, vstBridge } from '../audio/vstBridge';
 import { createId } from '../utils/music';
+
+const WINDOWS_INSTALLER_URL =
+  'https://github.com/Dompinator/DompicStudio/releases/latest/download/DompicSTUDIO-Setup.exe';
 
 interface AddVstModalProps {
   isOpen: boolean;
@@ -31,7 +34,9 @@ export const AddVstModal: React.FC<AddVstModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
-    void onRetryHost();
+    if (isDesktopApp()) {
+      void onRetryHost();
+    }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -151,6 +156,26 @@ export const AddVstModal: React.FC<AddVstModalProps> = ({
         </div>
 
         <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto daw-scroll">
+          {!isDesktopApp() && (
+            <div className="rounded-md bg-[#111317] border border-[#2B303A] p-3.5 flex items-center justify-between gap-3">
+              <div className="min-w-0 text-xs text-[#C5CBD6] leading-relaxed">
+                <p className="font-semibold text-[#ECEEF2]">VST3 plugins require the Windows desktop app.</p>
+                <p className="text-[#8E96A4] mt-0.5">
+                  Built-in instruments, DompicWAVE, DompicDrums, and all effects work right here in your browser.
+                </p>
+              </div>
+              <a
+                href={WINDOWS_INSTALLER_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="h-8 px-3 rounded-md bg-[#E88D3F] text-[#111317] text-xs font-semibold hover:bg-[#F09B52] flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download .exe</span>
+              </a>
+            </div>
+          )}
+
           {/* Search + Scan Toolbar */}
           <div className="flex items-center gap-2">
             <div className="relative flex-1 min-w-0">

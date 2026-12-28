@@ -1249,18 +1249,34 @@ export const EffectCatalogPreview: React.FC<{
   if (fxId === 'compressor') {
     const w = 360;
     const h = 64;
+    const topHeights = [20, 17, 25];
+    const botHeights = [29, 27, 25];
     return (
-      <div className="w-full h-16 rounded bg-[#0D1016] border border-[#2B303A] overflow-hidden relative px-2 py-1 flex items-center gap-2">
+      <div className="w-full h-16 rounded bg-[#14191F] border border-[#2B303A] overflow-hidden relative px-2 py-1 flex items-center gap-2">
         <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="w-full h-full">
-          {[0.1, 0.42, 0.74].map((xStart, idx) => {
+          {[0.08, 0.39, 0.70].map((xStart, idx) => {
             const x = xStart * w;
             const bw = w * 0.22;
-            const barH = [38, 32, 36][idx];
+            const tH = topHeights[idx];
+            const bH = botHeights[idx];
             return (
               <g key={idx}>
-                <rect x={x} y={10} width={bw} height={44} rx={3} fill="#141820" stroke="#252B36" />
-                <rect x={x + 4} y={50 - barH} width={bw - 8} height={barH} rx={2} fill={accent} fillOpacity={0.45} />
-                <line x1={x} y1={24 + idx * 4} x2={x + bw} y2={24 + idx * 4} stroke="#ECEEF2" strokeWidth={1.4} strokeDasharray="3 2" />
+                <rect x={x} y={2} width={bw} height={tH} fill="#00E5B0" fillOpacity={0.55} />
+                <line x1={x} y1={2 + tH} x2={x + bw} y2={2 + tH} stroke="#D8FFF4" strokeWidth={1.5} />
+                {[0, 4, 8, 12, 16, 20].map((dy) =>
+                  dy < bH ? (
+                    <line
+                      key={dy}
+                      x1={x}
+                      y1={h - bH + dy}
+                      x2={x + bw}
+                      y2={h - bH + dy}
+                      stroke="#00E5B0"
+                      strokeWidth={1.6}
+                      strokeOpacity={Math.max(0.2, 0.65 - (dy / Math.max(1, bH)) * 0.4)}
+                    />
+                  ) : null
+                )}
               </g>
             );
           })}
@@ -1288,10 +1304,14 @@ export const EffectCatalogPreview: React.FC<{
       cPts.push(`${i === 0 ? 'M' : 'L'} ${(pad + (i / 36) * (curveW - pad * 2)).toFixed(1)},${(midY - y * (h / 2 - pad)).toFixed(1)}`);
     }
     const wPts: string[] = [];
+    const step = mode === 'downsample' ? Math.max(2, Math.round(2 + Math.max(drv, fx.distortion.downsample ?? 0) * 6)) : 1;
+    let lastY = 0;
     for (let i = 0; i <= 54; i++) {
-      const dry = Math.sin((i / 54) * Math.PI * 2 * 1.5);
-      const y = evaluateDistortionSample(dry, mode, drv, crush);
-      wPts.push(`${i === 0 ? 'M' : 'L'} ${(waveX + (i / 54) * waveW).toFixed(1)},${(midY - y * (h / 2 - pad)).toFixed(1)}`);
+      if (i % step === 0) {
+        const dry = Math.sin((i / 54) * Math.PI * 2 * 1.5);
+        lastY = evaluateDistortionSample(dry, mode, drv, crush);
+      }
+      wPts.push(`${i === 0 ? 'M' : 'L'} ${(waveX + (i / 54) * waveW).toFixed(1)},${(midY - lastY * (h / 2 - pad)).toFixed(1)}`);
     }
     return (
       <div className="w-full h-[58px] rounded bg-[#0D1016] border border-[#2B303A] overflow-hidden">

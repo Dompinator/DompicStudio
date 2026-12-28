@@ -2,6 +2,7 @@ import {
   DompicDistortionMode,
   DompicEqBandType,
   createDefaultMultibandBands,
+  resolveCompressorMode,
   tempoToSeconds,
 } from '../types/dompicWave';
 import {
@@ -159,7 +160,7 @@ export class TrackFxBus {
   private readonly compMakeup: GainNode;
   private readonly compDry: GainNode;
   private readonly compWet: GainNode;
-  private lastMbUpBuckets: [number, number, number] = [-1, -1, -1];
+  private lastMbUpBuckets: [string, string, string] = ['', '', ''];
   private lastCompGlueBucket = -1;
   private compIsMultiband = true;
 
@@ -1013,10 +1014,11 @@ export class TrackFxBus {
     setVal(this.ottMidGain.gain, dbToGain(fx.ott.midGainDb + ottDepth * 2.2));
     setVal(this.ottHighGain.gain, dbToGain(fx.ott.highGainDb + ottDepth * 2.6));
 
-    // 3. Compressor (Single-Band or 3-Band Multiband)
+    // 3. Vital-style Compressor (Multiband, Single Band, Low Band, High Band)
     const compActive = fx.chain.includes('compressor') && !fx.bypassed.compressor;
     const compMix = compActive ? Math.max(0, Math.min(1, fx.compressor.mix)) : 0;
-    const isMb = fx.compressor.multibandEnabled !== false;
+    const compMode = resolveCompressorMode(fx.compressor);
+    const isMb = compMode !== 'singleBand';
     this.compIsMultiband = isMb;
     setVal(this.compWet.gain, compMix);
     setVal(this.compDry.gain, 1 - compMix);
@@ -1024,11 +1026,13 @@ export class TrackFxBus {
     setVal(this.mbWet.gain, isMb ? 1 : 0);
 
     const kneeDb = Math.max(0, Math.min(30, fx.compressor.kneeDb ?? 8));
+    const globalAtkSec = Math.max(0.001, Math.min(0.25, fx.compressor.attackMs / 1000));
+    const globalRelSec = Math.max(0.02, Math.min(1.0, fx.compressor.releaseMs / 1000));
     setVal(this.comp.threshold, Math.max(-48, Math.min(0, fx.compressor.thresholdDb)));
     setVal(this.comp.ratio, Math.max(1, Math.min(20, fx.compressor.ratio)));
     setVal(this.comp.knee, kneeDb);
-    setVal(this.comp.attack, Math.max(0.001, Math.min(0.25, fx.compressor.attackMs / 1000)));
-    setVal(this.comp.release, Math.max(0.02, Math.min(1.0, fx.compressor.releaseMs / 1000)));
+    setVal(this.comp.attack, globalAtkSec);
+    setVal(this.comp.release, globalRelSec);
 
     const lowCross = Math.max(60, Math.min(1200, fx.compressor.lowCrossHz ?? 180));
     const highCross = Math.max(lowCross + 120, Math.min(10000, fx.compressor.highCrossHz ?? 2600));
@@ -1043,21 +1047,39 @@ export class TrackFxBus {
     for (let i = 0; i < 3; i++) {
       const b = mbBands[i];
       const c = this.mbComps[i];
-      setVal(c.threshold, Math.max(-48, Math.min(0, b.thresholdDb)));
-      setVal(c.ratio, Math.max(1, Math.min(20, b.ratio)));
-      setVal(c.knee, kneeDb);
-      setVal(c.attack, Math.max(0.001, Math.min(0.25, b.attackMs / 1000)));
-      setVal(c.release, Math.max(0.02, Math.min(1.0, b.releaseMs / 1000)));
+      const bandActiveInMode =
+        compMode === 'multiband' ||
+        (compMode === 'lowBand' && i === 0) ||
+        (compMode === 'highBand' && i === 2);
 
-      const upAmt = Math.max(0, Math.min(1, Math.max(b.upRatio, globalUp)));
-      const upBucket = Math.round(upAmt * 25);
-      if (upBucket !== this.lastMbUpBuckets[i]) {
-        this.lastMbUpBuckets[i] = upBucket;
-        this.mbUpShapers[i].curve = getUpwardPushCurve(upAmt);
+      if (bandActiveInMode) {
+        setVal(c.threshold, Math.max(-48, Math.min(0, b.thresholdDb)));
+        setVal(c.ratio, Math.max(1, Math.min(20, b.ratio)));
+        setVal(c.knee, kneeDb);
+        setVal(c.attack, globalAtkSec);
+        setVal(c.release, globalRelSec);
+
+        const upAmt = Math.max(0, Math.min(1, Math.max(b.upRatio, globalUp)));
+        const lowerThrDb = Math.max(-72, Math.min(-12, b.lowerThresholdDb ?? -36));
+        const upKey = `${Math.round(upAmt * 25)}:${Math.round(lowerThrDb)}`;
+        if (upKey !== this.lastMbUpBuckets[i]) {
+          this.lastMbUpBuckets[i] = upKey;
+          this.mbUpShapers[i].curve = getUpwardPushCurve(upAmt, lowerThrDb);
+        }
+      } else {
+        setVal(c.threshold, 0);
+        setVal(c.ratio, 1);
+        setVal(c.knee, 0);
+        setVal(c.attack, globalAtkSec);
+        setVal(c.release, globalRelSec);
+        if (this.lastMbUpBuckets[i] !== '0:-72') {
+          this.lastMbUpBuckets[i] = '0:-72';
+          this.mbUpShapers[i].curve = getUpwardPushCurve(0, -72);
+        }
       }
 
       const audible = anySolo ? b.solo && !b.muted : !b.muted;
-      setVal(this.mbBandGains[i].gain, audible ? dbToGain(Math.max(-12, Math.min(18, b.gainDb))) : 0);
+      setVal(this.mbBandGains[i].gain, audible ? dbToGain(Math.max(-18, Math.min(18, b.gainDb))) : 0);
     }
 
     const glueAmt = Math.max(0, Math.min(1, fx.compressor.satDrive ?? 0));
@@ -1099,15 +1121,22 @@ export class TrackFxBus {
     const distActive = fx.chain.includes('distortion') && !fx.bypassed.distortion;
     const distMix = distActive ? Math.max(0, Math.min(1, fx.distortion.mix)) : 0;
     const bitCrush = Math.max(0, Math.min(1, fx.distortion.bitCrush ?? 0));
-    const downsample = Math.max(0, Math.min(1, fx.distortion.downsample ?? 0));
+    const downsampleKnob = Math.max(0, Math.min(1, fx.distortion.downsample ?? 0));
+    const effDownsample =
+      fx.distortion.mode === 'downsample'
+        ? Math.max(fx.distortion.drive, downsampleKnob)
+        : downsampleKnob;
     setVal(this.distWet.gain, distMix);
     setVal(this.distDry.gain, 1 - distMix);
-    this.distDownsampler.setAmount(distActive ? downsample : 0);
+    this.distDownsampler.setAmount(distActive ? effDownsample : 0);
     const distSig = `${fx.distortion.mode}:${Math.round(fx.distortion.drive * 40)}:${Math.round(bitCrush * 40)}`;
     if (distSig !== this.lastDistSig) {
       this.lastDistSig = distSig;
       this.distShaper.curve = getDistortionCurve(fx.distortion.mode, fx.distortion.drive, bitCrush);
-      this.distShaper.oversample = bitCrush > 0.02 || fx.distortion.mode === 'bitcrush' ? 'none' : '2x';
+      this.distShaper.oversample =
+        bitCrush > 0.02 || fx.distortion.mode === 'bitcrush' || fx.distortion.mode === 'downsample'
+          ? 'none'
+          : '2x';
     }
     setVal(this.distTone.frequency, Math.max(350, Math.min(18000, fx.distortion.toneHz)));
 

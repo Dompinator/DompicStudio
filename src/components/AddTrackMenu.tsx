@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { AudioWaveform, Drum, LayoutGrid, Piano, Plug, Plus, Waves, X } from 'lucide-react';
 import { VstPluginRef } from '../types/daw';
+import { isDesktopApp } from '../audio/vstBridge';
 
 interface AddTrackMenuProps {
   isOpen: boolean;
@@ -156,9 +157,18 @@ export const AddTrackMenu: React.FC<AddTrackMenuProps> = ({
         role="menuitem"
       >
         <Plus className="w-4 h-4 text-[#4E8CC7] mt-0.5 shrink-0" />
-        <div className="min-w-0">
-          <div className="text-sm font-medium text-[#ECEEF2]">Add VST</div>
-          <div className="text-xs text-[#8E96A4]">Connect Vital or another .vst3</div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-medium text-[#ECEEF2]">Add VST</span>
+            {!isDesktopApp() && (
+              <span className="text-[10px] font-medium text-[#60A5FA]">Windows App</span>
+            )}
+          </div>
+          <div className="text-xs text-[#8E96A4]">
+            {isDesktopApp()
+              ? 'Connect Vital or another .vst3'
+              : 'Download Windows app for .vst3 plugins'}
+          </div>
         </div>
       </button>
 

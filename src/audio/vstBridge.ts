@@ -18,6 +18,7 @@ export interface ScannedVstPlugin {
 }
 
 async function fetchJson<T>(endpoint: string, options?: RequestInit, timeoutMs = 1500): Promise<T | null> {
+  if (!isDesktopApp()) return null;
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -127,6 +128,7 @@ async function flushMidiQueue(): Promise<void> {
 }
 
 function enqueueMidiEvent(ev: MidiQueueEvent): void {
+  if (!isDesktopApp()) return;
   if (ev.type === 'panic') {
     // Drop stale pending noteOn messages targeting the same scope so panic wins cleanly
     for (let i = midiQueue.length - 1; i >= 0; i--) {
@@ -384,6 +386,9 @@ export const vstBridge = {
     durationSec: number,
     events: OfflineRenderNoteEvent[]
   ): Promise<{ ok: true; wav: ArrayBuffer } | { ok: false; error: string }> {
+    if (!isDesktopApp()) {
+      return { ok: false, error: 'VST3 plugins require the downloaded Windows desktop app.' };
+    }
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 180000);
     try {

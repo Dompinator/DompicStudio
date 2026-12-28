@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { X, RefreshCw, Cpu, CheckCircle2 } from 'lucide-react';
-import { HostHealthStatus, VST_HOST_URL } from '../audio/vstBridge';
+import { X, RefreshCw, Cpu, CheckCircle2, Download } from 'lucide-react';
+import { HostHealthStatus, VST_HOST_URL, isDesktopApp } from '../audio/vstBridge';
+
+const WINDOWS_INSTALLER_URL =
+  'https://github.com/Dompinator/DompicStudio/releases/latest/download/DompicSTUDIO-Setup.exe';
 
 interface VstHostModalProps {
   isOpen: boolean;
@@ -16,6 +19,7 @@ export const VstHostModal: React.FC<VstHostModalProps> = ({
   onRetryConnection,
 }) => {
   const [checking, setChecking] = useState(false);
+  const desktop = isDesktopApp();
 
   useEffect(() => {
     if (!isOpen) return;
@@ -77,48 +81,69 @@ export const VstHostModal: React.FC<VstHostModalProps> = ({
                 <span>
                   {hostStatus.connected
                     ? 'Native VST3 Host Connected'
-                    : 'Running in Web Preview Mode (no VST3 in browser)'}
+                    : desktop
+                      ? 'VST3 Host Not Connected'
+                      : 'Web Version — VST3 Requires Windows App'}
                 </span>
               </div>
               <p className="text-[11px] font-mono text-[#8E96A4] mt-1 truncate">
                 {hostStatus.connected
                   ? `${hostStatus.audioDevice || 'Windows Audio'} · ${hostStatus.sampleRate || 48000} Hz`
-                  : VST_HOST_URL}
+                  : desktop
+                    ? VST_HOST_URL
+                    : 'All built-in instruments, DompicWAVE & FX run in your browser'}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => void handleCheck()}
-              disabled={checking}
-              className="h-8 px-3 rounded-md bg-[#232832] border border-[#343A47] text-xs font-medium text-[#ECEEF2] hover:bg-[#2C3240] disabled:opacity-50 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
-              <span>Retry</span>
-            </button>
+            {desktop ? (
+              <button
+                type="button"
+                onClick={() => void handleCheck()}
+                disabled={checking}
+                className="h-8 px-3 rounded-md bg-[#232832] border border-[#343A47] text-xs font-medium text-[#ECEEF2] hover:bg-[#2C3240] disabled:opacity-50 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
+                <span>Retry</span>
+              </button>
+            ) : (
+              <a
+                href={WINDOWS_INSTALLER_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="h-8 px-3 rounded-md bg-[#E88D3F] text-[#111317] text-xs font-semibold hover:bg-[#F09B52] flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download .exe</span>
+              </a>
+            )}
           </div>
 
-          {/* 3-Step Windows Installer Instructions */}
-          <div className="space-y-2.5 text-xs text-[#C5CBD6] leading-relaxed">
-            <p className="font-medium text-[#ECEEF2]">How to get real Vital (.vst3) support on Windows:</p>
-            <ol className="list-decimal list-inside space-y-2 text-[#A7B0C0]">
-              <li>
-                Push this project to your <span className="text-[#ECEEF2]">GitHub</span> repository using the AI Studio GitHub button.
-              </li>
-              <li>
-                Open the <span className="text-[#ECEEF2]">Actions</span> tab on GitHub. The included workflow builds the React DAW, compiles the C++/JUCE <span className="font-mono text-[#ECEEF2]">vst-host.exe</span> sidecar, and creates a Windows installer (<span className="font-mono text-[#ECEEF2]">.exe</span>).
-              </li>
-              <li>
-                Download and install the <span className="text-[#ECEEF2]">DompicSTUDIO</span> installer on Windows. When opened, it starts the VST3 host automatically and scans <span className="font-mono text-[#ECEEF2]">C:\Program Files\Common Files\VST3</span> for <span className="text-[#ECEEF2]">Vital.vst3</span>.
-              </li>
-            </ol>
+          <div className="space-y-2 text-xs text-[#A7B0C0] leading-relaxed">
+            <p className="font-medium text-[#ECEEF2]">Web vs. Windows Desktop App</p>
+            <p>
+              The web version includes every built-in instrument, <span className="text-[#ECEEF2]">DompicWAVE</span>, <span className="text-[#ECEEF2]">DompicDrums</span>, all audio effects, MIDI/audio editing, recording, and export. Projects save locally in your browser (IndexedDB), and you can export or import <span className="font-mono text-[#ECEEF2]">.dsp</span> files anytime.
+            </p>
+            <p>
+              Download the Windows app to load external <span className="font-mono text-[#ECEEF2]">.vst3</span> plugins (like Vital), save projects straight to a PC folder, and manage local preset/wavetable folders.
+            </p>
           </div>
 
           <p className="text-xs text-[#8E96A4] border-t border-[#2B303A] pt-3">
-            Tip: You can also use <span className="text-[#ECEEF2]">Web MIDI Out</span> in Chrome/Edge with <span className="text-[#ECEEF2]">loopMIDI</span> to send notes directly to Vital Standalone right now, or click <span className="text-[#ECEEF2]">Export MIDI</span> to save a <span className="font-mono">.mid</span> file.
+            Tip: You can also use <span className="text-[#ECEEF2]">Web MIDI Out</span> in Chrome/Edge with <span className="text-[#ECEEF2]">loopMIDI</span> to send notes to standalone synths, or click <span className="text-[#ECEEF2]">Export MIDI</span> to save a <span className="font-mono">.mid</span> file.
           </p>
         </div>
 
-        <div className="px-5 py-3 border-t border-[#2B303A] flex justify-end">
+        <div className="px-5 py-3 border-t border-[#2B303A] flex items-center justify-end gap-2">
+          {!desktop && (
+            <a
+              href={WINDOWS_INSTALLER_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="h-8 px-3.5 rounded-md bg-[#232832] border border-[#343A47] text-xs font-medium text-[#ECEEF2] hover:bg-[#2C3240] flex items-center gap-1.5 transition-colors"
+            >
+              <Download className="w-3.5 h-3.5 text-[#E88D3F]" />
+              <span>Download Windows (.exe)</span>
+            </a>
+          )}
           <button
             type="button"
             onClick={onClose}

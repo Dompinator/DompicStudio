@@ -209,7 +209,8 @@ export const DistortionVisualizer: React.FC<DistortionVisualizerProps> = ({
         }
         ctx.stroke();
 
-        const factor = downsampleNormToFactor(p.downsample);
+        const effDown = p.mode === 'downsample' ? Math.max(p.drive, p.downsample) : p.downsample;
+        const factor = downsampleNormToFactor(effDown);
         // Visualize downsample hold interval clearly on the preview waveform
         const samplePeriodPx = Math.max(1, factor * 1.45);
         let heldSample = 0;
@@ -236,11 +237,12 @@ export const DistortionVisualizer: React.FC<DistortionVisualizerProps> = ({
 
       // Corner telemetry labels
       const bits = Math.round(16 - p.bitCrush * 14);
-      const factor = downsampleNormToFactor(p.downsample);
+      const effDownReadout = p.mode === 'downsample' ? Math.max(p.drive, p.downsample) : p.downsample;
+      const factor = downsampleNormToFactor(effDownReadout);
       ctx.font = '9px ui-monospace, SFMono-Regular, monospace';
       ctx.fillStyle = 'rgba(226,232,240,0.68)';
       ctx.textAlign = 'left';
-      ctx.fillText('CURVE', 6, 11);
+      ctx.fillText(p.mode === 'downsample' ? 'DOWNSAMP' : 'CURVE', 6, 11);
       ctx.textAlign = 'right';
       ctx.fillText(`${bits}b · ${factor.toFixed(factor >= 10 ? 0 : 1)}x`, w - 6, 11);
 

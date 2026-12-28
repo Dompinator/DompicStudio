@@ -1,4 +1,5 @@
 import {
+  DompicCompressorMode,
   DompicDistortionMode,
   DompicEqBand,
   DompicEqBandType,
@@ -6,6 +7,7 @@ import {
   MultibandBandParams,
   createDefaultMultibandBands,
   normalizeMultibandBands,
+  resolveCompressorMode,
 } from './dompicWave';
 
 export type TrackFxId =
@@ -255,6 +257,7 @@ export interface TrackFxParams {
     highGainDb: number; // -12..+12
   };
   compressor: {
+    mode?: DompicCompressorMode;
     multibandEnabled?: boolean;
     lowCrossHz?: number; // 60..1200
     highCrossHz?: number; // 800..10000
@@ -263,6 +266,7 @@ export interface TrackFxParams {
     satDrive?: number; // 0..1
     bands?: [MultibandBandParams, MultibandBandParams, MultibandBandParams];
     thresholdDb: number; // -48..0
+    lowerThresholdDb?: number; // -72..-12
     ratio: number; // 1..20
     attackMs: number; // 1..150
     releaseMs: number; // 20..800
@@ -449,7 +453,7 @@ export const TRACK_FX_CATALOG: TrackFxCatalogItem[] = [
     id: 'distortion',
     label: 'Distortion',
     shortLabel: 'Distort',
-    summary: 'Soft clip, hard clip, wavefold & bitcrush',
+    summary: 'Soft/Hard clip, wavefold, bitcrush & downsample',
     accent: '#F97316',
     category: 'Drive & Color',
   },
@@ -575,6 +579,7 @@ export function createDefaultTrackFxParams(): TrackFxParams {
       highGainDb: 2.0,
     },
     compressor: {
+      mode: 'multiband',
       multibandEnabled: true,
       lowCrossHz: 180,
       highCrossHz: 2600,
@@ -583,6 +588,7 @@ export function createDefaultTrackFxParams(): TrackFxParams {
       satDrive: 0.08,
       bands: createDefaultMultibandBands(),
       thresholdDb: -18,
+      lowerThresholdDb: -36,
       ratio: 3.5,
       attackMs: 12,
       releaseMs: 140,
@@ -745,12 +751,14 @@ export function normalizeTrackFxParams(raw?: Partial<TrackFxParams> | null): Tra
     compressor: {
       ...def.compressor,
       ...(raw.compressor ?? {}),
-      multibandEnabled: raw.compressor?.multibandEnabled ?? true,
+      mode: resolveCompressorMode(raw.compressor ?? def.compressor),
+      multibandEnabled: resolveCompressorMode(raw.compressor ?? def.compressor) !== 'singleBand',
       lowCrossHz: Math.max(60, Math.min(1200, raw.compressor?.lowCrossHz ?? 180)),
       highCrossHz: Math.max(800, Math.min(10000, raw.compressor?.highCrossHz ?? 2600)),
       kneeDb: Math.max(0, Math.min(30, raw.compressor?.kneeDb ?? 8)),
       upwardAmount: Math.max(0, Math.min(1, raw.compressor?.upwardAmount ?? 0.2)),
       satDrive: Math.max(0, Math.min(1, raw.compressor?.satDrive ?? 0.08)),
+      lowerThresholdDb: Math.max(-72, Math.min(-12, raw.compressor?.lowerThresholdDb ?? -36)),
       bands: normalizeMultibandBands(raw.compressor?.bands),
     },
     limiter: { ...def.limiter, ...(raw.limiter ?? {}) },

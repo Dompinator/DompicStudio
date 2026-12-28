@@ -1,13 +1,22 @@
 import { initializeApp } from 'firebase/app';
-import { GoogleAuthProvider, getAuth } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { GoogleAuthProvider, getAuth, type Auth } from 'firebase/auth';
+import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
+export const IS_FIREBASE_DISABLED = import.meta.env.VITE_DISABLE_FIREBASE === 'true';
+
+const app = IS_FIREBASE_DISABLED ? null : initializeApp(firebaseConfig);
+export const db: Firestore = app
+  ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
+  : (null as unknown as Firestore);
+export const auth: Auth = app ? getAuth(app) : (null as unknown as Auth);
+export const googleProvider: GoogleAuthProvider = IS_FIREBASE_DISABLED
+  ? (null as unknown as GoogleAuthProvider)
+  : (() => {
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      return provider;
+    })();
 
 export enum OperationType {
   CREATE = 'create',
@@ -71,4 +80,6 @@ async function testConnection(): Promise<void> {
   }
 }
 
-void testConnection();
+if (!IS_FIREBASE_DISABLED) {
+  void testConnection();
+}

@@ -66,6 +66,7 @@ import {
   setDompicLibraryRoot,
 } from '../../services/dompicWaveLibrary';
 import {
+  CLOUD_LIBRARY_ENABLED,
   PublicInstrumentItem,
   STUDIO_OWNER_EMAIL,
   fetchPublicInstruments,
@@ -2004,18 +2005,26 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                   className="rounded-lg border p-3.5 flex flex-col gap-2.5 text-center"
                   style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
                 >
-                  <p className="text-xs text-[#CBD5E1]">
-                    Sign in with the studio owner Google account to publish instruments to the Normal Instrument plugin.
-                  </p>
-                  <button
-                    type="button"
-                    disabled={isSigningIn}
-                    onClick={() => void handleGoogleSignInForPublish()}
-                    className="h-9 px-4 rounded-md text-white text-xs font-bold hover:brightness-110 disabled:opacity-50"
-                    style={{ backgroundColor: theme.buttonAccent }}
-                  >
-                    {isSigningIn ? 'Signing in...' : 'Sign in with Google'}
-                  </button>
+                  {CLOUD_LIBRARY_ENABLED ? (
+                    <>
+                      <p className="text-xs text-[#CBD5E1]">
+                        Sign in with the studio owner Google account to publish instruments to the Normal Instrument plugin.
+                      </p>
+                      <button
+                        type="button"
+                        disabled={isSigningIn}
+                        onClick={() => void handleGoogleSignInForPublish()}
+                        className="h-9 px-4 rounded-md text-white text-xs font-bold hover:brightness-110 disabled:opacity-50"
+                        style={{ backgroundColor: theme.buttonAccent }}
+                      >
+                        {isSigningIn ? 'Signing in...' : 'Sign in with Google'}
+                      </button>
+                    </>
+                  ) : (
+                    <p className="text-xs text-[#94A3B8]">
+                      Cloud publishing is disabled in this standalone web build. Save presets locally anytime using the <span className="font-semibold text-[#E2E8F0]">Save</span> button.
+                    </p>
+                  )}
                 </div>
               ) : !isStudioOwner(authUser) ? (
                 <div

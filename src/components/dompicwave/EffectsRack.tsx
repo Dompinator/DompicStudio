@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, Plus, Trash2 } from 'lucide-react';
 import { audioEngine } from '../../audio/audioEngine';
 import {
+  DompicCompressorMode,
   DompicDistortionMode,
   DompicEqBand,
   DompicEqBandType,
@@ -12,6 +13,7 @@ import {
   DompicModSourceId,
   DompicModTargetId,
   createDefaultMultibandBands,
+  resolveCompressorMode,
 } from '../../types/dompicWave';
 import { useDompicWaveUi } from './DompicWaveContext';
 import { RotaryKnob } from './RotaryKnob';
@@ -84,6 +86,7 @@ const DIST_MODES: Array<{ id: DompicDistortionMode; label: string }> = [
   { id: 'fold', label: 'Wavefold' },
   { id: 'fuzz', label: 'Fuzz' },
   { id: 'bitcrush', label: 'Bitcrush' },
+  { id: 'downsample', label: 'Downsample' },
 ];
 
 const LOG_MIN = Math.log10(20);
@@ -141,7 +144,6 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
   const { theme } = useDompicWaveUi();
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [selectedEqDot, setSelectedEqDot] = useState(0);
-  const [selectedCompBand, setSelectedCompBand] = useState(1);
   const eqBoxRef = useRef<HTMLDivElement>(null);
   const eqCanvasRef = useRef<HTMLCanvasElement>(null);
   const [eqSize, setEqSize] = useState({ w: 960, h: 144 });
@@ -1224,12 +1226,25 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
             }
 
             if (fxId === 'compressor') {
-              const mbEnabled = fx.compressor.multibandEnabled !== false;
+              const compMode = resolveCompressorMode(fx.compressor);
               const bands = fx.compressor.bands ?? createDefaultMultibandBands();
-              const activeBand = bands[selectedCompBand] ?? bands[0];
-              const updateBand = (idx: number, patch: Partial<typeof activeBand>) => {
+              const isSingle = compMode === 'singleBand';
+              const isLowActive = compMode === 'multiband' || compMode === 'lowBand';
+              const isMidActive = compMode === 'multiband';
+              const isHighActive = compMode === 'multiband' || compMode === 'highBand';
+              const mixVal = fx.compressor.mix ?? 1;
+              const vitalAccent = '#00E5B0';
+              const updateBand = (idx: number, patch: Partial<(typeof bands)[number]>) => {
                 const nextBands = bands.map((b, i) => (i === idx ? { ...b, ...patch } : { ...b })) as typeof bands;
                 onChangeFx({ compressor: { ...fx.compressor, bands: nextBands } });
+              };
+              const updateAttack = (v: number) => {
+                const nextBands = bands.map((b) => ({ ...b, attackMs: v })) as typeof bands;
+                onChangeFx({ compressor: { ...fx.compressor, attackMs: v, bands: nextBands } });
+              };
+              const updateRelease = (v: number) => {
+                const nextBands = bands.map((b) => ({ ...b, releaseMs: v })) as typeof bands;
+                onChangeFx({ compressor: { ...fx.compressor, releaseMs: v, bands: nextBands } });
               };
               return (
                 <div
@@ -1240,298 +1255,166 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                   style={{ backgroundColor: theme.bgSurface, borderColor: theme.borderColor }}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-3">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onChangeFx({ compressor: { ...fx.compressor, enabled: !fx.compressor.enabled } })
-                        }
-                        className="flex items-center gap-2 text-xs font-bold tracking-wider text-[#F1F5F9]"
-                      >
-                        {renderToggleLamp(fx.compressor.enabled)}
-                        <span>{mbEnabled ? 'MULTIBAND COMP' : 'COMPRESSOR'}</span>
-                      </button>
-
-                      <div
-                        className="flex items-center gap-0.5 p-0.5 rounded border"
-                        style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
-                      >
-                        {([
-                          { id: true, label: '3-BAND' },
-                          { id: false, label: '1-BAND' },
-                        ] as const).map((opt) => (
-                          <button
-                            key={String(opt.id)}
-                            type="button"
-                            onClick={() =>
-                              onChangeFx({ compressor: { ...fx.compressor, multibandEnabled: opt.id } })
-                            }
-                            className="h-5 px-2 rounded text-[10px] font-semibold transition-colors"
-                            style={
-                              mbEnabled === opt.id
-                                ? { backgroundColor: accent, color: '#0F172A' }
-                                : { color: '#94A3B8' }
-                            }
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
-
-                      {mbEnabled && (
-                        <div className="flex items-center gap-1">
-                          {(['LOW', 'MID', 'HIGH'] as const).map((lbl, idx) => (
-                            <button
-                              key={lbl}
-                              type="button"
-                              onClick={() => setSelectedCompBand(idx)}
-                              className="h-5 px-2 rounded text-[10px] font-semibold border transition-colors"
-                              style={{
-                                backgroundColor: selectedCompBand === idx ? `${accent}28` : theme.bgDeep,
-                                borderColor: selectedCompBand === idx ? accent : theme.borderColor,
-                                color: selectedCompBand === idx ? '#F8FAFC' : '#94A3B8',
-                              }}
-                            >
-                              {lbl}
-                            </button>
-                          ))}
-                          <button
-                            type="button"
-                            onClick={() => updateBand(selectedCompBand, { solo: !activeBand.solo })}
-                            className="h-5 w-5 rounded text-[9px] font-bold border"
-                            style={{
-                              backgroundColor: activeBand.solo ? '#F59E0B' : theme.bgDeep,
-                              borderColor: activeBand.solo ? '#F59E0B' : theme.borderColor,
-                              color: activeBand.solo ? '#0F172A' : '#94A3B8',
-                            }}
-                            title="Solo selected band"
-                          >
-                            S
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => updateBand(selectedCompBand, { muted: !activeBand.muted })}
-                            className="h-5 w-5 rounded text-[9px] font-bold border"
-                            style={{
-                              backgroundColor: activeBand.muted ? '#EF4444' : theme.bgDeep,
-                              borderColor: activeBand.muted ? '#EF4444' : theme.borderColor,
-                              color: activeBand.muted ? '#FFFFFF' : '#94A3B8',
-                            }}
-                            title="Mute selected band"
-                          >
-                            M
-                          </button>
-                        </div>
-                      )}
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeFx({ compressor: { ...fx.compressor, enabled: !fx.compressor.enabled } })
+                      }
+                      className="flex items-center gap-2 text-xs font-bold tracking-wider text-[#F1F5F9]"
+                    >
+                      {renderToggleLamp(fx.compressor.enabled)}
+                      <span>COMPRESSOR</span>
+                    </button>
 
                     {HeaderActions}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-4">
+                  <div
+                    className="rounded-md border px-3 py-2.5 flex flex-wrap items-center gap-4"
+                    style={{ backgroundColor: '#14191F', borderColor: '#232B36' }}
+                  >
+                    <div className="w-[172px] shrink-0 flex flex-col gap-3">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex flex-col items-center gap-1 flex-1 min-w-0">
+                          <select
+                            value={compMode}
+                            onChange={(e) => {
+                              const nextMode = e.target.value as DompicCompressorMode;
+                              onChangeFx({
+                                compressor: {
+                                  ...fx.compressor,
+                                  mode: nextMode,
+                                  multibandEnabled: nextMode !== 'singleBand',
+                                },
+                              });
+                            }}
+                            className="w-full h-7 px-2 rounded-md border text-[11px] font-medium text-[#E2E8F0] focus:outline-none cursor-pointer"
+                            style={{ backgroundColor: '#0F1318', borderColor: '#2E3744' }}
+                            title="Compressor band mode"
+                          >
+                            <option value="multiband">Multiband</option>
+                            <option value="singleBand">Single Band</option>
+                            <option value="lowBand">Low Band</option>
+                            <option value="highBand">High Band</option>
+                          </select>
+                          <span className="text-[9px] font-semibold tracking-wider text-[#94A3B8]">
+                            MODE
+                          </span>
+                        </div>
+                        <RotaryKnob
+                          label="MIX"
+                          value={mixVal}
+                          min={0}
+                          max={1}
+                          defaultValue={1}
+                          size={34}
+                          accentColor={vitalAccent}
+                          formatValue={(v) => `${Math.round(v * 100)}%`}
+                          onChange={(v) => onChangeFx({ compressor: { ...fx.compressor, mix: v } })}
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-between gap-1.5">
+                        <RotaryKnob
+                          label="LOW"
+                          value={isSingle ? 0 : bands[0].gainDb}
+                          min={-18}
+                          max={18}
+                          defaultValue={0}
+                          size={32}
+                          accentColor={isLowActive ? vitalAccent : '#64748B'}
+                          formatValue={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}`}
+                          onChange={(v) => {
+                            if (!isSingle) updateBand(0, { gainDb: v });
+                          }}
+                        />
+                        <RotaryKnob
+                          label={isSingle ? 'GAIN' : 'BAND'}
+                          value={isSingle ? fx.compressor.gainDb : bands[1].gainDb}
+                          min={-18}
+                          max={18}
+                          defaultValue={0}
+                          size={32}
+                          accentColor={isSingle || isMidActive ? vitalAccent : '#64748B'}
+                          formatValue={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}`}
+                          onChange={(v) => {
+                            if (isSingle) {
+                              onChangeFx({ compressor: { ...fx.compressor, gainDb: v } });
+                            } else {
+                              updateBand(1, { gainDb: v });
+                            }
+                          }}
+                        />
+                        <RotaryKnob
+                          label="HIGH"
+                          value={isSingle ? 0 : bands[2].gainDb}
+                          min={-18}
+                          max={18}
+                          defaultValue={0}
+                          size={32}
+                          accentColor={isHighActive ? vitalAccent : '#64748B'}
+                          formatValue={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}`}
+                          onChange={(v) => {
+                            if (!isSingle) updateBand(2, { gainDb: v });
+                          }}
+                        />
+                      </div>
+                    </div>
+
                     <div className="flex-1 min-w-[260px]">
                       <MultibandCompVisualizer
                         trackId={trackId}
                         source="dompicWave"
                         enabled={fx.compressor.enabled}
-                        multibandEnabled={mbEnabled}
+                        mode={compMode}
+                        multibandEnabled={compMode !== 'singleBand'}
                         lowCrossHz={fx.compressor.lowCrossHz ?? 180}
                         highCrossHz={fx.compressor.highCrossHz ?? 2600}
                         kneeDb={fx.compressor.kneeDb ?? 8}
                         upwardAmount={fx.compressor.upwardAmount ?? 0}
                         bands={bands}
-                        selectedBand={selectedCompBand}
                         singleThresholdDb={fx.compressor.thresholdDb}
+                        singleLowerThresholdDb={fx.compressor.lowerThresholdDb ?? -36}
                         singleRatio={fx.compressor.ratio}
-                        accentColor={accent}
-                        bgColor={theme.bgDeep}
-                        borderColor={theme.borderColor}
-                        height={94}
-                        onSelectBand={setSelectedCompBand}
-                        onChangeCrossovers={(lowHz, highHz) =>
-                          onChangeFx({
-                            compressor: { ...fx.compressor, lowCrossHz: lowHz, highCrossHz: highHz },
-                          })
-                        }
+                        accentColor={vitalAccent}
+                        bgColor="#101419"
+                        borderColor="#232B36"
+                        height={108}
                         onChangeBandThreshold={(idx, th) => updateBand(idx, { thresholdDb: th })}
+                        onChangeBandLowerThreshold={(idx, th) => updateBand(idx, { lowerThresholdDb: th })}
                         onChangeSingleThreshold={(th) =>
                           onChangeFx({ compressor: { ...fx.compressor, thresholdDb: th } })
+                        }
+                        onChangeSingleLowerThreshold={(th) =>
+                          onChangeFx({ compressor: { ...fx.compressor, lowerThresholdDb: th } })
                         }
                       />
                     </div>
 
-                    {mbEnabled ? (
-                      <div className="flex items-center gap-3.5 shrink-0">
-                        <RotaryKnob
-                          label="THRESH"
-                          value={activeBand.thresholdDb}
-                          min={-48}
-                          max={0}
-                          defaultValue={-18}
-                          size={33}
-                          accentColor={accent}
-                          formatValue={(v) => `${v.toFixed(0)}dB`}
-                          onChange={(v) => updateBand(selectedCompBand, { thresholdDb: v })}
-                        />
-                        <RotaryKnob
-                          label="RATIO"
-                          value={activeBand.ratio}
-                          min={1}
-                          max={20}
-                          defaultValue={3}
-                          size={33}
-                          accentColor={accent}
-                          formatValue={(v) => `${v.toFixed(1)}:1`}
-                          onChange={(v) => updateBand(selectedCompBand, { ratio: v })}
-                        />
-                        <RotaryKnob
-                          label="UPWARD"
-                          value={activeBand.upRatio}
-                          min={0}
-                          max={1}
-                          defaultValue={0.2}
-                          size={33}
-                          accentColor={accent}
-                          formatValue={(v) => `${Math.round(v * 100)}%`}
-                          onChange={(v) => updateBand(selectedCompBand, { upRatio: v })}
-                        />
-                        <RotaryKnob
-                          label="ATK"
-                          value={activeBand.attackMs}
-                          min={1}
-                          max={150}
-                          defaultValue={12}
-                          size={33}
-                          accentColor={accent}
-                          formatValue={(v) => `${Math.round(v)}ms`}
-                          onChange={(v) => updateBand(selectedCompBand, { attackMs: v })}
-                        />
-                        <RotaryKnob
-                          label="REL"
-                          value={activeBand.releaseMs}
-                          min={20}
-                          max={800}
-                          defaultValue={130}
-                          size={33}
-                          accentColor={accent}
-                          formatValue={(v) => `${Math.round(v)}ms`}
-                          onChange={(v) => updateBand(selectedCompBand, { releaseMs: v })}
-                        />
-                        <RotaryKnob
-                          label="BAND"
-                          value={activeBand.gainDb}
-                          min={-12}
-                          max={18}
-                          defaultValue={1}
-                          size={33}
-                          accentColor={accent}
-                          formatValue={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}`}
-                          onChange={(v) => updateBand(selectedCompBand, { gainDb: v })}
-                        />
-                        <RotaryKnob
-                          label="KNEE"
-                          value={fx.compressor.kneeDb ?? 8}
-                          min={0}
-                          max={30}
-                          defaultValue={8}
-                          size={33}
-                          accentColor={accent}
-                          formatValue={(v) => `${Math.round(v)}dB`}
-                          onChange={(v) => onChangeFx({ compressor: { ...fx.compressor, kneeDb: v } })}
-                        />
-                        <RotaryKnob
-                          label="GLUE"
-                          value={fx.compressor.satDrive ?? 0}
-                          min={0}
-                          max={1}
-                          defaultValue={0.08}
-                          size={33}
-                          accentColor={accent}
-                          formatValue={(v) => `${Math.round(v * 100)}%`}
-                          onChange={(v) => onChangeFx({ compressor: { ...fx.compressor, satDrive: v } })}
-                        />
-                        <RotaryKnob
-                          label="OUT"
-                          value={fx.compressor.gainDb}
-                          min={-12}
-                          max={24}
-                          defaultValue={2.5}
-                          size={33}
-                          accentColor={accent}
-                          formatValue={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}`}
-                          onChange={(v) => onChangeFx({ compressor: { ...fx.compressor, gainDb: v } })}
-                        />
-                      </div>
-                    ) : (
-                      <div className="flex items-center gap-4 shrink-0">
-                        <RotaryKnob
-                          label="THRESH"
-                          value={fx.compressor.thresholdDb}
-                          min={-48}
-                          max={0}
-                          defaultValue={-16}
-                          size={34}
-                          accentColor={accent}
-                          formatValue={(v) => `${v.toFixed(0)}dB`}
-                          onChange={(v) => onChangeFx({ compressor: { ...fx.compressor, thresholdDb: v } })}
-                        />
-                        <RotaryKnob
-                          label="RATIO"
-                          value={fx.compressor.ratio}
-                          min={1}
-                          max={20}
-                          defaultValue={3.2}
-                          size={34}
-                          accentColor={accent}
-                          formatValue={(v) => `${v.toFixed(1)}:1`}
-                          onChange={(v) => onChangeFx({ compressor: { ...fx.compressor, ratio: v } })}
-                        />
-                        <RotaryKnob
-                          label="KNEE"
-                          value={fx.compressor.kneeDb ?? 8}
-                          min={0}
-                          max={30}
-                          defaultValue={8}
-                          size={34}
-                          accentColor={accent}
-                          formatValue={(v) => `${Math.round(v)}dB`}
-                          onChange={(v) => onChangeFx({ compressor: { ...fx.compressor, kneeDb: v } })}
-                        />
-                        <RotaryKnob
-                          label="ATTACK"
-                          value={fx.compressor.attackMs}
-                          min={1}
-                          max={100}
-                          defaultValue={12}
-                          size={34}
-                          accentColor={accent}
-                          formatValue={(v) => `${Math.round(v)}ms`}
-                          onChange={(v) => onChangeFx({ compressor: { ...fx.compressor, attackMs: v } })}
-                        />
-                        <RotaryKnob
-                          label="RELEASE"
-                          value={fx.compressor.releaseMs}
-                          min={20}
-                          max={500}
-                          defaultValue={140}
-                          size={34}
-                          accentColor={accent}
-                          formatValue={(v) => `${Math.round(v)}ms`}
-                          onChange={(v) => onChangeFx({ compressor: { ...fx.compressor, releaseMs: v } })}
-                        />
-                        <RotaryKnob
-                          label="GAIN"
-                          value={fx.compressor.gainDb}
-                          min={-12}
-                          max={24}
-                          defaultValue={2.5}
-                          size={34}
-                          accentColor={accent}
-                          formatValue={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}dB`}
-                          onChange={(v) => onChangeFx({ compressor: { ...fx.compressor, gainDb: v } })}
-                        />
-                      </div>
-                    )}
+                    <div className="w-[64px] shrink-0 flex flex-col items-center justify-center gap-2.5">
+                      <RotaryKnob
+                        label="ATTACK"
+                        value={fx.compressor.attackMs}
+                        min={1}
+                        max={150}
+                        defaultValue={12}
+                        size={34}
+                        accentColor={vitalAccent}
+                        formatValue={(v) => `${Math.round(v)}ms`}
+                        onChange={updateAttack}
+                      />
+                      <RotaryKnob
+                        label="RELEASE"
+                        value={fx.compressor.releaseMs}
+                        min={20}
+                        max={800}
+                        defaultValue={140}
+                        size={34}
+                        accentColor={vitalAccent}
+                        formatValue={(v) => `${Math.round(v)}ms`}
+                        onChange={updateRelease}
+                      />
+                    </div>
                   </div>
                 </div>
               );

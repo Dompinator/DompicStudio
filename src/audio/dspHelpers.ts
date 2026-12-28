@@ -1,7 +1,7 @@
 import { DompicDistortionMode } from '../types/dompicWave';
 
 const distCurveCache = new Map<string, Float32Array<ArrayBuffer>>();
-const upwardCurveCache = new Map<number, Float32Array<ArrayBuffer>>();
+const upwardCurveCache = new Map<string, Float32Array<ArrayBuffer>>();
 const glueCurveCache = new Map<number, Float32Array<ArrayBuffer>>();
 
 /**
@@ -43,6 +43,9 @@ export function evaluateDistortionSample(
     const gain = 1 + dNorm * 4;
     const clamped = Math.max(-1, Math.min(1, x * gain));
     y = Math.round(clamped * levels) / levels;
+  } else if (mode === 'downsample') {
+    // Pure linear passthrough on the waveshaper — decimation happens cleanly in the Downsampler stage
+    y = Math.max(-1, Math.min(1, x));
   } else {
     // softClip (smooth tape saturation)
     const gain = 1 + dNorm * 18;
@@ -150,28 +153,51 @@ export function getAmpDistortionCurve(
   return curve;
 }
 
-export function getUpwardPushCurve(amount: number): Float32Array<ArrayBuffer> {
-  const bucket = Math.round(Math.max(0, Math.min(1, amount)) * 25);
-  const existing = upwardCurveCache.get(bucket);
+export function getUpwardPushCurve(amount: number, lowerThreshDb = -36): Float32Array<ArrayBuffer> {
+  const amtBucket = Math.round(Math.max(0, Math.min(1, amount)) * 25);
+  const thrBucket = Math.round(Math.max(-72, Math.min(-12, lowerThreshDb)));
+  const cacheKey = `${amtBucket}:${thrBucket}`;
+  const existing = upwardCurveCache.get(cacheKey);
   if (existing) return existing;
 
   const n = 512;
   const curve = new Float32Array(new ArrayBuffer(n * 4));
-  const amt = bucket / 25;
+  const amt = amtBucket / 25;
+  const threshLin = Math.pow(10, thrBucket / 20);
+  // Higher lowerThresholdDb (closer to -12 dB) expands/lifts quiet details much more aggressively
+  const liftStrength = amt * (0.25 + Math.max(0, Math.min(1, (thrBucket + 72) / 60)) * 0.65);
+
   for (let i = 0; i < n; i++) {
     const x = (i * 2) / (n - 1) - 1;
-    if (amt <= 0.001) {
+    if (liftStrength <= 0.002) {
       curve[i] = x;
       continue;
     }
     const sign = x < 0 ? -1 : 1;
     const absX = Math.abs(x);
-    const lifted = absX < 0.0001 ? 0 : Math.pow(absX, 1 - amt * 0.36);
-    const norm = Math.tanh(1 + amt * 0.55);
-    curve[i] = (sign * Math.tanh(lifted * (1 + amt * 0.55))) / norm;
+    if (absX < 1e-5) {
+      curve[i] = 0;
+      continue;
+    }
+    let lifted = absX;
+    if (absX < threshLin) {
+      // Upward compression curve below the lower threshold (smooth transition into threshLin)
+      const rel = absX / Math.max(1e-4, threshLin);
+      const exponent = 1 - Math.min(0.68, liftStrength * 0.62);
+      lifted = Math.pow(rel, exponent) * threshLin;
+    } else {
+      // Subtle continuity boost that blends gently up to 1.0
+      lifted = absX;
+    }
+    const norm = Math.tanh(1 + liftStrength * 0.3);
+    curve[i] = (sign * Math.tanh(lifted * (1 + liftStrength * 0.3))) / norm;
   }
 
-  upwardCurveCache.set(bucket, curve);
+  if (upwardCurveCache.size > 96) {
+    const first = upwardCurveCache.keys().next().value;
+    if (first !== undefined) upwardCurveCache.delete(first);
+  }
+  upwardCurveCache.set(cacheKey, curve);
   return curve;
 }
 

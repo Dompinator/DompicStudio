@@ -27,11 +27,13 @@ import {
   setDompicLibraryRoot,
 } from '../services/dompicWaveLibrary';
 import {
+  DompicCompressorMode,
   DompicDistortionMode,
   DompicEqBandType,
   DompicLfoTempo,
   DompicWaveTheme,
   createDefaultMultibandBands,
+  resolveCompressorMode,
 } from '../types/dompicWave';
 import { Track, getTrackFxParams } from '../types/daw';
 import {
@@ -119,6 +121,7 @@ const DIST_MODES: Array<{ id: DompicDistortionMode; label: string }> = [
   { id: 'fold', label: 'Fold' },
   { id: 'fuzz', label: 'Fuzz' },
   { id: 'bitcrush', label: 'Crush' },
+  { id: 'downsample', label: 'Down' },
 ];
 
 const FILTER_MODES: Array<{ id: TrackFilterMode; label: string }> = [
@@ -209,7 +212,6 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
   const [folderError, setFolderError] = useState<string | null>(null);
 
   const [selectedEqDot, setSelectedEqDot] = useState(2);
-  const [selectedCompBand, setSelectedCompBand] = useState(1);
   const eqBoxRef = useRef<HTMLDivElement>(null);
   const eqCanvasRef = useRef<HTMLCanvasElement>(null);
   const [eqSize, setEqSize] = useState({ w: 420, h: 112 });
@@ -954,9 +956,9 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
               const cardWidthClass = isEq
                 ? 'w-[430px]'
                 : isComp
-                  ? 'w-[356px]'
+                  ? 'w-[424px]'
                   : isDist
-                    ? 'w-[300px]'
+                    ? 'w-[332px]'
                     : 'w-[260px]';
 
               return (
@@ -1317,286 +1319,47 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                     )}
 
                     {fxId === 'compressor' && (() => {
-                      const mbEnabled = fx.compressor.multibandEnabled !== false;
+                      const compMode = resolveCompressorMode(fx.compressor);
                       const bands = fx.compressor.bands ?? createDefaultMultibandBands();
-                      const activeBand = bands[selectedCompBand] ?? bands[0];
-                      const bandLabel = selectedCompBand === 0 ? 'Low' : selectedCompBand === 1 ? 'Mid' : 'High';
+                      const isSingle = compMode === 'singleBand';
+                      const isLowActive = compMode === 'multiband' || compMode === 'lowBand';
+                      const isMidActive = compMode === 'multiband';
+                      const isHighActive = compMode === 'multiband' || compMode === 'highBand';
+                      const vitalAccent = '#00E5B0';
                       return (
-                        <div className="flex flex-col gap-1.5">
-                          <div className="flex items-center justify-between gap-1">
-                            <div className="flex items-center gap-0.5 bg-[#111317] p-0.5 rounded border border-[#2B303A]">
-                              {([
-                                { id: true, label: '3-Band' },
-                                { id: false, label: '1-Band' },
-                              ] as const).map((opt) => (
-                                <button
-                                  key={String(opt.id)}
-                                  type="button"
-                                  onClick={() =>
+                        <div className="flex items-center gap-2.5 bg-[#14191F] border border-[#232B36] rounded-md px-2.5 py-2 h-full">
+                          <div className="w-[132px] shrink-0 flex flex-col gap-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex flex-col items-center gap-0.5 flex-1 min-w-0">
+                                <select
+                                  value={compMode}
+                                  onChange={(e) => {
+                                    const nextMode = e.target.value as DompicCompressorMode;
                                     commitFx((d) => {
-                                      d.compressor.multibandEnabled = opt.id;
-                                    })
-                                  }
-                                  className={`h-4 px-1.5 rounded text-[10px] font-medium transition-colors ${
-                                    mbEnabled === opt.id
-                                      ? 'bg-[#4FA686] text-[#111317] font-semibold'
-                                      : 'text-[#8E96A4] hover:text-[#ECEEF2]'
-                                  }`}
+                                      d.compressor.mode = nextMode;
+                                      d.compressor.multibandEnabled = nextMode !== 'singleBand';
+                                    });
+                                  }}
+                                  className="w-full h-6 px-1.5 rounded border border-[#2E3744] bg-[#0F1318] text-[10px] font-medium text-[#E2E8F0] focus:outline-none cursor-pointer"
+                                  title="Compressor band mode"
                                 >
-                                  {opt.label}
-                                </button>
-                              ))}
-                            </div>
-
-                            {mbEnabled && (
-                              <div className="flex items-center gap-1">
-                                {(['Low', 'Mid', 'High'] as const).map((lbl, idx) => (
-                                  <button
-                                    key={lbl}
-                                    type="button"
-                                    onClick={() => setSelectedCompBand(idx)}
-                                    className={`h-4 px-1.5 rounded text-[10px] font-medium border ${
-                                      selectedCompBand === idx
-                                        ? 'border-[#4FA686] bg-[#4FA686]/20 text-[#ECEEF2]'
-                                        : 'border-[#2B303A] bg-[#111317] text-[#8E96A4]'
-                                    }`}
-                                  >
-                                    {lbl}
-                                  </button>
-                                ))}
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    commitFx((d) => {
-                                      const next = d.compressor.bands ?? createDefaultMultibandBands();
-                                      next[selectedCompBand].solo = !next[selectedCompBand].solo;
-                                      d.compressor.bands = next;
-                                    })
-                                  }
-                                  className={`h-4 w-4 rounded text-[9px] font-bold border ${
-                                    activeBand.solo
-                                      ? 'border-[#F59E0B] bg-[#F59E0B] text-[#111317]'
-                                      : 'border-[#2B303A] bg-[#111317] text-[#8E96A4]'
-                                  }`}
-                                  title={`Solo ${bandLabel} band`}
-                                >
-                                  S
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    commitFx((d) => {
-                                      const next = d.compressor.bands ?? createDefaultMultibandBands();
-                                      next[selectedCompBand].muted = !next[selectedCompBand].muted;
-                                      d.compressor.bands = next;
-                                    })
-                                  }
-                                  className={`h-4 w-4 rounded text-[9px] font-bold border ${
-                                    activeBand.muted
-                                      ? 'border-[#EF4444] bg-[#EF4444] text-white'
-                                      : 'border-[#2B303A] bg-[#111317] text-[#8E96A4]'
-                                  }`}
-                                  title={`Mute ${bandLabel} band`}
-                                >
-                                  M
-                                </button>
+                                  <option value="multiband">Multiband</option>
+                                  <option value="singleBand">Single Band</option>
+                                  <option value="lowBand">Low Band</option>
+                                  <option value="highBand">High Band</option>
+                                </select>
+                                <span className="text-[8px] font-semibold tracking-wider text-[#94A3B8]">
+                                  MODE
+                                </span>
                               </div>
-                            )}
-                          </div>
-
-                          <MultibandCompVisualizer
-                            trackId={track.id}
-                            source="trackFx"
-                            enabled={!isBypassed}
-                            multibandEnabled={mbEnabled}
-                            lowCrossHz={fx.compressor.lowCrossHz ?? 180}
-                            highCrossHz={fx.compressor.highCrossHz ?? 2600}
-                            kneeDb={fx.compressor.kneeDb ?? 8}
-                            upwardAmount={fx.compressor.upwardAmount ?? 0}
-                            bands={bands}
-                            selectedBand={selectedCompBand}
-                            singleThresholdDb={fx.compressor.thresholdDb}
-                            singleRatio={fx.compressor.ratio}
-                            accentColor={meta.accent}
-                            height={82}
-                            onSelectBand={setSelectedCompBand}
-                            onChangeCrossovers={(lowHz, highHz) =>
-                              commitFx((d) => {
-                                d.compressor.lowCrossHz = lowHz;
-                                d.compressor.highCrossHz = highHz;
-                              })
-                            }
-                            onChangeBandThreshold={(idx, th) =>
-                              commitFx((d) => {
-                                const next = d.compressor.bands ?? createDefaultMultibandBands();
-                                next[idx].thresholdDb = th;
-                                d.compressor.bands = next;
-                              })
-                            }
-                            onChangeSingleThreshold={(th) =>
-                              commitFx((d) => {
-                                d.compressor.thresholdDb = th;
-                              })
-                            }
-                          />
-
-                          {mbEnabled ? (
-                            <div className="grid grid-cols-5 gap-1 justify-items-center pt-0.5">
-                              <RotaryKnob
-                                label="Thresh"
-                                value={activeBand.thresholdDb}
-                                min={-48}
-                                max={0}
-                                defaultValue={-18}
-                                size={29}
-                                accentColor={meta.accent}
-                                formatValue={(v) => `${Math.round(v)}dB`}
-                                onChange={(v) =>
-                                  commitFx((d) => {
-                                    const next = d.compressor.bands ?? createDefaultMultibandBands();
-                                    next[selectedCompBand].thresholdDb = v;
-                                    d.compressor.bands = next;
-                                  })
-                                }
-                              />
-                              <RotaryKnob
-                                label="Ratio"
-                                value={activeBand.ratio}
-                                min={1}
-                                max={20}
-                                defaultValue={3}
-                                size={29}
-                                accentColor={meta.accent}
-                                formatValue={(v) => `${v.toFixed(1)}:1`}
-                                onChange={(v) =>
-                                  commitFx((d) => {
-                                    const next = d.compressor.bands ?? createDefaultMultibandBands();
-                                    next[selectedCompBand].ratio = v;
-                                    d.compressor.bands = next;
-                                  })
-                                }
-                              />
-                              <RotaryKnob
-                                label="Upward"
-                                value={activeBand.upRatio * 100}
-                                min={0}
-                                max={100}
-                                defaultValue={20}
-                                size={29}
-                                accentColor={meta.accent}
-                                formatValue={(v) => `${Math.round(v)}%`}
-                                onChange={(v) =>
-                                  commitFx((d) => {
-                                    const next = d.compressor.bands ?? createDefaultMultibandBands();
-                                    next[selectedCompBand].upRatio = v / 100;
-                                    d.compressor.bands = next;
-                                  })
-                                }
-                              />
-                              <RotaryKnob
-                                label="Gain"
-                                value={activeBand.gainDb}
-                                min={-12}
-                                max={18}
-                                defaultValue={1}
-                                size={29}
-                                accentColor={meta.accent}
-                                formatValue={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}`}
-                                onChange={(v) =>
-                                  commitFx((d) => {
-                                    const next = d.compressor.bands ?? createDefaultMultibandBands();
-                                    next[selectedCompBand].gainDb = v;
-                                    d.compressor.bands = next;
-                                  })
-                                }
-                              />
-                              <RotaryKnob
-                                label="Glue"
-                                value={(fx.compressor.satDrive ?? 0) * 100}
-                                min={0}
-                                max={100}
-                                defaultValue={8}
-                                size={29}
-                                accentColor={meta.accent}
-                                formatValue={(v) => `${Math.round(v)}%`}
-                                onChange={(v) =>
-                                  commitFx((d) => {
-                                    d.compressor.satDrive = v / 100;
-                                  })
-                                }
-                              />
-                              <RotaryKnob
-                                label="Atk"
-                                value={activeBand.attackMs}
-                                min={1}
-                                max={150}
-                                defaultValue={12}
-                                size={27}
-                                accentColor={meta.accent}
-                                formatValue={(v) => `${Math.round(v)}ms`}
-                                onChange={(v) =>
-                                  commitFx((d) => {
-                                    const next = d.compressor.bands ?? createDefaultMultibandBands();
-                                    next[selectedCompBand].attackMs = v;
-                                    d.compressor.bands = next;
-                                  })
-                                }
-                              />
-                              <RotaryKnob
-                                label="Rel"
-                                value={activeBand.releaseMs}
-                                min={20}
-                                max={800}
-                                defaultValue={130}
-                                size={27}
-                                accentColor={meta.accent}
-                                formatValue={(v) => `${Math.round(v)}ms`}
-                                onChange={(v) =>
-                                  commitFx((d) => {
-                                    const next = d.compressor.bands ?? createDefaultMultibandBands();
-                                    next[selectedCompBand].releaseMs = v;
-                                    d.compressor.bands = next;
-                                  })
-                                }
-                              />
-                              <RotaryKnob
-                                label="Knee"
-                                value={fx.compressor.kneeDb ?? 8}
-                                min={0}
-                                max={30}
-                                defaultValue={8}
-                                size={27}
-                                accentColor={meta.accent}
-                                formatValue={(v) => `${Math.round(v)}dB`}
-                                onChange={(v) =>
-                                  commitFx((d) => {
-                                    d.compressor.kneeDb = v;
-                                  })
-                                }
-                              />
-                              <RotaryKnob
-                                label="Out"
-                                value={fx.compressor.makeupDb}
-                                min={-6}
-                                max={18}
-                                defaultValue={2}
-                                size={27}
-                                accentColor={meta.accent}
-                                formatValue={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}`}
-                                onChange={(v) =>
-                                  commitFx((d) => {
-                                    d.compressor.makeupDb = v;
-                                  })
-                                }
-                              />
                               <RotaryKnob
                                 label="Mix"
                                 value={fx.compressor.mix * 100}
                                 min={0}
                                 max={100}
                                 defaultValue={100}
-                                size={27}
-                                accentColor={meta.accent}
+                                size={28}
+                                accentColor={vitalAccent}
                                 formatValue={(v) => `${Math.round(v)}%`}
                                 onChange={(v) =>
                                   commitFx((d) => {
@@ -1605,76 +1368,154 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                                 }
                               />
                             </div>
-                          ) : (
-                            <div className="grid grid-cols-6 gap-1 justify-items-center pt-1">
+
+                            <div className="grid grid-cols-3 gap-0.5 justify-items-center">
                               <RotaryKnob
-                                label="Thresh"
-                                value={fx.compressor.thresholdDb}
-                                min={-48}
-                                max={0}
-                                defaultValue={-18}
-                                size={30}
-                                accentColor={meta.accent}
-                                formatValue={(v) => `${Math.round(v)}dB`}
-                                onChange={(v) => commitFx((d) => { d.compressor.thresholdDb = v; })}
+                                label="Low"
+                                value={isSingle ? 0 : bands[0].gainDb}
+                                min={-18}
+                                max={18}
+                                defaultValue={0}
+                                size={28}
+                                accentColor={isLowActive ? vitalAccent : '#64748B'}
+                                formatValue={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}`}
+                                onChange={(v) => {
+                                  if (!isSingle) {
+                                    commitFx((d) => {
+                                      const next = d.compressor.bands ?? createDefaultMultibandBands();
+                                      next[0].gainDb = v;
+                                      d.compressor.bands = next;
+                                    });
+                                  }
+                                }}
                               />
                               <RotaryKnob
-                                label="Ratio"
-                                value={fx.compressor.ratio}
-                                min={1}
-                                max={20}
-                                defaultValue={3.5}
-                                size={30}
-                                accentColor={meta.accent}
-                                formatValue={(v) => `${v.toFixed(1)}:1`}
-                                onChange={(v) => commitFx((d) => { d.compressor.ratio = v; })}
+                                label={isSingle ? 'Gain' : 'Band'}
+                                value={isSingle ? fx.compressor.makeupDb : bands[1].gainDb}
+                                min={-18}
+                                max={18}
+                                defaultValue={0}
+                                size={28}
+                                accentColor={isSingle || isMidActive ? vitalAccent : '#64748B'}
+                                formatValue={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}`}
+                                onChange={(v) => {
+                                  commitFx((d) => {
+                                    if (isSingle) {
+                                      d.compressor.makeupDb = v;
+                                    } else {
+                                      const next = d.compressor.bands ?? createDefaultMultibandBands();
+                                      next[1].gainDb = v;
+                                      d.compressor.bands = next;
+                                    }
+                                  });
+                                }}
                               />
                               <RotaryKnob
-                                label="Knee"
-                                value={fx.compressor.kneeDb ?? 8}
-                                min={0}
-                                max={30}
-                                defaultValue={8}
-                                size={30}
-                                accentColor={meta.accent}
-                                formatValue={(v) => `${Math.round(v)}dB`}
-                                onChange={(v) => commitFx((d) => { d.compressor.kneeDb = v; })}
-                              />
-                              <RotaryKnob
-                                label="Atk"
-                                value={fx.compressor.attackMs}
-                                min={1}
-                                max={150}
-                                defaultValue={12}
-                                size={30}
-                                accentColor={meta.accent}
-                                formatValue={(v) => `${Math.round(v)}ms`}
-                                onChange={(v) => commitFx((d) => { d.compressor.attackMs = v; })}
-                              />
-                              <RotaryKnob
-                                label="Rel"
-                                value={fx.compressor.releaseMs}
-                                min={20}
-                                max={800}
-                                defaultValue={140}
-                                size={30}
-                                accentColor={meta.accent}
-                                formatValue={(v) => `${Math.round(v)}ms`}
-                                onChange={(v) => commitFx((d) => { d.compressor.releaseMs = v; })}
-                              />
-                              <RotaryKnob
-                                label="Mix"
-                                value={fx.compressor.mix * 100}
-                                min={0}
-                                max={100}
-                                defaultValue={100}
-                                size={30}
-                                accentColor={meta.accent}
-                                formatValue={(v) => `${Math.round(v)}%`}
-                                onChange={(v) => commitFx((d) => { d.compressor.mix = v / 100; })}
+                                label="High"
+                                value={isSingle ? 0 : bands[2].gainDb}
+                                min={-18}
+                                max={18}
+                                defaultValue={0}
+                                size={28}
+                                accentColor={isHighActive ? vitalAccent : '#64748B'}
+                                formatValue={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}`}
+                                onChange={(v) => {
+                                  if (!isSingle) {
+                                    commitFx((d) => {
+                                      const next = d.compressor.bands ?? createDefaultMultibandBands();
+                                      next[2].gainDb = v;
+                                      d.compressor.bands = next;
+                                    });
+                                  }
+                                }}
                               />
                             </div>
-                          )}
+                          </div>
+
+                          <div className="flex-1 min-w-[175px]">
+                            <MultibandCompVisualizer
+                              trackId={track.id}
+                              source="trackFx"
+                              enabled={!isBypassed}
+                              mode={compMode}
+                              multibandEnabled={compMode !== 'singleBand'}
+                              lowCrossHz={fx.compressor.lowCrossHz ?? 180}
+                              highCrossHz={fx.compressor.highCrossHz ?? 2600}
+                              kneeDb={fx.compressor.kneeDb ?? 8}
+                              upwardAmount={fx.compressor.upwardAmount ?? 0}
+                              bands={bands}
+                              singleThresholdDb={fx.compressor.thresholdDb}
+                              singleLowerThresholdDb={fx.compressor.lowerThresholdDb ?? -36}
+                              singleRatio={fx.compressor.ratio}
+                              accentColor={vitalAccent}
+                              bgColor="#101419"
+                              borderColor="#232B36"
+                              height={110}
+                              onChangeBandThreshold={(idx, th) =>
+                                commitFx((d) => {
+                                  const next = d.compressor.bands ?? createDefaultMultibandBands();
+                                  next[idx].thresholdDb = th;
+                                  d.compressor.bands = next;
+                                })
+                              }
+                              onChangeBandLowerThreshold={(idx, th) =>
+                                commitFx((d) => {
+                                  const next = d.compressor.bands ?? createDefaultMultibandBands();
+                                  next[idx].lowerThresholdDb = th;
+                                  d.compressor.bands = next;
+                                })
+                              }
+                              onChangeSingleThreshold={(th) =>
+                                commitFx((d) => {
+                                  d.compressor.thresholdDb = th;
+                                })
+                              }
+                              onChangeSingleLowerThreshold={(th) =>
+                                commitFx((d) => {
+                                  d.compressor.lowerThresholdDb = th;
+                                })
+                              }
+                            />
+                          </div>
+
+                          <div className="w-[54px] shrink-0 flex flex-col items-center justify-center gap-1.5">
+                            <RotaryKnob
+                              label="Attack"
+                              value={fx.compressor.attackMs}
+                              min={1}
+                              max={150}
+                              defaultValue={12}
+                              size={29}
+                              accentColor={vitalAccent}
+                              formatValue={(v) => `${Math.round(v)}ms`}
+                              onChange={(v) =>
+                                commitFx((d) => {
+                                  d.compressor.attackMs = v;
+                                  const next = d.compressor.bands ?? createDefaultMultibandBands();
+                                  next.forEach((b) => { b.attackMs = v; });
+                                  d.compressor.bands = next;
+                                })
+                              }
+                            />
+                            <RotaryKnob
+                              label="Release"
+                              value={fx.compressor.releaseMs}
+                              min={20}
+                              max={800}
+                              defaultValue={140}
+                              size={29}
+                              accentColor={vitalAccent}
+                              formatValue={(v) => `${Math.round(v)}ms`}
+                              onChange={(v) =>
+                                commitFx((d) => {
+                                  d.compressor.releaseMs = v;
+                                  const next = d.compressor.bands ?? createDefaultMultibandBands();
+                                  next.forEach((b) => { b.releaseMs = v; });
+                                  d.compressor.bands = next;
+                                })
+                              }
+                            />
+                          </div>
                         </div>
                       );
                     })()}
@@ -1897,7 +1738,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
 
                     {fxId === 'distortion' && (
                       <div className="flex flex-col gap-1.5">
-                        <div className="grid grid-cols-6 gap-0.5">
+                        <div className="grid grid-cols-7 gap-0.5">
                           {DIST_MODES.map((m) => (
                             <button
                               key={m.id}

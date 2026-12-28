@@ -15,6 +15,7 @@ import {
   evaluateBuiltinWavetableSample,
   evaluateCustomWaveSample,
   evaluateLfoCurve,
+  resolveCompressorMode,
   tempoToSeconds,
 } from '../types/dompicWave';
 import { getCachedAudioBufferForContext } from './audioStore';
@@ -291,7 +292,7 @@ export class DompicWaveFxBus {
   private readonly compMakeup: GainNode;
   private readonly compWet: GainNode;
   private readonly compDry: GainNode;
-  private lastMbUpBuckets: [number, number, number] = [-1, -1, -1];
+  private lastMbUpBuckets: [string, string, string] = ['', '', ''];
   private lastCompGlueBucket = -1;
   private compIsMultiband = true;
 
@@ -743,17 +744,21 @@ export class DompicWaveFxBus {
     setVal(this.eqWet.gain, eqOn ? 1 : 0);
     setVal(this.eqDry.gain, eqOn ? 0 : 1);
 
-    // 2. Compressor (Single-Band or 3-Band Multiband)
+    // 2. Vital-style Compressor (Multiband, Single Band, Low Band, High Band)
     const compOn = inChain('compressor') && fx.compressor.enabled;
-    const isMb = fx.compressor.multibandEnabled !== false;
+    const compMode = resolveCompressorMode(fx.compressor);
+    const isMb = compMode !== 'singleBand';
     this.compIsMultiband = isMb;
+    const compMix = compOn ? Math.max(0, Math.min(1, fx.compressor.mix ?? 1)) : 0;
     const kneeDb = Math.max(0, Math.min(30, fx.compressor.kneeDb ?? 8));
+    const globalAtkSec = Math.max(0.001, Math.min(0.25, fx.compressor.attackMs / 1000));
+    const globalRelSec = Math.max(0.02, Math.min(1, fx.compressor.releaseMs / 1000));
 
-    setVal(this.comp.threshold, Math.max(-50, Math.min(0, fx.compressor.thresholdDb)));
+    setVal(this.comp.threshold, Math.max(-48, Math.min(0, fx.compressor.thresholdDb)));
     setVal(this.comp.ratio, Math.max(1, Math.min(20, fx.compressor.ratio)));
     setVal(this.comp.knee, kneeDb);
-    setVal(this.comp.attack, Math.max(0.001, Math.min(0.25, fx.compressor.attackMs / 1000)));
-    setVal(this.comp.release, Math.max(0.01, Math.min(1, fx.compressor.releaseMs / 1000)));
+    setVal(this.comp.attack, globalAtkSec);
+    setVal(this.comp.release, globalRelSec);
 
     const lowCross = Math.max(60, Math.min(1200, fx.compressor.lowCrossHz ?? 180));
     const highCross = Math.max(lowCross + 120, Math.min(10000, fx.compressor.highCrossHz ?? 2600));
@@ -768,21 +773,40 @@ export class DompicWaveFxBus {
     for (let i = 0; i < 3; i++) {
       const b = mbBands[i];
       const c = this.mbComps[i];
-      setVal(c.threshold, Math.max(-48, Math.min(0, b.thresholdDb)));
-      setVal(c.ratio, Math.max(1, Math.min(20, b.ratio)));
-      setVal(c.knee, kneeDb);
-      setVal(c.attack, Math.max(0.001, Math.min(0.25, b.attackMs / 1000)));
-      setVal(c.release, Math.max(0.02, Math.min(1, b.releaseMs / 1000)));
+      const bandActiveInMode =
+        compMode === 'multiband' ||
+        (compMode === 'lowBand' && i === 0) ||
+        (compMode === 'highBand' && i === 2);
 
-      const upAmt = Math.max(0, Math.min(1, Math.max(b.upRatio, globalUp)));
-      const upBucket = Math.round(upAmt * 25);
-      if (upBucket !== this.lastMbUpBuckets[i]) {
-        this.lastMbUpBuckets[i] = upBucket;
-        this.mbUpShapers[i].curve = getUpwardPushCurve(upAmt);
+      if (bandActiveInMode) {
+        setVal(c.threshold, Math.max(-48, Math.min(0, b.thresholdDb)));
+        setVal(c.ratio, Math.max(1, Math.min(20, b.ratio)));
+        setVal(c.knee, kneeDb);
+        setVal(c.attack, globalAtkSec);
+        setVal(c.release, globalRelSec);
+
+        const upAmt = Math.max(0, Math.min(1, Math.max(b.upRatio, globalUp)));
+        const lowerThrDb = Math.max(-72, Math.min(-12, b.lowerThresholdDb ?? -36));
+        const upKey = `${Math.round(upAmt * 25)}:${Math.round(lowerThrDb)}`;
+        if (upKey !== this.lastMbUpBuckets[i]) {
+          this.lastMbUpBuckets[i] = upKey;
+          this.mbUpShapers[i].curve = getUpwardPushCurve(upAmt, lowerThrDb);
+        }
+      } else {
+        // Transparent passthrough for inactive bands in Low Band / High Band modes
+        setVal(c.threshold, 0);
+        setVal(c.ratio, 1);
+        setVal(c.knee, 0);
+        setVal(c.attack, globalAtkSec);
+        setVal(c.release, globalRelSec);
+        if (this.lastMbUpBuckets[i] !== '0:-72') {
+          this.lastMbUpBuckets[i] = '0:-72';
+          this.mbUpShapers[i].curve = getUpwardPushCurve(0, -72);
+        }
       }
 
       const audible = anySolo ? b.solo && !b.muted : !b.muted;
-      setVal(this.mbBandGains[i].gain, audible ? Math.pow(10, Math.max(-12, Math.min(18, b.gainDb)) / 20) : 0);
+      setVal(this.mbBandGains[i].gain, audible ? Math.pow(10, Math.max(-18, Math.min(18, b.gainDb)) / 20) : 0);
     }
 
     const glueAmt = Math.max(0, Math.min(1, fx.compressor.satDrive ?? 0));
@@ -796,25 +820,32 @@ export class DompicWaveFxBus {
     setVal(this.compMakeup.gain, makeupLin);
     setVal(this.compSingleWet.gain, isMb ? 0 : 1);
     setVal(this.mbWet.gain, isMb ? 1 : 0);
-    setVal(this.compWet.gain, compOn ? 1 : 0);
-    setVal(this.compDry.gain, compOn ? 0 : 1);
+    setVal(this.compWet.gain, compMix);
+    setVal(this.compDry.gain, 1 - compMix);
 
     // 3. Distortion (+ Bit Crush + Downsample + Sub-Safe 120Hz Crossover)
     const distOn = inChain('distortion') && fx.distortion.enabled;
     const effDistDrive = Math.max(0, Math.min(1, fx.distortion.drive + macroFxMod('fx.distortionDrive')));
     const effDistMix = distOn ? Math.max(0, Math.min(1, fx.distortion.mix + macroFxMod('fx.distortionMix'))) : 0;
     const bitCrush = Math.max(0, Math.min(1, fx.distortion.bitCrush ?? 0));
-    const downsample = Math.max(0, Math.min(1, fx.distortion.downsample ?? 0));
+    const downsampleKnob = Math.max(0, Math.min(1, fx.distortion.downsample ?? 0));
+    const effDownsample =
+      fx.distortion.mode === 'downsample'
+        ? Math.max(effDistDrive, downsampleKnob)
+        : downsampleKnob;
     const subSafe = Boolean(fx.distortion.subSafe);
     setVal(this.distFullGain.gain, subSafe ? 0 : 1);
     setVal(this.distSplitGain.gain, subSafe ? 1 : 0);
     setVal(this.distSubCleanGain.gain, subSafe ? 1 : 0);
-    this.distDownsampler.setAmount(distOn ? downsample : 0);
+    this.distDownsampler.setAmount(distOn ? effDownsample : 0);
     const distSig = `${fx.distortion.mode}:${Math.round(effDistDrive * 40)}:${Math.round(bitCrush * 40)}`;
     if (distSig !== this.lastDistSig) {
       this.lastDistSig = distSig;
       this.distShaper.curve = getDistortionCurve(fx.distortion.mode, effDistDrive, bitCrush);
-      this.distShaper.oversample = bitCrush > 0.02 || fx.distortion.mode === 'bitcrush' ? 'none' : '2x';
+      this.distShaper.oversample =
+        bitCrush > 0.02 || fx.distortion.mode === 'bitcrush' || fx.distortion.mode === 'downsample'
+          ? 'none'
+          : '2x';
     }
     setVal(this.distTone.frequency, Math.max(600, Math.min(18000, fx.distortion.toneHz)));
     setVal(this.distDry.gain, 1 - effDistMix);

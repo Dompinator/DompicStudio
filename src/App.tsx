@@ -521,8 +521,14 @@ export default function App() {
     firedAudioKeys: new Set(),
   });
 
-  // Probe local Windows VST3 host bridge on mount and keep retrying while disconnected
+  // Probe local Windows VST3 host bridge on mount and keep retrying while disconnected (desktop app only)
   const probeHost = useCallback(async (): Promise<HostHealthStatus> => {
+    if (!isDesktopApp()) {
+      const webStatus: HostHealthStatus = { connected: false };
+      setHostStatus(webStatus);
+      audioEngine.setDesktopHostConnected(false, 1);
+      return webStatus;
+    }
     const status = await vstBridge.checkHealth();
     setHostStatus(status);
     audioEngine.setDesktopHostConnected(status.connected, status.apiLevel ?? 1);
@@ -530,11 +536,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!isDesktopApp()) return;
     void probeHost();
   }, [probeHost]);
 
   useEffect(() => {
-    if (hostStatus.connected) return;
+    if (!isDesktopApp() || hostStatus.connected) return;
     const id = window.setInterval(() => {
       if (document.hidden) return;
       void probeHost();
@@ -679,6 +686,7 @@ export default function App() {
       }
     };
     const onBeforeUnload = () => {
+      if (!isDesktopApp()) return;
       const hasVst = stateRef.current.tracks.some((t) => t.kind === 'vst');
       if (!hasVst || typeof navigator.sendBeacon !== 'function') return;
       navigator.sendBeacon(
