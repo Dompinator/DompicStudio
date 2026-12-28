@@ -1,6 +1,7 @@
 import { Mp3Encoder } from '@breezystack/lamejs';
 import { getDecodedAudioBuffer, preloadAudioAssetForContext } from '../audio/audioStore';
 import { getAutoTunedBuffer } from '../audio/autoTune';
+import { getTimeStretchedBuffer } from '../audio/timeStretch';
 import { DompicWaveFxBus, spawnDompicWaveVoice } from '../audio/dompicWaveEngine';
 import { spawnInstrumentVoice } from '../audio/instruments';
 import { preloadProjectInstrumentSamples } from '../audio/realSamples';
@@ -796,7 +797,11 @@ export async function exportProjectToAudioFile(
     for (const aClip of track.audioClips ?? []) {
       const buffer = await getDecodedAudioBuffer(aClip.audioAssetId);
       if (!buffer) continue;
-      const speed = Math.max(0.25, Math.min(4, aClip.playbackRate ?? 1));
+      const speed =
+        aClip.bpmSync && aClip.sourceBpm
+          ? Math.max(0.25, Math.min(4, state.bpm / aClip.sourceBpm))
+          : Math.max(0.25, Math.min(4, aClip.playbackRate ?? 1));
+      const preservePitch = Boolean(aClip.preservePitch ?? aClip.bpmSync) && Math.abs(speed - 1) >= 0.005;
       const transposeSemis = Math.max(-24, Math.min(24, aClip.transposeSemis ?? 0));
       const clipGainLin = Math.pow(10, Math.max(-24, Math.min(12, aClip.gainDb ?? 0)) / 20);
       const startTime = Math.max(0, aClip.startBeat * secPerBeat);
@@ -804,13 +809,33 @@ export async function exportProjectToAudioFile(
       const totalClipDurSec = Math.max(0.05, aClip.lengthBeats * secPerBeat);
       const playDurSec = Math.min(totalClipDurSec, (buffer.duration - safeOffset) / speed);
       if (playDurSec <= 0.01) continue;
-      const processedBuffer =
+
+      const autoTuneActive = Boolean(
         track.autoTune?.enabled && track.autoTune.root !== null && track.autoTune.scaleId !== null
-          ? getAutoTunedBuffer(buffer, aClip.audioAssetId, track.autoTune, offline)
-          : buffer;
+      );
+      const autoTunedBuffer = autoTuneActive
+        ? getAutoTunedBuffer(buffer, aClip.audioAssetId, track.autoTune!, offline)
+        : buffer;
+      const autoTuneSig = autoTuneActive
+        ? `at:${track.autoTune!.root}:${track.autoTune!.scaleId}:${Math.round(track.autoTune!.retuneSpeed * 100)}`
+        : 'raw';
+      const processedBuffer = preservePitch
+        ? getTimeStretchedBuffer(autoTunedBuffer, aClip.audioAssetId, speed, offline, autoTuneSig)
+        : autoTunedBuffer;
+
+      let mappedOffset = safeOffset;
+      let stretchedPlayDur = playDurSec * speed;
+      let effectiveFadeDurSec = playDurSec;
+      if (preservePitch) {
+        mappedOffset = Math.max(0, Math.min(processedBuffer.duration - 0.01, safeOffset / speed));
+        stretchedPlayDur = Math.min(playDurSec, Math.max(0, processedBuffer.duration - mappedOffset));
+        if (stretchedPlayDur <= 0.01) continue;
+        effectiveFadeDurSec = stretchedPlayDur;
+      }
+
       const src = offline.createBufferSource();
       src.buffer = processedBuffer;
-      src.playbackRate.value = speed;
+      src.playbackRate.value = preservePitch ? 1 : speed;
       if (transposeSemis !== 0) {
         src.detune.value = transposeSemis * 100;
       }
@@ -822,7 +847,7 @@ export async function exportProjectToAudioFile(
         const steps = 64;
         const curve = new Float32Array(steps);
         for (let i = 0; i < steps; i++) {
-          const t = (i / (steps - 1)) * playDurSec;
+          const t = (i / (steps - 1)) * effectiveFadeDurSec;
           let f = 1;
           if (fadeInSec > 0.005 && t < fadeInSec) {
             f *= evaluateAudioFadeGain(t / fadeInSec, aClip.fadeInCurve ?? 0);
@@ -833,7 +858,7 @@ export async function exportProjectToAudioFile(
           curve[i] = baseGain * Math.max(0, Math.min(1, f));
         }
         try {
-          gain.gain.setValueCurveAtTime(curve, startTime, playDurSec);
+          gain.gain.setValueCurveAtTime(curve, startTime, effectiveFadeDurSec);
         } catch {
           gain.gain.setValueAtTime(baseGain, startTime);
         }
@@ -842,7 +867,7 @@ export async function exportProjectToAudioFile(
       }
       src.connect(gain);
       gain.connect(trackFxBus.input);
-      src.start(startTime, safeOffset, playDurSec * speed);
+      src.start(startTime, mappedOffset, stretchedPlayDur);
     }
   }
 

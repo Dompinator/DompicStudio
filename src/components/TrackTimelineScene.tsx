@@ -41,6 +41,7 @@ import {
   isSupportedAudioFile,
   registerAudioBlob,
 } from '../audio/audioStore';
+import { estimateSourceBpmFromDuration } from '../audio/timeStretch';
 import {
   ImportedMidiClipData,
   isSupportedMidiFile,
@@ -1566,9 +1567,14 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
     return <div className="absolute inset-x-0.5 top-6 bottom-1.5 pointer-events-none overflow-hidden">{elements}</div>;
   };
 
+  const getAudioClipSpeed = (clip: AudioClip) =>
+    clip.bpmSync && clip.sourceBpm
+      ? Math.max(0.25, Math.min(4, bpm / clip.sourceBpm))
+      : Math.max(0.25, Math.min(4, clip.playbackRate ?? 1));
+
   const renderAudioWaveform = (clip: AudioClip, color: string) => {
     const peaks = clip.peaks.length > 0 ? clip.peaks : [0.2, 0.5, 0.3, 0.6];
-    const speed = Math.max(0.25, Math.min(4, clip.playbackRate ?? 1));
+    const speed = getAudioClipSpeed(clip);
     const safeDur = Math.max(0.01, clip.durationSec);
     const safeOffset = Math.max(0, Math.min(safeDur - 0.01, clip.offsetSec ?? 0));
     const visibleSec = Math.max(0.01, clip.lengthBeats * (60 / Math.max(40, bpm)) * speed);
@@ -2868,7 +2874,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
 
                     {/* Sound Track Audio Clips (.mp3, .wav, .ogg, mic recordings) */}
                     {audioClips.map((clip) => {
-                      const speed = Math.max(0.25, Math.min(4, clip.playbackRate ?? 1));
+                      const speed = getAudioClipSpeed(clip);
                       const widthPx = Math.max(18, clip.lengthBeats * beatWidth);
                       const maxLenBeats = Math.max(
                         0.25,
@@ -2891,7 +2897,11 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                       const badges: string[] = [];
                       if (Math.abs(gainDb) >= 0.05) badges.push(`${gainDb > 0 ? '+' : ''}${gainDb.toFixed(1)}dB`);
                       if (transpose !== 0) badges.push(`${transpose > 0 ? '+' : ''}${transpose}st`);
-                      if (Math.abs(speed - 1) >= 0.01) badges.push(`${speed.toFixed(2)}x`);
+                      if (clip.bpmSync && clip.sourceBpm) {
+                        badges.push(`${clip.sourceBpm}->${bpm}`);
+                      } else if (Math.abs(speed - 1) >= 0.01) {
+                        badges.push(`${speed.toFixed(2)}x`);
+                      }
                       const clipLabel =
                         badges.length > 0
                           ? `${clip.name} · ${badges.join(' ')}`
@@ -2903,7 +2913,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                           (tr.audioClips ?? [])
                             .filter((ac) => selectedClipIds.has(ac.id))
                             .map((ac) => {
-                              const acSpeed = Math.max(0.25, Math.min(4, ac.playbackRate ?? 1));
+                              const acSpeed = getAudioClipSpeed(ac);
                               const acOffset = Math.max(0, ac.offsetSec ?? 0);
                               const acMaxLen = Math.max(0.25, ((ac.durationSec - acOffset) / acSpeed) * (bpm / 60));
                               const acMaxExtendLeft = Math.min(
@@ -2949,8 +2959,8 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                             setAudioClipMenu({
                               trackId: track.id,
                               clipId: clip.id,
-                              x: Math.max(8, Math.min(window.innerWidth - 264, e.clientX)),
-                              y: Math.max(8, Math.min(window.innerHeight - 252, e.clientY)),
+                              x: Math.max(8, Math.min(window.innerWidth - 280, e.clientX)),
+                              y: Math.max(8, Math.min(window.innerHeight - 440, e.clientY)),
                             });
                           }}
                           onPointerDown={(e) => {
@@ -3001,9 +3011,19 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                             className="h-5 px-2 flex items-center justify-between gap-1 text-[11px] font-medium text-[#111317] relative z-10"
                             style={{ backgroundColor: track.color }}
                           >
-                            <span className="truncate leading-none">
-                              {hint ?? clipLabel}
-                            </span>
+                            <div className="flex items-center gap-1 min-w-0">
+                              {clip.bpmSync && (
+                                <span
+                                  className="px-1 py-0.5 rounded-[2px] bg-black/25 text-[#ECEEF2] text-[8px] font-bold tracking-wider leading-none shrink-0"
+                                  title={`BPM Sync active (${clip.sourceBpm ?? bpm} -> ${bpm} BPM)`}
+                                >
+                                  SYNC
+                                </span>
+                              )}
+                              <span className="truncate leading-none">
+                                {hint ?? clipLabel}
+                              </span>
+                            </div>
                             <button
                               type="button"
                               onClick={(e) => {
@@ -3478,19 +3498,46 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
         );
       })()}
 
-      {/* Audio Clip Right-Click Popover (Gain dB, Transpose, Speed) */}
+      {/* Audio Clip Right-Click Popover (Gain dB, Transpose, Time Stretch & BPM Sync) */}
       {audioClipMenu && (() => {
         const track = tracks.find((t) => t.id === audioClipMenu.trackId);
         const clip = track?.audioClips?.find((c) => c.id === audioClipMenu.clipId);
         if (!track || !clip) return null;
         const gainDb = clip.gainDb ?? 0;
         const transpose = clip.transposeSemis ?? 0;
-        const speed = Math.max(0.25, Math.min(4, clip.playbackRate ?? 1));
+        const speed = getAudioClipSpeed(clip);
+        const bpmSyncOn = Boolean(clip.bpmSync);
+        const preservePitchOn = Boolean(clip.preservePitch ?? bpmSyncOn);
+        const resolvedSourceBpm =
+          clip.sourceBpm ?? estimateSourceBpmFromDuration(clip.durationSec, bpm);
+
+        const applySyncedSpeedChange = (
+          c: AudioClip,
+          nextSourceBpm: number,
+          nextBpmSync: boolean,
+          nextPreservePitch?: boolean
+        ) => {
+          const clampedOrig = Math.max(40, Math.min(240, nextSourceBpm));
+          const oldSpeed = getAudioClipSpeed(c);
+          const newSpeed = Math.max(0.25, Math.min(4, bpm / clampedOrig));
+          const nextLengthBeats = Math.max(0.25, c.lengthBeats * (oldSpeed / newSpeed));
+          const nextFadeIn = Math.min(nextLengthBeats, c.fadeInBeats ?? 0);
+          const nextFadeOut = Math.min(nextLengthBeats - nextFadeIn, c.fadeOutBeats ?? 0);
+          return {
+            bpmSync: nextBpmSync,
+            sourceBpm: clampedOrig,
+            preservePitch: nextPreservePitch ?? c.preservePitch ?? true,
+            playbackRate: newSpeed,
+            lengthBeats: nextLengthBeats,
+            fadeInBeats: nextFadeIn,
+            fadeOutBeats: nextFadeOut,
+          };
+        };
 
         return (
           <div
             data-floating-popover="true"
-            className="fixed z-50 w-64 rounded-lg bg-[#1A1E26] border border-[#323A49] shadow-2xl p-3 text-xs text-[#ECEEF2]"
+            className="fixed z-50 w-[272px] rounded-lg bg-[#1A1E26] border border-[#323A49] shadow-2xl p-3 text-xs text-[#ECEEF2]"
             style={{ left: audioClipMenu.x, top: audioClipMenu.y }}
             onClick={(e) => e.stopPropagation()}
             onContextMenu={(e) => e.preventDefault()}
@@ -3500,24 +3547,27 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                 <div className="font-semibold text-[11px] truncate" style={{ color: track.color }}>
                   {clip.name}
                 </div>
-                <div className="text-[10px] text-[#8E96A4]">Audio Clip Settings</div>
+                <div className="text-[10px] text-[#8E96A4]">Audio Clip & Time Stretch</div>
               </div>
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
                   onClick={() => {
                     applyAudioMenuUpdate(track.id, clip.id, (c) => {
-                      const prevSpeed = Math.max(0.25, Math.min(4, c.playbackRate ?? 1));
+                      const prevSpeed = getAudioClipSpeed(c);
                       return {
                         gainDb: 0,
                         transposeSemis: 0,
                         playbackRate: 1,
+                        bpmSync: false,
+                        sourceBpm: undefined,
+                        preservePitch: undefined,
                         lengthBeats: Math.max(0.25, c.lengthBeats * prevSpeed),
                       };
                     });
                   }}
                   className="text-[10px] px-1.5 py-0.5 rounded bg-[#252B36] text-[#C5CBD6] hover:text-[#ECEEF2]"
-                  title="Reset Gain, Transpose & Speed"
+                  title="Reset Gain, Transpose, BPM Sync & Speed"
                 >
                   Reset
                 </button>
@@ -3591,15 +3641,159 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                 />
               </div>
 
-              {/* Speed (playbackRate) */}
+              {/* Time Stretch & BPM Sync */}
+              <div className="pt-2 border-t border-[#282E3A] space-y-2">
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-[11px] font-medium text-[#C5CBD6]">BPM Sync</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        applyAudioMenuUpdate(track.id, clip.id, (c) => ({
+                          preservePitch: !Boolean(c.preservePitch ?? c.bpmSync),
+                        }));
+                      }}
+                      className={`px-1.5 py-0.5 rounded-[3px] text-[10px] font-medium border transition-colors ${
+                        preservePitchOn
+                          ? 'bg-[#2C4F6E] border-[#4CA6E0]/60 text-[#ECEEF2]'
+                          : 'bg-[#252B36] border-[#363E4E] text-[#8E96A4] hover:text-[#ECEEF2]'
+                      }`}
+                      title={
+                        preservePitchOn
+                          ? 'Preserve original pitch when stretching (WSOLA)'
+                          : 'Tape mode: speed changes pitch naturally'
+                      }
+                    >
+                      {preservePitchOn ? 'Pitch Lock' : 'Tape Pitch'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (bpmSyncOn) {
+                          applyAudioMenuUpdate(track.id, clip.id, (c) => ({
+                            bpmSync: false,
+                            playbackRate: getAudioClipSpeed(c),
+                          }));
+                        } else {
+                          applyAudioMenuUpdate(track.id, clip.id, (c) =>
+                            applySyncedSpeedChange(
+                              c,
+                              c.sourceBpm ?? estimateSourceBpmFromDuration(c.durationSec, bpm),
+                              true,
+                              true
+                            )
+                          );
+                        }
+                      }}
+                      className={`px-2 py-0.5 rounded-[3px] text-[10px] font-semibold border transition-colors ${
+                        bpmSyncOn
+                          ? 'bg-[#E88D3F] border-[#F6AD55] text-[#111317]'
+                          : 'bg-[#252B36] border-[#363E4E] text-[#C5CBD6] hover:text-[#ECEEF2]'
+                      }`}
+                      title={`Lock audio clip speed to project tempo (${bpm} BPM)`}
+                    >
+                      {bpmSyncOn ? `ON · ${bpm}` : 'Sync BPM'}
+                    </button>
+                  </div>
+                </div>
+
+                {bpmSyncOn && (
+                  <div className="flex items-center justify-between gap-1.5 bg-[#12151C] border border-[#282E3A] rounded px-2 py-1">
+                    <span className="text-[10px] text-[#8E96A4]">Orig BPM</span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          applyAudioMenuUpdate(track.id, clip.id, (c) =>
+                            applySyncedSpeedChange(c, resolvedSourceBpm / 2, true)
+                          )
+                        }
+                        className="px-1.5 py-0.5 rounded-[2px] bg-[#252B36] hover:bg-[#323A49] text-[10px] font-mono text-[#C5CBD6]"
+                        title="Half-time original BPM detection"
+                      >
+                        ÷2
+                      </button>
+                      <input
+                        type="number"
+                        min={40}
+                        max={240}
+                        step={0.5}
+                        value={resolvedSourceBpm}
+                        onChange={(e) => {
+                          const parsed = Number(e.target.value);
+                          if (!Number.isFinite(parsed) || parsed <= 0) return;
+                          applyAudioMenuUpdate(track.id, clip.id, (c) =>
+                            applySyncedSpeedChange(c, parsed, true)
+                          );
+                        }}
+                        className="w-14 h-5 px-1 rounded-[2px] bg-[#1D222C] border border-[#323A49] text-[11px] font-mono text-right text-[#ECEEF2] focus:outline-none focus:border-[#E88D3F]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          applyAudioMenuUpdate(track.id, clip.id, (c) =>
+                            applySyncedSpeedChange(c, resolvedSourceBpm * 2, true)
+                          )
+                        }
+                        className="px-1.5 py-0.5 rounded-[2px] bg-[#252B36] hover:bg-[#323A49] text-[10px] font-mono text-[#C5CBD6]"
+                        title="Double-time original BPM detection"
+                      >
+                        ×2
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <div className="text-[10px] text-[#8E96A4] mb-1">Fit Length to Bars</div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {[1, 2, 4, 8].map((bars) => (
+                      <button
+                        key={bars}
+                        type="button"
+                        onClick={() => {
+                          applyAudioMenuUpdate(track.id, clip.id, (c) => {
+                            const targetBeats = bars * 4;
+                            const availSourceSec = Math.max(0.1, c.durationSec - Math.max(0, c.offsetSec ?? 0));
+                            const targetSec = (targetBeats * 60) / Math.max(40, bpm);
+                            const neededSpeed = Math.max(0.25, Math.min(4, availSourceSec / targetSec));
+                            const derivedOrigBpm = Math.max(
+                              40,
+                              Math.min(240, Math.round((bpm / neededSpeed) * 10) / 10)
+                            );
+                            const nextFadeIn = Math.min(targetBeats, c.fadeInBeats ?? 0);
+                            const nextFadeOut = Math.min(targetBeats - nextFadeIn, c.fadeOutBeats ?? 0);
+                            return {
+                              bpmSync: true,
+                              preservePitch: true,
+                              sourceBpm: derivedOrigBpm,
+                              playbackRate: neededSpeed,
+                              lengthBeats: targetBeats,
+                              fadeInBeats: nextFadeIn,
+                              fadeOutBeats: nextFadeOut,
+                            };
+                          });
+                        }}
+                        className="h-6 rounded-[3px] bg-[#252B36] hover:bg-[#E88D3F] hover:text-[#111317] border border-[#323A49] text-[10px] font-medium text-[#C5CBD6] transition-colors"
+                        title={`Time-stretch clip cleanly to ${bars} bar${bars > 1 ? 's' : ''} at ${bpm} BPM`}
+                      >
+                        {bars} {bars === 1 ? 'Bar' : 'Bars'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Speed (manual time-stretch / rate) */}
               <div>
                 <div className="flex items-center justify-between text-[11px] mb-1">
                   <button
                     type="button"
                     onClick={() =>
                       applyAudioMenuUpdate(track.id, clip.id, (c) => {
-                        const cs = Math.max(0.25, Math.min(4, c.playbackRate ?? 1));
+                        const cs = getAudioClipSpeed(c);
                         return {
+                          bpmSync: false,
                           playbackRate: 1,
                           lengthBeats: Math.max(0.25, c.lengthBeats * cs),
                         };
@@ -3621,9 +3815,10 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                   onChange={(e) => {
                     const nextSpeed = Math.max(0.25, Math.min(4, Number(e.target.value)));
                     applyAudioMenuUpdate(track.id, clip.id, (c) => {
-                      const cs = Math.max(0.25, Math.min(4, c.playbackRate ?? 1));
+                      const cs = getAudioClipSpeed(c);
                       const ratio = cs / nextSpeed;
                       return {
+                        bpmSync: false,
                         playbackRate: nextSpeed,
                         lengthBeats: Math.max(0.25, c.lengthBeats * ratio),
                       };

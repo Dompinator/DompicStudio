@@ -208,12 +208,155 @@ const SAMPLE_BANKS: Partial<Record<PianoPresetId, InstrumentSampleBankSpec>> = {
       'Fs1', 'G1', 'As1', 'C2', 'D2', 'E2', 'Fs2', 'Gs2', 'A2', 'Cs3', 'E3', 'Gs3', 'B3',
     ]),
   },
-  // Real Choir Aahs
+  // Real Voice Presets (MusyngKite real vocal soundfonts)
   'pad-shimmer': {
     gainScale: 1.04,
     sustainLoop: true,
     naturalDecayScale: 0.92,
     zones: buildMusyngGridZones('choir_aahs', 36, 78, 3),
+  },
+  'voice-oohs': {
+    gainScale: 1.04,
+    sustainLoop: true,
+    naturalDecayScale: 0.92,
+    zones: buildMusyngGridZones('voice_oohs', 36, 78, 3),
+  },
+  'voice-halo': {
+    gainScale: 1.02,
+    sustainLoop: true,
+    naturalDecayScale: 0.94,
+    zones: buildMusyngGridZones('pad_4_choir', 36, 78, 3),
+  },
+  'voice-synth': {
+    gainScale: 1.0,
+    sustainLoop: true,
+    naturalDecayScale: 0.92,
+    zones: buildMusyngGridZones('synth_choir', 36, 78, 3),
+  },
+  'voice-solo': {
+    gainScale: 1.02,
+    sustainLoop: true,
+    naturalDecayScale: 0.9,
+    zones: buildMusyngGridZones('lead_6_voice', 48, 84, 3),
+  },
+  // Real Acoustic Pluck Presets
+  'pluck-koto': {
+    gainScale: 1.05,
+    sustainLoop: false,
+    naturalDecayScale: 1.0,
+    zones: buildMusyngGridZones('koto', 48, 84, 3),
+  },
+  'pluck-pizz': {
+    gainScale: 1.06,
+    sustainLoop: false,
+    naturalDecayScale: 1.0,
+    zones: buildMusyngGridZones('pizzicato_strings', 36, 84, 3),
+  },
+  'pluck-kalimba': {
+    gainScale: 1.04,
+    sustainLoop: false,
+    naturalDecayScale: 1.0,
+    zones: buildMusyngGridZones('kalimba', 48, 84, 3),
+  },
+  // Real Accordion & Harpsichord
+  'key-accordion': {
+    gainScale: 1.0,
+    sustainLoop: true,
+    naturalDecayScale: 0.9,
+    zones: buildMusyngGridZones('accordion', 36, 84, 3),
+  },
+  'key-harpsichord': {
+    gainScale: 1.02,
+    sustainLoop: false,
+    naturalDecayScale: 1.0,
+    zones: buildMusyngGridZones('harpsichord', 36, 84, 3),
+  },
+  // Real Organ Section (House, Rock, Classical Church)
+  'organ-house': {
+    gainScale: 0.98,
+    sustainLoop: true,
+    naturalDecayScale: 0.9,
+    zones: buildMusyngGridZones('percussive_organ', 36, 84, 3),
+  },
+  'organ-rock': {
+    gainScale: 0.96,
+    sustainLoop: true,
+    naturalDecayScale: 0.9,
+    zones: buildMusyngGridZones('rock_organ', 36, 84, 3),
+  },
+  'organ-classical': {
+    gainScale: 1.02,
+    sustainLoop: true,
+    naturalDecayScale: 0.95,
+    zones: buildMusyngGridZones('church_organ', 36, 84, 3),
+  },
+  // Real Guitars (Nylon, Clean Electric, Jazz Hollowbody, Muted, Overdriven, Axe Distortion Lead)
+  'gtr-nylon': {
+    gainScale: 1.04,
+    sustainLoop: false,
+    naturalDecayScale: 1.0,
+    zones: buildMusyngGridZones('acoustic_guitar_nylon', 40, 79, 3),
+  },
+  'gtr-clean': {
+    gainScale: 1.02,
+    sustainLoop: false,
+    naturalDecayScale: 1.0,
+    zones: buildMusyngGridZones('electric_guitar_clean', 40, 79, 3),
+  },
+  'gtr-jazz': {
+    gainScale: 1.02,
+    sustainLoop: false,
+    naturalDecayScale: 1.0,
+    zones: buildMusyngGridZones('electric_guitar_jazz', 40, 79, 3),
+  },
+  'gtr-muted': {
+    gainScale: 1.04,
+    sustainLoop: false,
+    naturalDecayScale: 0.9,
+    zones: buildMusyngGridZones('electric_guitar_muted', 40, 76, 3),
+  },
+  'gtr-overdrive': {
+    gainScale: 0.96,
+    sustainLoop: true,
+    naturalDecayScale: 0.95,
+    zones: buildMusyngGridZones('overdriven_guitar', 40, 79, 3),
+  },
+  'gtr-lead': {
+    gainScale: 0.95,
+    sustainLoop: true,
+    naturalDecayScale: 0.95,
+    zones: buildMusyngGridZones('distortion_guitar', 40, 79, 3),
+  },
+  // Real Electric Basses (Slap, Funk Pop Slap, Finger, Pick Rock, Fretless)
+  'ebass-slap': {
+    gainScale: 1.08,
+    sustainLoop: false,
+    naturalDecayScale: 1.0,
+    zones: buildMusyngGridZones('slap_bass_1', 28, 64, 3),
+  },
+  'ebass-pop': {
+    gainScale: 1.06,
+    sustainLoop: false,
+    naturalDecayScale: 1.0,
+    zones: buildMusyngGridZones('slap_bass_2', 28, 64, 3),
+  },
+  'ebass-finger': {
+    gainScale: 1.08,
+    sustainLoop: false,
+    naturalDecayScale: 1.0,
+    zones: buildMusyngGridZones('electric_bass_finger', 28, 64, 3),
+  },
+  'ebass-pick': {
+    gainScale: 1.06,
+    sustainLoop: false,
+    naturalDecayScale: 1.0,
+    zones: buildMusyngGridZones('electric_bass_pick', 28, 64, 3),
+  },
+  'ebass-fretless': {
+    gainScale: 1.06,
+    sustainLoop: false,
+    naturalDecayScale: 1.0,
+    zones: buildMusyngGridZones('fretless_bass', 28, 64, 3),
   },
 };
 

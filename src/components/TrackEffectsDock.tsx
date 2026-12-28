@@ -11,6 +11,7 @@ import {
   Plus,
   Power,
   Save,
+  Search,
   Sparkles,
   Trash2,
   X,
@@ -34,6 +35,7 @@ import {
 } from '../types/dompicWave';
 import { Track, getTrackFxParams } from '../types/daw';
 import {
+  DOMPIC_MULTIAMP_PRESETS,
   FACTORY_TRACK_FX_PRESETS,
   TRACK_FX_CATALOG,
   TRACK_FX_MIME_CHAIN,
@@ -43,14 +45,34 @@ import {
   TrackFxId,
   TrackFxParams,
   TrackFxPresetDef,
+  TrackTremoloMode,
+  TrackTremoloShape,
   cloneTrackFxParams,
   createDefaultTrackFxParams,
+  getDompicMultiAmpPreset,
   normalizeTrackFxParams,
 } from '../types/trackFx';
 import { DompicWaveUiProvider } from './dompicwave/DompicWaveContext';
 import { RotaryKnob } from './dompicwave/RotaryKnob';
 import { MultibandCompVisualizer } from './fx/MultibandCompVisualizer';
 import { DistortionVisualizer } from './fx/DistortionVisualizer';
+import {
+  ChorusVisualizer,
+  DeEsserVisualizer,
+  DelayVisualizer,
+  EffectCatalogPreview,
+  ExciterVisualizer,
+  FilterVisualizer,
+  FlangerVisualizer,
+  GateVisualizer,
+  LimiterVisualizer,
+  OttVisualizer,
+  PhaserVisualizer,
+  ReverbVisualizer,
+  SaturatorVisualizer,
+  TremoloVisualizer,
+  WidthVisualizer,
+} from './fx/EffectVisualizers';
 
 export interface CopiedTrackFxClipboard {
   label: string;
@@ -103,6 +125,17 @@ const FILTER_MODES: Array<{ id: TrackFilterMode; label: string }> = [
   { id: 'lowpass', label: 'LP' },
   { id: 'highpass', label: 'HP' },
   { id: 'bandpass', label: 'BP' },
+];
+
+const TREMOLO_MODES: Array<{ id: TrackTremoloMode; label: string }> = [
+  { id: 'autopan', label: 'Auto-Pan' },
+  { id: 'tremolo', label: 'Tremolo' },
+];
+
+const TREMOLO_SHAPES: Array<{ id: TrackTremoloShape; label: string }> = [
+  { id: 'sine', label: 'Sine' },
+  { id: 'triangle', label: 'Tri' },
+  { id: 'square', label: 'Square' },
 ];
 
 const DELAY_TEMPOS: DompicLfoTempo[] = ['1/1', '1/2', '1/4', '1/8', '1/16'];
@@ -161,6 +194,9 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
   onFxDragEnd,
 }) => {
   const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [fxSearch, setFxSearch] = useState('');
+  const fxSearchInputRef = useRef<HTMLInputElement>(null);
+
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
   const [userPresets, setUserPresets] = useState<TrackFxPresetDef[]>([]);
   const [activePresetName, setActivePresetName] = useState<string>('Custom Chain');
@@ -196,8 +232,23 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
 
   useEffect(() => {
     setAddMenuOpen(false);
+    setFxSearch('');
     setPresetMenuOpen(false);
   }, [track?.id]);
+
+  // Auto-focus search input and handle Escape when Add Effect browser modal is open
+  useEffect(() => {
+    if (!addMenuOpen) return;
+    const rafFocus = window.requestAnimationFrame(() => fxSearchInputRef.current?.focus());
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setAddMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.cancelAnimationFrame(rafFocus);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [addMenuOpen]);
 
   // Keep analyser alive when EQ is visible on any track
   useEffect(() => {
@@ -478,6 +529,17 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
   };
 
   const unusedEffects = TRACK_FX_CATALOG.filter((item) => !fx.chain.includes(item.id));
+  const filteredUnusedEffects = useMemo(() => {
+    const q = fxSearch.trim().toLowerCase();
+    if (!q) return unusedEffects;
+    return unusedEffects.filter(
+      (item) =>
+        item.label.toLowerCase().includes(q) ||
+        item.shortLabel.toLowerCase().includes(q) ||
+        item.category.toLowerCase().includes(q) ||
+        item.summary.toLowerCase().includes(q)
+    );
+  }, [unusedEffects, fxSearch]);
   const selectedBand = fx.eq.bands[selectedEqDot] ?? fx.eq.bands[0];
 
   const handleEqDotPointerDown = (bandIdx: number, e: React.PointerEvent<SVGCircleElement>) => {
@@ -549,46 +611,120 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
             </div>
 
             {/* + Add Effect */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => {
-                  setAddMenuOpen((o) => !o);
-                  setPresetMenuOpen(false);
-                }}
-                disabled={unusedEffects.length === 0}
-                className="h-6 px-2.5 rounded bg-[#232834] hover:bg-[#2C3342] border border-[#353C4B] text-[11px] font-medium text-[#ECEEF2] flex items-center gap-1 disabled:opacity-40 transition-colors"
-              >
-                <Plus className="w-3 h-3 text-[#4FA686]" />
-                <span>Add Effect</span>
-                <ChevronDown className="w-3 h-3 text-[#8E96A4]" />
-              </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAddMenuOpen((o) => {
+                  const next = !o;
+                  if (next) setFxSearch('');
+                  return next;
+                });
+                setPresetMenuOpen(false);
+              }}
+              disabled={unusedEffects.length === 0}
+              className="h-6 px-2.5 rounded bg-[#232834] hover:bg-[#2C3342] border border-[#353C4B] text-[11px] font-medium text-[#ECEEF2] flex items-center gap-1 disabled:opacity-40 transition-colors"
+            >
+              <Plus className="w-3 h-3 text-[#4FA686]" />
+              <span>Add Effect</span>
+            </button>
 
-              {addMenuOpen && (
-                <div className="absolute left-0 top-7 z-40 w-72 max-h-64 overflow-y-auto daw-scroll rounded-lg bg-[#1A1E26] border border-[#323846] shadow-2xl p-1.5 grid grid-cols-1 gap-0.5">
-                  {unusedEffects.map((item) => (
+            {addMenuOpen && (
+              <div
+                onClick={() => setAddMenuOpen(false)}
+                className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4"
+              >
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="w-full max-w-[740px] max-h-[82vh] rounded-xl bg-[#161A22] border border-[#323846] shadow-2xl flex flex-col overflow-hidden"
+                >
+                  <div className="shrink-0 px-3.5 py-2.5 bg-[#1B2029] border-b border-[#2B303A] flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 shrink-0">
+                      <Sparkles className="w-4 h-4 text-[#E88D3F]" />
+                      <span className="text-xs font-semibold text-[#ECEEF2]">
+                        Add Effect to {track.name}
+                      </span>
+                      <span className="text-[10px] font-mono tabular-nums text-[#8E96A4]">
+                        · {filteredUnusedEffects.length} / {unusedEffects.length}
+                      </span>
+                    </div>
+
+                    <div className="relative flex-1 max-w-sm">
+                      <Search className="w-3.5 h-3.5 text-[#8E96A4] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        ref={fxSearchInputRef}
+                        type="text"
+                        value={fxSearch}
+                        onChange={(e) => setFxSearch(e.target.value)}
+                        placeholder="Search effects (EQ, tape, chorus, flanger, exciter...)"
+                        className="w-full h-7 pl-8 pr-7 rounded bg-[#111317] border border-[#2B303A] focus:border-[#4E8CC7] text-[11px] text-[#ECEEF2] placeholder-[#64748B] focus:outline-none"
+                      />
+                      {fxSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setFxSearch('')}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-[#8E96A4] hover:text-[#ECEEF2]"
+                          title="Clear search"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+
                     <button
-                      key={item.id}
                       type="button"
-                      onClick={() => addEffect(item.id)}
-                      className="w-full text-left px-2.5 py-1.5 rounded hover:bg-[#252B37] flex items-center justify-between gap-2 transition-colors"
+                      onClick={() => setAddMenuOpen(false)}
+                      className="w-7 h-7 rounded flex items-center justify-center text-[#8E96A4] hover:text-[#ECEEF2] hover:bg-[#232834] transition-colors shrink-0"
+                      title="Close"
                     >
-                      <div className="min-w-0">
-                        <div className="text-[11px] font-semibold text-[#ECEEF2] flex items-center gap-1.5">
-                          <span
-                            className="w-2 h-2 rounded-full shrink-0"
-                            style={{ backgroundColor: item.accent }}
-                          />
-                          <span>{item.label}</span>
-                        </div>
-                        <div className="text-[10px] text-[#8E96A4] truncate pl-3.5">{item.summary}</div>
-                      </div>
-                      <Plus className="w-3 h-3 text-[#8E96A4] shrink-0" />
+                      <X className="w-4 h-4" />
                     </button>
-                  ))}
+                  </div>
+
+                  <div className="flex-1 min-h-0 overflow-y-auto daw-scroll p-3">
+                    {filteredUnusedEffects.length === 0 ? (
+                      <div className="py-12 text-center text-xs text-[#64748B]">
+                        No matching effects found for &ldquo;{fxSearch}&rdquo;.
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2.5">
+                        {filteredUnusedEffects.map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => addEffect(item.id)}
+                            className={`${
+                              item.wide ? 'col-span-2' : 'col-span-1'
+                            } text-left p-2.5 rounded-lg bg-[#111317] hover:bg-[#1C212B] border border-[#262B36] hover:border-[#4E8CC7]/70 flex flex-col gap-2 transition-colors group`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0 flex items-center gap-1.5">
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: item.accent }}
+                                />
+                                <span className="text-xs font-semibold text-[#ECEEF2] truncate">
+                                  {item.label}
+                                </span>
+                                <span className="text-[10px] text-[#64748B] truncate hidden sm:inline">
+                                  · {item.category}
+                                </span>
+                              </div>
+                              <Plus className="w-3.5 h-3.5 text-[#64748B] group-hover:text-[#4FA686] shrink-0 transition-colors" />
+                            </div>
+
+                            <EffectCatalogPreview fxId={item.id} fx={fx} accent={item.accent} />
+
+                            <div className="text-[11px] text-[#8E96A4] truncate">
+                              {item.summary}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              )}
-            </div>
+              </div>
+            )}
 
             {/* Drag Whole Chain -> Track Header */}
             <div
@@ -814,7 +950,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
               const isBypassed = Boolean(fx.bypassed[fxId]);
               const isEq = fxId === 'eq';
               const isComp = fxId === 'compressor';
-              const isDist = fxId === 'distortion';
+              const isDist = fxId === 'distortion' || fxId === 'multiamp';
               const cardWidthClass = isEq
                 ? 'w-[430px]'
                 : isComp
@@ -1084,28 +1220,23 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
 
                     {fxId === 'ott' && (
                       <>
-                        <div className="rounded bg-[#111317] border border-[#2B303A] p-2 flex items-end justify-between gap-2 h-14">
-                          {[
-                            { lbl: 'LOW', db: fx.ott.lowGainDb, color: '#E88D3F' },
-                            { lbl: 'MID', db: fx.ott.midGainDb, color: '#FBBF24' },
-                            { lbl: 'HIGH', db: fx.ott.highGainDb, color: '#38BDF8' },
-                          ].map((b) => {
-                            const hPct = Math.max(18, Math.min(100, 50 + (b.db / 12) * 45));
-                            return (
-                              <div key={b.lbl} className="flex-1 flex flex-col items-center gap-0.5 h-full justify-end">
-                                <div
-                                  className="w-full rounded-sm transition-all"
-                                  style={{
-                                    height: `${hPct * fx.ott.depth + (1 - fx.ott.depth) * 35}%`,
-                                    backgroundColor: b.color,
-                                    opacity: 0.85,
-                                  }}
-                                />
-                                <span className="text-[8px] font-mono text-[#8E96A4]">{b.lbl}</span>
-                              </div>
-                            );
-                          })}
-                        </div>
+                        <OttVisualizer
+                          enabled={!isBypassed}
+                          depth={fx.ott.depth}
+                          lowGainDb={fx.ott.lowGainDb}
+                          midGainDb={fx.ott.midGainDb}
+                          highGainDb={fx.ott.highGainDb}
+                          accentColor={meta.accent}
+                          height={66}
+                          onChange={(next) =>
+                            commitFx((d) => {
+                              if (next.depth !== undefined) d.ott.depth = next.depth;
+                              if (next.lowGainDb !== undefined) d.ott.lowGainDb = next.lowGainDb;
+                              if (next.midGainDb !== undefined) d.ott.midGainDb = next.midGainDb;
+                              if (next.highGainDb !== undefined) d.ott.highGainDb = next.highGainDb;
+                            })
+                          }
+                        />
                         <div className="grid grid-cols-4 gap-1 justify-items-center">
                           <RotaryKnob
                             label="Depth"
@@ -1113,7 +1244,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={0}
                             max={100}
                             defaultValue={55}
-                            size={34}
+                            size={32}
                             accentColor={meta.accent}
                             formatValue={(v) => `${Math.round(v)}%`}
                             onChange={(v) => commitFx((d) => { d.ott.depth = v / 100; })}
@@ -1124,7 +1255,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={0.15}
                             max={2.0}
                             defaultValue={0.8}
-                            size={34}
+                            size={32}
                             accentColor={meta.accent}
                             formatValue={(v) => `${v.toFixed(1)}x`}
                             onChange={(v) => commitFx((d) => { d.ott.time = v; })}
@@ -1135,7 +1266,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={-12}
                             max={12}
                             defaultValue={0}
-                            size={34}
+                            size={32}
                             accentColor={meta.accent}
                             formatValue={(v) => `${v.toFixed(1)}`}
                             onChange={(v) => commitFx((d) => { d.ott.inGainDb = v; })}
@@ -1146,7 +1277,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={-12}
                             max={12}
                             defaultValue={2}
-                            size={34}
+                            size={32}
                             accentColor={meta.accent}
                             formatValue={(v) => `${v.toFixed(1)}`}
                             onChange={(v) => commitFx((d) => { d.ott.outGainDb = v; })}
@@ -1157,7 +1288,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={-12}
                             max={12}
                             defaultValue={1.5}
-                            size={32}
+                            size={30}
                             accentColor="#E88D3F"
                             onChange={(v) => commitFx((d) => { d.ott.lowGainDb = v; })}
                           />
@@ -1167,7 +1298,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={-12}
                             max={12}
                             defaultValue={0.5}
-                            size={32}
+                            size={30}
                             accentColor="#FBBF24"
                             onChange={(v) => commitFx((d) => { d.ott.midGainDb = v; })}
                           />
@@ -1177,7 +1308,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={-12}
                             max={12}
                             defaultValue={2}
-                            size={32}
+                            size={30}
                             accentColor="#38BDF8"
                             onChange={(v) => commitFx((d) => { d.ott.highGainDb = v; })}
                           />
@@ -1550,22 +1681,19 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
 
                     {fxId === 'limiter' && (
                       <>
-                        <svg viewBox="0 0 180 54" className="w-full h-14 rounded bg-[#111317] border border-[#2B303A]">
-                          {(() => {
-                            const ceilY = Math.max(4, Math.min(48, ((-fx.limiter.ceilingDb) / 12) * 40 + 5));
-                            return (
-                              <>
-                                <line x1={0} y1={ceilY} x2={180} y2={ceilY} stroke="#EF4444" strokeDasharray="3 3" strokeWidth={1.2} />
-                                <polyline
-                                  points={`0,52 95,${ceilY} 180,${ceilY}`}
-                                  fill="none"
-                                  stroke="#FCA5A5"
-                                  strokeWidth={2}
-                                />
-                              </>
-                            );
-                          })()}
-                        </svg>
+                        <LimiterVisualizer
+                          enabled={!isBypassed}
+                          gainDb={fx.limiter.gainDb}
+                          ceilingDb={fx.limiter.ceilingDb}
+                          accentColor={meta.accent}
+                          height={68}
+                          onChange={(gainDb, ceilingDb) =>
+                            commitFx((d) => {
+                              d.limiter.gainDb = gainDb;
+                              d.limiter.ceilingDb = ceilingDb;
+                            })
+                          }
+                        />
                         <div className="grid grid-cols-4 gap-1 justify-items-center">
                           <RotaryKnob
                             label="Gain"
@@ -1573,7 +1701,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={0}
                             max={18}
                             defaultValue={3}
-                            size={35}
+                            size={34}
                             accentColor={meta.accent}
                             formatValue={(v) => `+${v.toFixed(1)}`}
                             onChange={(v) => commitFx((d) => { d.limiter.gainDb = v; })}
@@ -1584,7 +1712,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={-12}
                             max={-0.1}
                             defaultValue={-0.8}
-                            size={35}
+                            size={34}
                             accentColor={meta.accent}
                             formatValue={(v) => `${v.toFixed(1)}`}
                             onChange={(v) => commitFx((d) => { d.limiter.ceilingDb = v; })}
@@ -1595,7 +1723,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={10}
                             max={400}
                             defaultValue={85}
-                            size={35}
+                            size={34}
                             accentColor={meta.accent}
                             formatValue={(v) => `${Math.round(v)}ms`}
                             onChange={(v) => commitFx((d) => { d.limiter.releaseMs = v; })}
@@ -1606,7 +1734,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={0}
                             max={100}
                             defaultValue={100}
-                            size={35}
+                            size={34}
                             accentColor={meta.accent}
                             formatValue={(v) => `${Math.round(v)}%`}
                             onChange={(v) => commitFx((d) => { d.limiter.mix = v / 100; })}
@@ -1617,22 +1745,21 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
 
                     {fxId === 'deesser' && (
                       <>
-                        <div className="rounded bg-[#111317] border border-[#2B303A] px-2.5 py-2 flex flex-col justify-between h-14">
-                          <div className="flex items-center justify-between text-[10px] text-[#8E96A4]">
-                            <span>Split Focus</span>
-                            <span className="font-mono text-[#E86BB8]">{(fx.deesser.freqHz / 1000).toFixed(1)} kHz</span>
-                          </div>
-                          <div className="h-2 rounded-full bg-[#1E232D] overflow-hidden relative">
-                            <div
-                              className="h-full bg-[#E86BB8]"
-                              style={{
-                                marginLeft: `${((fx.deesser.freqHz - 2500) / 9500) * 70}%`,
-                                width: `${Math.max(12, 32 / fx.deesser.q)}%`,
-                                opacity: 0.35 + fx.deesser.amount * 0.65,
-                              }}
-                            />
-                          </div>
-                        </div>
+                        <DeEsserVisualizer
+                          enabled={!isBypassed}
+                          freqHz={fx.deesser.freqHz}
+                          thresholdDb={fx.deesser.thresholdDb}
+                          amount={fx.deesser.amount}
+                          q={fx.deesser.q}
+                          accentColor={meta.accent}
+                          height={68}
+                          onChange={(freqHz, amount) =>
+                            commitFx((d) => {
+                              d.deesser.freqHz = freqHz;
+                              d.deesser.amount = amount;
+                            })
+                          }
+                        />
                         <div className="grid grid-cols-4 gap-1 justify-items-center">
                           <RotaryKnob
                             label="Freq"
@@ -1641,7 +1768,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             max={12000}
                             defaultValue={6500}
                             logarithmic
-                            size={35}
+                            size={34}
                             accentColor={meta.accent}
                             onChange={(v) => commitFx((d) => { d.deesser.freqHz = Math.round(v); })}
                           />
@@ -1651,7 +1778,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={-45}
                             max={0}
                             defaultValue={-22}
-                            size={35}
+                            size={34}
                             accentColor={meta.accent}
                             formatValue={(v) => `${Math.round(v)}dB`}
                             onChange={(v) => commitFx((d) => { d.deesser.thresholdDb = v; })}
@@ -1662,7 +1789,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={0}
                             max={100}
                             defaultValue={65}
-                            size={35}
+                            size={34}
                             accentColor={meta.accent}
                             formatValue={(v) => `${Math.round(v)}%`}
                             onChange={(v) => commitFx((d) => { d.deesser.amount = v / 100; })}
@@ -1673,9 +1800,96 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={0.6}
                             max={4}
                             defaultValue={1.8}
-                            size={35}
+                            size={34}
                             accentColor={meta.accent}
                             onChange={(v) => commitFx((d) => { d.deesser.q = v; })}
+                          />
+                        </div>
+                      </>
+                    )}
+
+                    {fxId === 'gate' && (
+                      <>
+                        <GateVisualizer
+                          enabled={!isBypassed}
+                          thresholdDb={fx.gate.thresholdDb}
+                          rangeDb={fx.gate.rangeDb}
+                          holdMs={fx.gate.holdMs}
+                          accentColor={meta.accent}
+                          height={66}
+                          onChange={(thresholdDb, rangeDb) =>
+                            commitFx((d) => {
+                              d.gate.thresholdDb = thresholdDb;
+                              d.gate.rangeDb = rangeDb;
+                            })
+                          }
+                        />
+                        <div className="grid grid-cols-3 gap-1 justify-items-center">
+                          <RotaryKnob
+                            label="Thresh"
+                            value={fx.gate.thresholdDb}
+                            min={-60}
+                            max={0}
+                            defaultValue={-34}
+                            size={31}
+                            accentColor={meta.accent}
+                            formatValue={(v) => `${Math.round(v)}dB`}
+                            onChange={(v) => commitFx((d) => { d.gate.thresholdDb = v; })}
+                          />
+                          <RotaryKnob
+                            label="Range"
+                            value={fx.gate.rangeDb}
+                            min={-60}
+                            max={0}
+                            defaultValue={-42}
+                            size={31}
+                            accentColor={meta.accent}
+                            formatValue={(v) => `${Math.round(v)}dB`}
+                            onChange={(v) => commitFx((d) => { d.gate.rangeDb = v; })}
+                          />
+                          <RotaryKnob
+                            label="Hold"
+                            value={fx.gate.holdMs}
+                            min={10}
+                            max={300}
+                            defaultValue={60}
+                            size={31}
+                            accentColor={meta.accent}
+                            formatValue={(v) => `${Math.round(v)}ms`}
+                            onChange={(v) => commitFx((d) => { d.gate.holdMs = Math.round(v); })}
+                          />
+                          <RotaryKnob
+                            label="Atk"
+                            value={fx.gate.attackMs}
+                            min={0.5}
+                            max={50}
+                            defaultValue={4}
+                            size={30}
+                            accentColor={meta.accent}
+                            formatValue={(v) => `${v.toFixed(1)}ms`}
+                            onChange={(v) => commitFx((d) => { d.gate.attackMs = v; })}
+                          />
+                          <RotaryKnob
+                            label="Rel"
+                            value={fx.gate.releaseMs}
+                            min={20}
+                            max={600}
+                            defaultValue={140}
+                            size={30}
+                            accentColor={meta.accent}
+                            formatValue={(v) => `${Math.round(v)}ms`}
+                            onChange={(v) => commitFx((d) => { d.gate.releaseMs = Math.round(v); })}
+                          />
+                          <RotaryKnob
+                            label="Mix"
+                            value={fx.gate.mix * 100}
+                            min={0}
+                            max={100}
+                            defaultValue={100}
+                            size={30}
+                            accentColor={meta.accent}
+                            formatValue={(v) => `${Math.round(v)}%`}
+                            onChange={(v) => commitFx((d) => { d.gate.mix = v / 100; })}
                           />
                         </div>
                       </>
@@ -1777,6 +1991,320 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                       </div>
                     )}
 
+                    {fxId === 'multiamp' && (() => {
+                      const activePreset = getDompicMultiAmpPreset(fx.multiamp.preset);
+                      const applyAmpPreset = (presetId: string) => {
+                        const spec = getDompicMultiAmpPreset(presetId);
+                        commitFx((d) => {
+                          d.multiamp.preset = spec.id;
+                          d.multiamp.gain = spec.gain;
+                          d.multiamp.bassDb = spec.bassDb;
+                          d.multiamp.midDb = spec.midDb;
+                          d.multiamp.trebleDb = spec.trebleDb;
+                          d.multiamp.presenceDb = spec.presenceDb;
+                          d.multiamp.cabHz = spec.cabHz;
+                          d.multiamp.outputDb = spec.outputDb;
+                        });
+                      };
+                      const presetIdx = DOMPIC_MULTIAMP_PRESETS.findIndex((p) => p.id === activePreset.id);
+                      const stepPreset = (delta: number) => {
+                        const nextIdx =
+                          (presetIdx + delta + DOMPIC_MULTIAMP_PRESETS.length) %
+                          DOMPIC_MULTIAMP_PRESETS.length;
+                        applyAmpPreset(DOMPIC_MULTIAMP_PRESETS[nextIdx].id);
+                      };
+
+                      return (
+                        <div className="flex flex-col gap-2 h-full justify-between">
+                          <div className="space-y-1.5">
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => stepPreset(-1)}
+                                className="h-6 w-6 rounded bg-[#111317] hover:bg-[#232833] border border-[#2B303A] text-[#C5CBD6] flex items-center justify-center shrink-0"
+                                title="Previous Amp Preset"
+                              >
+                                <ArrowLeft className="w-3 h-3" />
+                              </button>
+                              <select
+                                value={activePreset.id}
+                                onChange={(e) => applyAmpPreset(e.target.value)}
+                                className="h-6 flex-1 min-w-0 bg-[#111317] border border-[#2B303A] rounded px-2 text-[11px] font-medium text-[#ECEEF2] focus:outline-none focus:border-[#EF4444]"
+                                aria-label="DompicMultiAmp Preset"
+                              >
+                                {DOMPIC_MULTIAMP_PRESETS.map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.name} ({p.voicing})
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => stepPreset(1)}
+                                className="h-6 w-6 rounded bg-[#111317] hover:bg-[#232833] border border-[#2B303A] text-[#C5CBD6] flex items-center justify-center shrink-0"
+                                title="Next Amp Preset"
+                              >
+                                <ArrowRight className="w-3 h-3" />
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-5 gap-1">
+                              {DOMPIC_MULTIAMP_PRESETS.map((p, idx) => {
+                                const selected = p.id === activePreset.id;
+                                return (
+                                  <button
+                                    key={p.id}
+                                    type="button"
+                                    onClick={() => applyAmpPreset(p.id)}
+                                    title={`${p.name} — ${p.voicing}`}
+                                    className={`h-5 rounded border text-[9px] font-mono transition-colors ${
+                                      selected
+                                        ? 'bg-[#EF4444] border-[#F87171] text-[#111317] font-bold'
+                                        : 'bg-[#111317] border-[#262B35] text-[#9AA2B1] hover:text-[#ECEEF2] hover:border-[#3A4252]'
+                                    }`}
+                                  >
+                                    {String(idx + 1).padStart(2, '0')}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-4 gap-x-1 gap-y-1.5 justify-items-center pt-0.5">
+                            <RotaryKnob
+                              label="Gain"
+                              value={fx.multiamp.gain * 100}
+                              min={0}
+                              max={100}
+                              defaultValue={activePreset.gain * 100}
+                              size={30}
+                              accentColor={meta.accent}
+                              formatValue={(v) => `${Math.round(v)}%`}
+                              onChange={(v) => commitFx((d) => { d.multiamp.gain = v / 100; })}
+                            />
+                            <RotaryKnob
+                              label="Bass"
+                              value={fx.multiamp.bassDb}
+                              min={-12}
+                              max={12}
+                              defaultValue={activePreset.bassDb}
+                              size={30}
+                              accentColor={meta.accent}
+                              formatValue={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}`}
+                              onChange={(v) => commitFx((d) => { d.multiamp.bassDb = v; })}
+                            />
+                            <RotaryKnob
+                              label="Mid"
+                              value={fx.multiamp.midDb}
+                              min={-12}
+                              max={12}
+                              defaultValue={activePreset.midDb}
+                              size={30}
+                              accentColor={meta.accent}
+                              formatValue={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}`}
+                              onChange={(v) => commitFx((d) => { d.multiamp.midDb = v; })}
+                            />
+                            <RotaryKnob
+                              label="Treble"
+                              value={fx.multiamp.trebleDb}
+                              min={-12}
+                              max={12}
+                              defaultValue={activePreset.trebleDb}
+                              size={30}
+                              accentColor={meta.accent}
+                              formatValue={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}`}
+                              onChange={(v) => commitFx((d) => { d.multiamp.trebleDb = v; })}
+                            />
+                            <RotaryKnob
+                              label="Pres"
+                              value={fx.multiamp.presenceDb}
+                              min={-12}
+                              max={12}
+                              defaultValue={activePreset.presenceDb}
+                              size={30}
+                              accentColor={meta.accent}
+                              formatValue={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}`}
+                              onChange={(v) => commitFx((d) => { d.multiamp.presenceDb = v; })}
+                            />
+                            <RotaryKnob
+                              label="Cab"
+                              value={fx.multiamp.cabHz}
+                              min={1800}
+                              max={11000}
+                              defaultValue={activePreset.cabHz}
+                              logarithmic
+                              size={30}
+                              accentColor={meta.accent}
+                              onChange={(v) => commitFx((d) => { d.multiamp.cabHz = Math.round(v); })}
+                            />
+                            <RotaryKnob
+                              label="Out"
+                              value={fx.multiamp.outputDb}
+                              min={-12}
+                              max={12}
+                              defaultValue={activePreset.outputDb}
+                              size={30}
+                              accentColor={meta.accent}
+                              formatValue={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}`}
+                              onChange={(v) => commitFx((d) => { d.multiamp.outputDb = v; })}
+                            />
+                            <RotaryKnob
+                              label="Mix"
+                              value={fx.multiamp.mix * 100}
+                              min={0}
+                              max={100}
+                              defaultValue={100}
+                              size={30}
+                              accentColor={meta.accent}
+                              formatValue={(v) => `${Math.round(v)}%`}
+                              onChange={(v) => commitFx((d) => { d.multiamp.mix = v / 100; })}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {fxId === 'saturator' && (
+                      <>
+                        <SaturatorVisualizer
+                          enabled={!isBypassed}
+                          drive={fx.saturator.drive}
+                          bias={fx.saturator.bias}
+                          mix={fx.saturator.mix}
+                          accentColor={meta.accent}
+                          height={68}
+                          onChange={(drive, mix) =>
+                            commitFx((d) => {
+                              d.saturator.drive = drive;
+                              d.saturator.mix = mix;
+                            })
+                          }
+                        />
+                        <div className="grid grid-cols-5 gap-1 justify-items-center">
+                          <RotaryKnob
+                            label="Drive"
+                            value={fx.saturator.drive * 100}
+                            min={0}
+                            max={100}
+                            defaultValue={38}
+                            size={30}
+                            accentColor={meta.accent}
+                            formatValue={(v) => `${Math.round(v)}%`}
+                            onChange={(v) => commitFx((d) => { d.saturator.drive = v / 100; })}
+                          />
+                          <RotaryKnob
+                            label="Warmth"
+                            value={fx.saturator.warmthDb}
+                            min={-6}
+                            max={6}
+                            defaultValue={2}
+                            size={30}
+                            accentColor={meta.accent}
+                            formatValue={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}`}
+                            onChange={(v) => commitFx((d) => { d.saturator.warmthDb = v; })}
+                          />
+                          <RotaryKnob
+                            label="Bias"
+                            value={fx.saturator.bias * 100}
+                            min={0}
+                            max={100}
+                            defaultValue={25}
+                            size={30}
+                            accentColor={meta.accent}
+                            formatValue={(v) => `${Math.round(v)}%`}
+                            onChange={(v) => commitFx((d) => { d.saturator.bias = v / 100; })}
+                          />
+                          <RotaryKnob
+                            label="Tone"
+                            value={fx.saturator.toneHz}
+                            min={1500}
+                            max={18000}
+                            defaultValue={10500}
+                            logarithmic
+                            size={30}
+                            accentColor={meta.accent}
+                            onChange={(v) => commitFx((d) => { d.saturator.toneHz = Math.round(v); })}
+                          />
+                          <RotaryKnob
+                            label="Mix"
+                            value={fx.saturator.mix * 100}
+                            min={0}
+                            max={100}
+                            defaultValue={65}
+                            size={30}
+                            accentColor={meta.accent}
+                            formatValue={(v) => `${Math.round(v)}%`}
+                            onChange={(v) => commitFx((d) => { d.saturator.mix = v / 100; })}
+                          />
+                        </div>
+                      </>
+                    )}
+
+                    {fxId === 'exciter' && (
+                      <>
+                        <ExciterVisualizer
+                          enabled={!isBypassed}
+                          freqHz={fx.exciter.freqHz}
+                          drive={fx.exciter.drive}
+                          airDb={fx.exciter.airDb}
+                          accentColor={meta.accent}
+                          height={68}
+                          onChange={(freqHz, drive) =>
+                            commitFx((d) => {
+                              d.exciter.freqHz = freqHz;
+                              d.exciter.drive = drive;
+                            })
+                          }
+                        />
+                        <div className="grid grid-cols-4 gap-1 justify-items-center">
+                          <RotaryKnob
+                            label="Freq"
+                            value={fx.exciter.freqHz}
+                            min={1500}
+                            max={10000}
+                            defaultValue={3600}
+                            logarithmic
+                            size={34}
+                            accentColor={meta.accent}
+                            onChange={(v) => commitFx((d) => { d.exciter.freqHz = Math.round(v); })}
+                          />
+                          <RotaryKnob
+                            label="Drive"
+                            value={fx.exciter.drive * 100}
+                            min={0}
+                            max={100}
+                            defaultValue={42}
+                            size={34}
+                            accentColor={meta.accent}
+                            formatValue={(v) => `${Math.round(v)}%`}
+                            onChange={(v) => commitFx((d) => { d.exciter.drive = v / 100; })}
+                          />
+                          <RotaryKnob
+                            label="Air"
+                            value={fx.exciter.airDb}
+                            min={0}
+                            max={12}
+                            defaultValue={3.5}
+                            size={34}
+                            accentColor={meta.accent}
+                            formatValue={(v) => `+${v.toFixed(1)}`}
+                            onChange={(v) => commitFx((d) => { d.exciter.airDb = v; })}
+                          />
+                          <RotaryKnob
+                            label="Mix"
+                            value={fx.exciter.mix * 100}
+                            min={0}
+                            max={100}
+                            defaultValue={45}
+                            size={34}
+                            accentColor={meta.accent}
+                            formatValue={(v) => `${Math.round(v)}%`}
+                            onChange={(v) => commitFx((d) => { d.exciter.mix = v / 100; })}
+                          />
+                        </div>
+                      </>
+                    )}
+
                     {fxId === 'chorus' && (
                       <>
                         <div className="flex items-center gap-1">
@@ -1795,14 +2323,28 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             </button>
                           ))}
                         </div>
-                        <div className="grid grid-cols-3 gap-1 justify-items-center">
+                        <ChorusVisualizer
+                          enabled={!isBypassed}
+                          voices={fx.chorus.voices}
+                          rateHz={fx.chorus.rateHz}
+                          depth={fx.chorus.depth}
+                          accentColor={meta.accent}
+                          height={58}
+                          onChange={(rateHz, depth) =>
+                            commitFx((d) => {
+                              d.chorus.rateHz = rateHz;
+                              d.chorus.depth = depth;
+                            })
+                          }
+                        />
+                        <div className="grid grid-cols-5 gap-1 justify-items-center">
                           <RotaryKnob
                             label="Rate"
                             value={fx.chorus.rateHz}
                             min={0.05}
                             max={6}
                             defaultValue={0.75}
-                            size={34}
+                            size={30}
                             accentColor={meta.accent}
                             formatValue={(v) => `${v.toFixed(1)}Hz`}
                             onChange={(v) => commitFx((d) => { d.chorus.rateHz = v; })}
@@ -1813,7 +2355,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={0}
                             max={100}
                             defaultValue={48}
-                            size={34}
+                            size={30}
                             accentColor={meta.accent}
                             formatValue={(v) => `${Math.round(v)}%`}
                             onChange={(v) => commitFx((d) => { d.chorus.depth = v / 100; })}
@@ -1824,18 +2366,18 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={1}
                             max={25}
                             defaultValue={8}
-                            size={34}
+                            size={30}
                             accentColor={meta.accent}
                             formatValue={(v) => `${v.toFixed(0)}ms`}
                             onChange={(v) => commitFx((d) => { d.chorus.delayMs = v; })}
                           />
                           <RotaryKnob
-                            label="Feedback"
+                            label="FB"
                             value={fx.chorus.feedback * 100}
                             min={0}
                             max={75}
                             defaultValue={16}
-                            size={32}
+                            size={30}
                             accentColor={meta.accent}
                             formatValue={(v) => `${Math.round(v)}%`}
                             onChange={(v) => commitFx((d) => { d.chorus.feedback = v / 100; })}
@@ -1846,10 +2388,87 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={0}
                             max={100}
                             defaultValue={42}
-                            size={32}
+                            size={30}
                             accentColor={meta.accent}
                             formatValue={(v) => `${Math.round(v)}%`}
                             onChange={(v) => commitFx((d) => { d.chorus.mix = v / 100; })}
+                          />
+                        </div>
+                      </>
+                    )}
+
+                    {fxId === 'flanger' && (
+                      <>
+                        <FlangerVisualizer
+                          enabled={!isBypassed}
+                          rateHz={fx.flanger.rateHz}
+                          depth={fx.flanger.depth}
+                          delayMs={fx.flanger.delayMs}
+                          feedback={fx.flanger.feedback}
+                          accentColor={meta.accent}
+                          height={66}
+                          onChange={(rateHz, depth) =>
+                            commitFx((d) => {
+                              d.flanger.rateHz = rateHz;
+                              d.flanger.depth = depth;
+                            })
+                          }
+                        />
+                        <div className="grid grid-cols-5 gap-1 justify-items-center">
+                          <RotaryKnob
+                            label="Rate"
+                            value={fx.flanger.rateHz}
+                            min={0.05}
+                            max={6}
+                            defaultValue={0.42}
+                            size={30}
+                            accentColor={meta.accent}
+                            formatValue={(v) => `${v.toFixed(1)}Hz`}
+                            onChange={(v) => commitFx((d) => { d.flanger.rateHz = v; })}
+                          />
+                          <RotaryKnob
+                            label="Depth"
+                            value={fx.flanger.depth * 100}
+                            min={0}
+                            max={100}
+                            defaultValue={65}
+                            size={30}
+                            accentColor={meta.accent}
+                            formatValue={(v) => `${Math.round(v)}%`}
+                            onChange={(v) => commitFx((d) => { d.flanger.depth = v / 100; })}
+                          />
+                          <RotaryKnob
+                            label="Delay"
+                            value={fx.flanger.delayMs}
+                            min={0.4}
+                            max={8}
+                            defaultValue={2.2}
+                            size={30}
+                            accentColor={meta.accent}
+                            formatValue={(v) => `${v.toFixed(1)}ms`}
+                            onChange={(v) => commitFx((d) => { d.flanger.delayMs = v; })}
+                          />
+                          <RotaryKnob
+                            label="FB"
+                            value={fx.flanger.feedback * 100}
+                            min={-85}
+                            max={85}
+                            defaultValue={48}
+                            size={30}
+                            accentColor={meta.accent}
+                            formatValue={(v) => `${Math.round(v)}%`}
+                            onChange={(v) => commitFx((d) => { d.flanger.feedback = v / 100; })}
+                          />
+                          <RotaryKnob
+                            label="Mix"
+                            value={fx.flanger.mix * 100}
+                            min={0}
+                            max={100}
+                            defaultValue={48}
+                            size={30}
+                            accentColor={meta.accent}
+                            formatValue={(v) => `${Math.round(v)}%`}
+                            onChange={(v) => commitFx((d) => { d.flanger.mix = v / 100; })}
                           />
                         </div>
                       </>
@@ -1873,14 +2492,29 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             </button>
                           ))}
                         </div>
-                        <div className="grid grid-cols-3 gap-1 justify-items-center">
+                        <PhaserVisualizer
+                          enabled={!isBypassed}
+                          stages={fx.phaser.stages}
+                          centerHz={fx.phaser.centerHz}
+                          depth={fx.phaser.depth}
+                          feedback={fx.phaser.feedback}
+                          accentColor={meta.accent}
+                          height={58}
+                          onChange={(centerHz, depth) =>
+                            commitFx((d) => {
+                              d.phaser.centerHz = centerHz;
+                              d.phaser.depth = depth;
+                            })
+                          }
+                        />
+                        <div className="grid grid-cols-5 gap-1 justify-items-center">
                           <RotaryKnob
                             label="Rate"
                             value={fx.phaser.rateHz}
                             min={0.05}
                             max={6}
                             defaultValue={0.55}
-                            size={34}
+                            size={30}
                             accentColor={meta.accent}
                             formatValue={(v) => `${v.toFixed(1)}Hz`}
                             onChange={(v) => commitFx((d) => { d.phaser.rateHz = v; })}
@@ -1891,7 +2525,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={0}
                             max={100}
                             defaultValue={55}
-                            size={34}
+                            size={30}
                             accentColor={meta.accent}
                             formatValue={(v) => `${Math.round(v)}%`}
                             onChange={(v) => commitFx((d) => { d.phaser.depth = v / 100; })}
@@ -1903,17 +2537,17 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             max={3600}
                             defaultValue={950}
                             logarithmic
-                            size={34}
+                            size={30}
                             accentColor={meta.accent}
                             onChange={(v) => commitFx((d) => { d.phaser.centerHz = Math.round(v); })}
                           />
                           <RotaryKnob
-                            label="Feedback"
+                            label="FB"
                             value={fx.phaser.feedback * 100}
                             min={0}
                             max={85}
                             defaultValue={38}
-                            size={32}
+                            size={30}
                             accentColor={meta.accent}
                             formatValue={(v) => `${Math.round(v)}%`}
                             onChange={(v) => commitFx((d) => { d.phaser.feedback = v / 100; })}
@@ -1924,7 +2558,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={0}
                             max={100}
                             defaultValue={48}
-                            size={32}
+                            size={30}
                             accentColor={meta.accent}
                             formatValue={(v) => `${Math.round(v)}%`}
                             onChange={(v) => commitFx((d) => { d.phaser.mix = v / 100; })}
@@ -1933,17 +2567,112 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                       </>
                     )}
 
+                    {fxId === 'tremolo' && (
+                      <>
+                        <div className="flex items-center gap-1">
+                          <div className="flex-1 grid grid-cols-2 gap-0.5 bg-[#111317] p-0.5 rounded border border-[#2B303A]">
+                            {TREMOLO_MODES.map((m) => (
+                              <button
+                                key={m.id}
+                                type="button"
+                                onClick={() => commitFx((d) => { d.tremolo.mode = m.id; })}
+                                className={`h-4 rounded text-[9px] font-semibold ${
+                                  fx.tremolo.mode === m.id
+                                    ? 'bg-[#FACC15] text-[#111317]'
+                                    : 'text-[#8E96A4]'
+                                }`}
+                              >
+                                {m.label}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="flex items-center gap-0.5 bg-[#111317] p-0.5 rounded border border-[#2B303A]">
+                            {TREMOLO_SHAPES.map((s) => (
+                              <button
+                                key={s.id}
+                                type="button"
+                                onClick={() => commitFx((d) => { d.tremolo.shape = s.id; })}
+                                className={`h-4 px-1.5 rounded text-[9px] font-medium ${
+                                  fx.tremolo.shape === s.id
+                                    ? 'bg-[#2A313D] text-[#ECEEF2]'
+                                    : 'text-[#64748B]'
+                                }`}
+                              >
+                                {s.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <TremoloVisualizer
+                          enabled={!isBypassed}
+                          mode={fx.tremolo.mode}
+                          shape={fx.tremolo.shape}
+                          rateHz={fx.tremolo.rateHz}
+                          depth={fx.tremolo.depth}
+                          accentColor={meta.accent}
+                          height={60}
+                          onChange={(rateHz, depth) =>
+                            commitFx((d) => {
+                              d.tremolo.rateHz = rateHz;
+                              d.tremolo.depth = depth;
+                            })
+                          }
+                        />
+                        <div className="grid grid-cols-3 gap-2 justify-items-center">
+                          <RotaryKnob
+                            label="Rate"
+                            value={fx.tremolo.rateHz}
+                            min={0.2}
+                            max={16}
+                            defaultValue={3.2}
+                            size={34}
+                            accentColor={meta.accent}
+                            formatValue={(v) => `${v.toFixed(1)}Hz`}
+                            onChange={(v) => commitFx((d) => { d.tremolo.rateHz = v; })}
+                          />
+                          <RotaryKnob
+                            label="Depth"
+                            value={fx.tremolo.depth * 100}
+                            min={0}
+                            max={100}
+                            defaultValue={62}
+                            size={34}
+                            accentColor={meta.accent}
+                            formatValue={(v) => `${Math.round(v)}%`}
+                            onChange={(v) => commitFx((d) => { d.tremolo.depth = v / 100; })}
+                          />
+                          <RotaryKnob
+                            label="Mix"
+                            value={fx.tremolo.mix * 100}
+                            min={0}
+                            max={100}
+                            defaultValue={85}
+                            size={34}
+                            accentColor={meta.accent}
+                            formatValue={(v) => `${Math.round(v)}%`}
+                            onChange={(v) => commitFx((d) => { d.tremolo.mix = v / 100; })}
+                          />
+                        </div>
+                      </>
+                    )}
+
                     {fxId === 'reverb' && (
                       <>
-                        <svg viewBox="0 0 180 46" className="w-full h-12 rounded bg-[#111317] border border-[#2B303A]">
-                          {(() => {
-                            const tailX = 24 + (fx.reverb.decaySec / 6) * 145;
-                            const dampY = 10 + fx.reverb.damping * 24;
-                            const preX = Math.max(8, (fx.reverb.preDelayMs / 120) * 32);
-                            const d = `M ${preX.toFixed(1)},42 L ${(preX + 6).toFixed(1)},8 Q ${((preX + tailX) * 0.48).toFixed(1)},${dampY.toFixed(1)} ${tailX.toFixed(1)},42 Z`;
-                            return <path d={d} fill="rgba(168, 85, 247, 0.32)" stroke="#A855F7" strokeWidth={1.6} />;
-                          })()}
-                        </svg>
+                        <ReverbVisualizer
+                          enabled={!isBypassed}
+                          size={fx.reverb.size}
+                          decaySec={fx.reverb.decaySec}
+                          damping={fx.reverb.damping}
+                          preDelayMs={fx.reverb.preDelayMs}
+                          accentColor={meta.accent}
+                          height={60}
+                          onChange={(decaySec, size) =>
+                            commitFx((d) => {
+                              d.reverb.decaySec = decaySec;
+                              d.reverb.size = size;
+                            })
+                          }
+                        />
                         <div className="grid grid-cols-3 gap-1 justify-items-center">
                           <RotaryKnob
                             label="Size"
@@ -1951,7 +2680,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={10}
                             max={100}
                             defaultValue={56}
-                            size={34}
+                            size={32}
                             accentColor={meta.accent}
                             formatValue={(v) => `${Math.round(v)}%`}
                             onChange={(v) => commitFx((d) => { d.reverb.size = v / 100; })}
@@ -1962,7 +2691,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={0.2}
                             max={6}
                             defaultValue={2.1}
-                            size={34}
+                            size={32}
                             accentColor={meta.accent}
                             formatValue={(v) => `${v.toFixed(1)}s`}
                             onChange={(v) => commitFx((d) => { d.reverb.decaySec = v; })}
@@ -1973,7 +2702,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={0}
                             max={100}
                             defaultValue={42}
-                            size={34}
+                            size={32}
                             accentColor={meta.accent}
                             formatValue={(v) => `${Math.round(v)}%`}
                             onChange={(v) => commitFx((d) => { d.reverb.damping = v / 100; })}
@@ -1985,7 +2714,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             max={800}
                             defaultValue={140}
                             logarithmic
-                            size={32}
+                            size={30}
                             accentColor={meta.accent}
                             onChange={(v) => commitFx((d) => { d.reverb.lowCutHz = Math.round(v); })}
                           />
@@ -1995,7 +2724,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={0}
                             max={120}
                             defaultValue={18}
-                            size={32}
+                            size={30}
                             accentColor={meta.accent}
                             formatValue={(v) => `${Math.round(v)}ms`}
                             onChange={(v) => commitFx((d) => { d.reverb.preDelayMs = v; })}
@@ -2006,7 +2735,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={0}
                             max={100}
                             defaultValue={28}
-                            size={32}
+                            size={30}
                             accentColor={meta.accent}
                             formatValue={(v) => `${Math.round(v)}%`}
                             onChange={(v) => commitFx((d) => { d.reverb.mix = v / 100; })}
@@ -2021,7 +2750,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                           <select
                             value={fx.delay.tempo}
                             onChange={(e) => commitFx((d) => { d.delay.tempo = e.target.value as DompicLfoTempo; })}
-                            className="h-6 px-2 rounded bg-[#111317] border border-[#2B303A] text-[11px] font-mono text-[#ECEEF2]"
+                            className="h-5 px-2 rounded bg-[#111317] border border-[#2B303A] text-[10px] font-mono text-[#ECEEF2]"
                           >
                             {DELAY_TEMPOS.map((t) => (
                               <option key={t} value={t}>{t}</option>
@@ -2030,7 +2759,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                           <button
                             type="button"
                             onClick={() => commitFx((d) => { d.delay.pingPong = !d.delay.pingPong; })}
-                            className={`h-6 px-2.5 rounded text-[10px] font-semibold ${
+                            className={`h-5 px-2 rounded text-[10px] font-semibold ${
                               fx.delay.pingPong
                                 ? 'bg-[#34D399] text-[#111317]'
                                 : 'bg-[#111317] text-[#8E96A4]'
@@ -2039,6 +2768,21 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             Ping-Pong
                           </button>
                         </div>
+                        <DelayVisualizer
+                          enabled={!isBypassed}
+                          feedback={fx.delay.feedback}
+                          mix={fx.delay.mix}
+                          pingPong={fx.delay.pingPong}
+                          tempo={fx.delay.tempo}
+                          accentColor={meta.accent}
+                          height={58}
+                          onChange={(feedback, mix) =>
+                            commitFx((d) => {
+                              d.delay.feedback = feedback;
+                              d.delay.mix = mix;
+                            })
+                          }
+                        />
                         <div className="grid grid-cols-3 gap-2 justify-items-center">
                           <RotaryKnob
                             label="Feedback"
@@ -2046,7 +2790,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={0}
                             max={88}
                             defaultValue={36}
-                            size={38}
+                            size={34}
                             accentColor={meta.accent}
                             formatValue={(v) => `${Math.round(v)}%`}
                             onChange={(v) => commitFx((d) => { d.delay.feedback = v / 100; })}
@@ -2058,7 +2802,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             max={14000}
                             defaultValue={4600}
                             logarithmic
-                            size={38}
+                            size={34}
                             accentColor={meta.accent}
                             onChange={(v) => commitFx((d) => { d.delay.cutoffHz = Math.round(v); })}
                           />
@@ -2068,7 +2812,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={0}
                             max={100}
                             defaultValue={24}
-                            size={38}
+                            size={34}
                             accentColor={meta.accent}
                             formatValue={(v) => `${Math.round(v)}%`}
                             onChange={(v) => commitFx((d) => { d.delay.mix = v / 100; })}
@@ -2079,18 +2823,19 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
 
                     {fxId === 'width' && (
                       <>
-                        <div className="rounded bg-[#111317] border border-[#2B303A] px-2.5 py-2 flex flex-col justify-between h-14">
-                          <div className="flex items-center justify-between text-[10px] text-[#8E96A4]">
-                            <span>Stereo Field</span>
-                            <span className="font-mono text-[#60A5FA]">{Math.round(fx.width.widthPct)}%</span>
-                          </div>
-                          <div className="h-2 rounded-full bg-[#1E232D] flex items-center justify-center">
-                            <div
-                              className="h-full rounded-full bg-[#60A5FA] transition-all"
-                              style={{ width: `${Math.max(8, Math.min(100, fx.width.widthPct / 2))}%` }}
-                            />
-                          </div>
-                        </div>
+                        <WidthVisualizer
+                          enabled={!isBypassed}
+                          widthPct={fx.width.widthPct}
+                          bassMonoHz={fx.width.bassMonoHz}
+                          accentColor={meta.accent}
+                          height={72}
+                          onChange={(widthPct, bassMonoHz) =>
+                            commitFx((d) => {
+                              d.width.widthPct = widthPct;
+                              d.width.bassMonoHz = bassMonoHz;
+                            })
+                          }
+                        />
                         <div className="grid grid-cols-2 gap-2 justify-items-center">
                           <RotaryKnob
                             label="Width"
@@ -2098,7 +2843,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={0}
                             max={200}
                             defaultValue={120}
-                            size={40}
+                            size={38}
                             accentColor={meta.accent}
                             formatValue={(v) => `${Math.round(v)}%`}
                             onChange={(v) => commitFx((d) => { d.width.widthPct = v; })}
@@ -2109,7 +2854,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={20}
                             max={300}
                             defaultValue={110}
-                            size={40}
+                            size={38}
                             accentColor={meta.accent}
                             formatValue={(v) => `${Math.round(v)}Hz`}
                             onChange={(v) => commitFx((d) => { d.width.bassMonoHz = Math.round(v); })}
@@ -2136,6 +2881,20 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             </button>
                           ))}
                         </div>
+                        <FilterVisualizer
+                          enabled={!isBypassed}
+                          mode={fx.filter.mode}
+                          cutoffHz={fx.filter.cutoffHz}
+                          q={fx.filter.q}
+                          accentColor={meta.accent}
+                          height={58}
+                          onChange={(cutoffHz, q) =>
+                            commitFx((d) => {
+                              d.filter.cutoffHz = cutoffHz;
+                              d.filter.q = q;
+                            })
+                          }
+                        />
                         <div className="grid grid-cols-3 gap-2 justify-items-center">
                           <RotaryKnob
                             label="Cutoff"
@@ -2144,7 +2903,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             max={18000}
                             defaultValue={8500}
                             logarithmic
-                            size={38}
+                            size={34}
                             accentColor={meta.accent}
                             onChange={(v) => commitFx((d) => { d.filter.cutoffHz = Math.round(v); })}
                           />
@@ -2154,7 +2913,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={0.4}
                             max={12}
                             defaultValue={1.1}
-                            size={38}
+                            size={34}
                             accentColor={meta.accent}
                             onChange={(v) => commitFx((d) => { d.filter.q = v; })}
                           />
@@ -2164,7 +2923,7 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
                             min={0}
                             max={100}
                             defaultValue={100}
-                            size={38}
+                            size={34}
                             accentColor={meta.accent}
                             formatValue={(v) => `${Math.round(v)}%`}
                             onChange={(v) => commitFx((d) => { d.filter.mix = v / 100; })}

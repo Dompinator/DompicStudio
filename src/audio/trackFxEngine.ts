@@ -7,13 +7,19 @@ import {
 import {
   TrackFxId,
   TrackFxParams,
+  getDompicMultiAmpPreset,
   normalizeTrackFxParams,
 } from '../types/trackFx';
 import {
   DownsamplerHandle,
+  NoiseGateHandle,
   createDownsamplerStage,
+  createNoiseGateStage,
+  getAmpDistortionCurve,
   getDistortionCurve,
+  getExciterCurve,
   getGlueSaturationCurve,
+  getTapeSaturationCurve,
   getUpwardPushCurve,
 } from './dspHelpers';
 
@@ -181,6 +187,20 @@ export class TrackFxBus {
   private readonly distWet: GainNode;
   private lastDistSig = '';
 
+  // 6b. DompicMultiAmp (Pre-Tight HP -> Tube/Modern WaveShaper -> 3-Band Tone Stack + Presence -> Cab LP -> Output)
+  private readonly ampTightHp: BiquadFilterNode;
+  private readonly ampPreGain: GainNode;
+  private readonly ampShaper: WaveShaperNode;
+  private readonly ampBass: BiquadFilterNode;
+  private readonly ampMid: BiquadFilterNode;
+  private readonly ampTreble: BiquadFilterNode;
+  private readonly ampPresence: BiquadFilterNode;
+  private readonly ampCabLp: BiquadFilterNode;
+  private readonly ampOutGain: GainNode;
+  private readonly ampDry: GainNode;
+  private readonly ampWet: GainNode;
+  private lastAmpSig = '';
+
   // 7. Chorus
   private readonly chorusDelayL: DelayNode;
   private readonly chorusDelayR: DelayNode;
@@ -239,6 +259,47 @@ export class TrackFxBus {
   private readonly toneFilter: BiquadFilterNode;
   private readonly filterDry: GainNode;
   private readonly filterWet: GainNode;
+
+  // 13. Tape Saturator
+  private readonly satWarmShelf: BiquadFilterNode;
+  private readonly satShaper: WaveShaperNode;
+  private readonly satToneLP: BiquadFilterNode;
+  private readonly satDry: GainNode;
+  private readonly satWet: GainNode;
+  private lastSatSig = '';
+
+  // 14. Harmonic Exciter
+  private readonly excHP: BiquadFilterNode;
+  private readonly excShaper: WaveShaperNode;
+  private readonly excAirShelf: BiquadFilterNode;
+  private readonly excDry: GainNode;
+  private readonly excWet: GainNode;
+  private lastExcBucket = -1;
+
+  // 15. Jet Flanger
+  private readonly flangeDelayL: DelayNode;
+  private readonly flangeDelayR: DelayNode;
+  private readonly flangeLfo: OscillatorNode;
+  private readonly flangeLfoGainL: GainNode;
+  private readonly flangeLfoGainR: GainNode;
+  private readonly flangeFbL: GainNode;
+  private readonly flangeFbR: GainNode;
+  private readonly flangeDry: GainNode;
+  private readonly flangeWet: GainNode;
+
+  // 16. Tremolo / Auto-Pan
+  private readonly tremGainL: GainNode;
+  private readonly tremGainR: GainNode;
+  private readonly tremLfo: OscillatorNode;
+  private readonly tremLfoGainL: GainNode;
+  private readonly tremLfoGainR: GainNode;
+  private readonly tremDry: GainNode;
+  private readonly tremWet: GainNode;
+
+  // 17. Noise Gate
+  private readonly gateHandle: NoiseGateHandle;
+  private readonly gateDry: GainNode;
+  private readonly gateWet: GainNode;
 
   private lastChainSig = '';
 
@@ -469,6 +530,48 @@ export class TrackFxBus {
     this.distDry.connect(distSum);
     this.distWet.connect(distSum);
 
+    // 6b. DompicMultiAmp Stage
+    const ampIn = ctx.createGain();
+    const ampSum = ctx.createGain();
+    this.ampTightHp = ctx.createBiquadFilter();
+    this.ampTightHp.type = 'highpass';
+    this.ampTightHp.Q.value = 0.707;
+    this.ampPreGain = ctx.createGain();
+    this.ampShaper = ctx.createWaveShaper();
+    this.ampShaper.oversample = '2x';
+    this.ampBass = ctx.createBiquadFilter();
+    this.ampBass.type = 'lowshelf';
+    this.ampBass.frequency.value = 140;
+    this.ampMid = ctx.createBiquadFilter();
+    this.ampMid.type = 'peaking';
+    this.ampMid.Q.value = 1.05;
+    this.ampTreble = ctx.createBiquadFilter();
+    this.ampTreble.type = 'highshelf';
+    this.ampTreble.frequency.value = 2800;
+    this.ampPresence = ctx.createBiquadFilter();
+    this.ampPresence.type = 'peaking';
+    this.ampPresence.frequency.value = 4600;
+    this.ampPresence.Q.value = 0.9;
+    this.ampCabLp = ctx.createBiquadFilter();
+    this.ampCabLp.type = 'lowpass';
+    this.ampOutGain = ctx.createGain();
+    this.ampDry = ctx.createGain();
+    this.ampWet = ctx.createGain();
+
+    ampIn.connect(this.ampDry);
+    ampIn.connect(this.ampTightHp);
+    this.ampTightHp.connect(this.ampPreGain);
+    this.ampPreGain.connect(this.ampShaper);
+    this.ampShaper.connect(this.ampBass);
+    this.ampBass.connect(this.ampMid);
+    this.ampMid.connect(this.ampTreble);
+    this.ampTreble.connect(this.ampPresence);
+    this.ampPresence.connect(this.ampCabLp);
+    this.ampCabLp.connect(this.ampOutGain);
+    this.ampOutGain.connect(this.ampWet);
+    this.ampDry.connect(ampSum);
+    this.ampWet.connect(ampSum);
+
     // 7. Chorus Stage (2 or 4 voices)
     const chorusIn = ctx.createGain();
     const chorusSum = ctx.createGain();
@@ -670,6 +773,124 @@ export class TrackFxBus {
     this.filterDry.connect(filterSum);
     this.filterWet.connect(filterSum);
 
+    // 13. Tape Saturator Stage
+    const satIn = ctx.createGain();
+    const satSum = ctx.createGain();
+    this.satWarmShelf = ctx.createBiquadFilter();
+    this.satWarmShelf.type = 'lowshelf';
+    this.satWarmShelf.frequency.value = 220;
+    this.satShaper = ctx.createWaveShaper();
+    this.satShaper.oversample = '2x';
+    this.satToneLP = ctx.createBiquadFilter();
+    this.satToneLP.type = 'lowpass';
+    this.satToneLP.Q.value = 0.65;
+    this.satDry = ctx.createGain();
+    this.satWet = ctx.createGain();
+    satIn.connect(this.satDry);
+    satIn.connect(this.satWarmShelf);
+    this.satWarmShelf.connect(this.satShaper);
+    this.satShaper.connect(this.satToneLP);
+    this.satToneLP.connect(this.satWet);
+    this.satDry.connect(satSum);
+    this.satWet.connect(satSum);
+
+    // 14. Harmonic Exciter Stage
+    const excIn = ctx.createGain();
+    const excSum = ctx.createGain();
+    this.excHP = ctx.createBiquadFilter();
+    this.excHP.type = 'highpass';
+    this.excHP.Q.value = 0.707;
+    this.excShaper = ctx.createWaveShaper();
+    this.excShaper.oversample = '2x';
+    this.excAirShelf = ctx.createBiquadFilter();
+    this.excAirShelf.type = 'highshelf';
+    this.excAirShelf.frequency.value = 9000;
+    this.excDry = ctx.createGain();
+    this.excWet = ctx.createGain();
+    excIn.connect(this.excDry);
+    excIn.connect(this.excHP);
+    this.excHP.connect(this.excShaper);
+    this.excShaper.connect(this.excAirShelf);
+    this.excAirShelf.connect(this.excWet);
+    this.excDry.connect(excSum);
+    this.excWet.connect(excSum);
+
+    // 15. Jet Flanger Stage
+    const flangeIn = ctx.createGain();
+    const flangeSum = ctx.createGain();
+    const flangeSplitter = ctx.createChannelSplitter(2);
+    const flangeMerger = ctx.createChannelMerger(2);
+    this.flangeDelayL = ctx.createDelay(0.05);
+    this.flangeDelayR = ctx.createDelay(0.05);
+    this.flangeFbL = ctx.createGain();
+    this.flangeFbR = ctx.createGain();
+    this.flangeDry = ctx.createGain();
+    this.flangeWet = ctx.createGain();
+    this.flangeLfo = ctx.createOscillator();
+    this.flangeLfo.type = 'sine';
+    this.flangeLfoGainL = ctx.createGain();
+    this.flangeLfoGainR = ctx.createGain();
+    this.flangeLfo.connect(this.flangeLfoGainL);
+    this.flangeLfo.connect(this.flangeLfoGainR);
+    this.flangeLfoGainL.connect(this.flangeDelayL.delayTime);
+    this.flangeLfoGainR.connect(this.flangeDelayR.delayTime);
+    this.flangeLfo.start();
+
+    flangeIn.connect(this.flangeDry);
+    flangeIn.connect(flangeSplitter);
+    flangeSplitter.connect(this.flangeDelayL, 0);
+    flangeSplitter.connect(this.flangeDelayR, 1);
+    this.flangeDelayL.connect(this.flangeFbL);
+    this.flangeFbL.connect(this.flangeDelayL);
+    this.flangeDelayR.connect(this.flangeFbR);
+    this.flangeFbR.connect(this.flangeDelayR);
+    this.flangeDelayL.connect(flangeMerger, 0, 0);
+    this.flangeDelayR.connect(flangeMerger, 0, 1);
+    flangeMerger.connect(this.flangeWet);
+    this.flangeDry.connect(flangeSum);
+    this.flangeWet.connect(flangeSum);
+
+    // 16. Tremolo / Auto-Pan Stage
+    const tremIn = ctx.createGain();
+    const tremSum = ctx.createGain();
+    const tremSplitter = ctx.createChannelSplitter(2);
+    const tremMerger = ctx.createChannelMerger(2);
+    this.tremGainL = ctx.createGain();
+    this.tremGainR = ctx.createGain();
+    this.tremDry = ctx.createGain();
+    this.tremWet = ctx.createGain();
+    this.tremLfo = ctx.createOscillator();
+    this.tremLfo.type = 'sine';
+    this.tremLfoGainL = ctx.createGain();
+    this.tremLfoGainR = ctx.createGain();
+    this.tremLfo.connect(this.tremLfoGainL);
+    this.tremLfo.connect(this.tremLfoGainR);
+    this.tremLfoGainL.connect(this.tremGainL.gain);
+    this.tremLfoGainR.connect(this.tremGainR.gain);
+    this.tremLfo.start();
+
+    tremIn.connect(this.tremDry);
+    tremIn.connect(tremSplitter);
+    tremSplitter.connect(this.tremGainL, 0);
+    tremSplitter.connect(this.tremGainR, 1);
+    this.tremGainL.connect(tremMerger, 0, 0);
+    this.tremGainR.connect(tremMerger, 0, 1);
+    tremMerger.connect(this.tremWet);
+    this.tremDry.connect(tremSum);
+    this.tremWet.connect(tremSum);
+
+    // 17. Noise Gate Stage
+    const gateIn = ctx.createGain();
+    const gateSum = ctx.createGain();
+    this.gateHandle = createNoiseGateStage(ctx);
+    this.gateDry = ctx.createGain();
+    this.gateWet = ctx.createGain();
+    gateIn.connect(this.gateDry);
+    gateIn.connect(this.gateHandle.input);
+    this.gateHandle.output.connect(this.gateWet);
+    this.gateDry.connect(gateSum);
+    this.gateWet.connect(gateSum);
+
     this.stages = {
       eq: { input: eqIn, output: eqSum },
       ott: { input: ottIn, output: ottSum },
@@ -677,12 +898,18 @@ export class TrackFxBus {
       limiter: { input: limIn, output: limSum },
       deesser: { input: deEssIn, output: deEssSum },
       distortion: { input: distIn, output: distSum },
+      multiamp: { input: ampIn, output: ampSum },
+      saturator: { input: satIn, output: satSum },
+      exciter: { input: excIn, output: excSum },
       chorus: { input: chorusIn, output: chorusSum },
+      flanger: { input: flangeIn, output: flangeSum },
       phaser: { input: phaserIn, output: phaserSum },
+      tremolo: { input: tremIn, output: tremSum },
       reverb: { input: revIn, output: revSum },
       delay: { input: delayIn, output: delaySum },
       width: { input: widthIn, output: widthSum },
       filter: { input: filterIn, output: filterSum },
+      gate: { input: gateIn, output: gateSum },
     };
 
     if (typeof (ctx as AudioContext).destination !== 'undefined' && typeof ctx.createAnalyser === 'function') {
@@ -884,6 +1111,28 @@ export class TrackFxBus {
     }
     setVal(this.distTone.frequency, Math.max(350, Math.min(18000, fx.distortion.toneHz)));
 
+    // 6b. DompicMultiAmp
+    const ampActive = fx.chain.includes('multiamp') && !fx.bypassed.multiamp;
+    const ampMix = ampActive ? Math.max(0, Math.min(1, fx.multiamp.mix)) : 0;
+    const ampSpec = getDompicMultiAmpPreset(fx.multiamp.preset);
+    setVal(this.ampWet.gain, ampMix);
+    setVal(this.ampDry.gain, 1 - ampMix);
+    setVal(this.ampTightHp.frequency, ampSpec.hpHz);
+    setVal(this.ampPreGain.gain, 0.72 + fx.multiamp.gain * 0.95);
+    const ampSig = `${ampSpec.character}:${Math.round(fx.multiamp.gain * 40)}`;
+    if (ampSig !== this.lastAmpSig) {
+      this.lastAmpSig = ampSig;
+      this.ampShaper.curve = getAmpDistortionCurve(ampSpec.character, fx.multiamp.gain);
+    }
+    setVal(this.ampBass.gain, Math.max(-12, Math.min(12, fx.multiamp.bassDb)));
+    setVal(this.ampMid.frequency, ampSpec.midFreqHz);
+    setVal(this.ampMid.gain, Math.max(-12, Math.min(12, fx.multiamp.midDb)));
+    setVal(this.ampTreble.gain, Math.max(-12, Math.min(12, fx.multiamp.trebleDb)));
+    setVal(this.ampPresence.gain, Math.max(-12, Math.min(12, fx.multiamp.presenceDb)));
+    setVal(this.ampCabLp.frequency, Math.max(1800, Math.min(11000, fx.multiamp.cabHz)));
+    setVal(this.ampCabLp.Q, ampSpec.cabQ);
+    setVal(this.ampOutGain.gain, dbToGain(Math.max(-12, Math.min(12, fx.multiamp.outputDb))));
+
     // 7. Chorus
     const chorusActive = fx.chain.includes('chorus') && !fx.bypassed.chorus;
     const chorusMix = chorusActive ? Math.max(0, Math.min(1, fx.chorus.mix)) : 0;
@@ -982,6 +1231,77 @@ export class TrackFxBus {
     }
     setVal(this.toneFilter.frequency, Math.max(40, Math.min(18000, fx.filter.cutoffHz)));
     setVal(this.toneFilter.Q, Math.max(0.4, Math.min(12, fx.filter.q)));
+
+    // 13. Tape Saturator
+    const satActive = fx.chain.includes('saturator') && !fx.bypassed.saturator;
+    const satMix = satActive ? Math.max(0, Math.min(1, fx.saturator.mix)) : 0;
+    setVal(this.satWet.gain, satMix);
+    setVal(this.satDry.gain, 1 - satMix);
+    setVal(this.satWarmShelf.gain, Math.max(-6, Math.min(6, fx.saturator.warmthDb)));
+    setVal(this.satToneLP.frequency, Math.max(1500, Math.min(18000, fx.saturator.toneHz)));
+    const satSig = `${Math.round(fx.saturator.drive * 30)}:${Math.round(fx.saturator.bias * 20)}`;
+    if (satSig !== this.lastSatSig) {
+      this.lastSatSig = satSig;
+      this.satShaper.curve = getTapeSaturationCurve(fx.saturator.drive, fx.saturator.bias);
+    }
+
+    // 14. Harmonic Exciter
+    const excActive = fx.chain.includes('exciter') && !fx.bypassed.exciter;
+    const excMix = excActive ? Math.max(0, Math.min(1, fx.exciter.mix)) : 0;
+    setVal(this.excDry.gain, 1);
+    setVal(this.excWet.gain, excMix * 0.72);
+    setVal(this.excHP.frequency, Math.max(1500, Math.min(10000, fx.exciter.freqHz)));
+    setVal(this.excAirShelf.gain, Math.max(0, Math.min(12, fx.exciter.airDb)));
+    const excBucket = Math.round(Math.max(0, Math.min(1, fx.exciter.drive)) * 30);
+    if (excBucket !== this.lastExcBucket) {
+      this.lastExcBucket = excBucket;
+      this.excShaper.curve = getExciterCurve(fx.exciter.drive);
+    }
+
+    // 15. Jet Flanger
+    const flangeActive = fx.chain.includes('flanger') && !fx.bypassed.flanger;
+    const flangeMix = flangeActive ? Math.max(0, Math.min(1, fx.flanger.mix)) : 0;
+    setVal(this.flangeWet.gain, flangeMix);
+    setVal(this.flangeDry.gain, 1 - flangeMix * 0.45);
+    setVal(this.flangeLfo.frequency, Math.max(0.05, Math.min(8, fx.flanger.rateHz)));
+    const fDelaySec = Math.max(0.0004, Math.min(0.01, fx.flanger.delayMs / 1000));
+    const fModAmp = fDelaySec * 0.72 * Math.max(0, Math.min(1, fx.flanger.depth));
+    setVal(this.flangeDelayL.delayTime, fDelaySec);
+    setVal(this.flangeDelayR.delayTime, fDelaySec * 1.12);
+    setVal(this.flangeLfoGainL.gain, fModAmp);
+    setVal(this.flangeLfoGainR.gain, -fModAmp * 0.9);
+    const fFb = Math.max(-0.85, Math.min(0.85, fx.flanger.feedback));
+    setVal(this.flangeFbL.gain, fFb);
+    setVal(this.flangeFbR.gain, fFb);
+
+    // 16. Tremolo / Auto-Pan
+    const tremActive = fx.chain.includes('tremolo') && !fx.bypassed.tremolo;
+    const tremMix = tremActive ? Math.max(0, Math.min(1, fx.tremolo.mix)) : 0;
+    setVal(this.tremWet.gain, tremMix);
+    setVal(this.tremDry.gain, 1 - tremMix);
+    if (this.tremLfo.type !== fx.tremolo.shape) {
+      this.tremLfo.type = fx.tremolo.shape;
+    }
+    setVal(this.tremLfo.frequency, Math.max(0.2, Math.min(16, fx.tremolo.rateHz)));
+    const tModAmp = 0.46 * Math.max(0, Math.min(1, fx.tremolo.depth));
+    setVal(this.tremGainL.gain, 1 - tModAmp);
+    setVal(this.tremGainR.gain, 1 - tModAmp);
+    setVal(this.tremLfoGainL.gain, tModAmp);
+    setVal(this.tremLfoGainR.gain, fx.tremolo.mode === 'autopan' ? -tModAmp : tModAmp);
+
+    // 17. Noise Gate
+    const gateActive = fx.chain.includes('gate') && !fx.bypassed.gate;
+    const gateMix = gateActive ? Math.max(0, Math.min(1, fx.gate.mix)) : 0;
+    setVal(this.gateWet.gain, gateMix);
+    setVal(this.gateDry.gain, 1 - gateMix);
+    this.gateHandle.setParams({
+      enabled: gateActive,
+      thresholdDb: fx.gate.thresholdDb,
+      attackMs: fx.gate.attackMs,
+      holdMs: fx.gate.holdMs,
+      releaseMs: fx.gate.releaseMs,
+      rangeDb: fx.gate.rangeDb,
+    });
   }
 
   getCompressorTelemetry(): CompressorTelemetry {
@@ -1000,6 +1320,8 @@ export class TrackFxBus {
     try {
       this.chorusLfo.stop();
       this.phaserLfo.stop();
+      this.flangeLfo.stop();
+      this.tremLfo.stop();
     } catch {
       // Ignore already stopped oscillators
     }

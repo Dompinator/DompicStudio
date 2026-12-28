@@ -17,6 +17,7 @@ import {
 import { midiToFrequency } from '../utils/music';
 import { getDecodedAudioBuffer, preloadAudioAssetForContext } from './audioStore';
 import { getAutoTunedBuffer } from './autoTune';
+import { getTimeStretchedBuffer } from './timeStretch';
 import { dompicModRuntime } from './dompicModRuntime';
 import { DompicWaveFxBus, spawnDompicWaveVoice } from './dompicWaveEngine';
 import { spawnInstrumentVoice } from './instruments';
@@ -1051,7 +1052,11 @@ class StudioAudioEngine {
     const ctx = this.ensureContext();
     const expectedGen = this.playbackGeneration;
     const targetNode = this.getOrUpdateTrackFxBus(track).input;
-    const speed = Math.max(0.25, Math.min(4, clip.playbackRate ?? 1));
+    const speed =
+      clip.bpmSync && clip.sourceBpm
+        ? Math.max(0.25, Math.min(4, this.currentBpm / clip.sourceBpm))
+        : Math.max(0.25, Math.min(4, clip.playbackRate ?? 1));
+    const preservePitch = Boolean(clip.preservePitch ?? clip.bpmSync) && Math.abs(speed - 1) >= 0.005;
     const transposeSemis = Math.max(-24, Math.min(24, clip.transposeSemis ?? 0));
     const clipGainLin = Math.pow(10, Math.max(-24, Math.min(12, clip.gainDb ?? 0)) / 20);
     const secPerBeat = 60 / Math.max(40, this.currentBpm);
@@ -1074,13 +1079,32 @@ class StudioAudioEngine {
       const maxPlayDurSec = Math.min(playDurationSec - lateSec, maxSourceRemaining / speed);
       if (maxPlayDurSec <= 0.01) return;
 
-      const processedBuffer =
+      const autoTuneActive = Boolean(
         track.autoTune?.enabled && track.autoTune.root !== null && track.autoTune.scaleId !== null
-          ? getAutoTunedBuffer(buffer, clip.audioAssetId, track.autoTune, ctx)
-          : buffer;
+      );
+      const autoTunedBuffer = autoTuneActive
+        ? getAutoTunedBuffer(buffer, clip.audioAssetId, track.autoTune!, ctx)
+        : buffer;
+      const autoTuneSig = autoTuneActive
+        ? `at:${track.autoTune!.root}:${track.autoTune!.scaleId}:${Math.round(track.autoTune!.retuneSpeed * 100)}`
+        : 'raw';
+      const processedBuffer = preservePitch
+        ? getTimeStretchedBuffer(autoTunedBuffer, clip.audioAssetId, speed, ctx, autoTuneSig)
+        : autoTunedBuffer;
+
+      let mappedOffset = safeOffset;
+      let stretchedPlayDur = maxPlayDurSec * speed;
+      let effectiveFadeDurSec = maxPlayDurSec;
+      if (preservePitch) {
+        mappedOffset = Math.max(0, Math.min(processedBuffer.duration - 0.01, safeOffset / speed));
+        stretchedPlayDur = Math.min(maxPlayDurSec, Math.max(0, processedBuffer.duration - mappedOffset));
+        if (stretchedPlayDur <= 0.01) return;
+        effectiveFadeDurSec = stretchedPlayDur;
+      }
+
       const src = ctx.createBufferSource();
       src.buffer = processedBuffer;
-      src.playbackRate.value = speed;
+      src.playbackRate.value = preservePitch ? 1 : speed;
       if (transposeSemis !== 0) {
         src.detune.value = transposeSemis * 100;
       }
@@ -1090,7 +1114,7 @@ class StudioAudioEngine {
         const steps = 64;
         const curve = new Float32Array(steps);
         for (let i = 0; i < steps; i++) {
-          const t = seekIntoClipTimelineSec + (i / (steps - 1)) * maxPlayDurSec;
+          const t = seekIntoClipTimelineSec + (i / (steps - 1)) * effectiveFadeDurSec;
           let f = 1;
           if (fadeInSec > 0.005 && t < fadeInSec) {
             f *= evaluateAudioFadeGain(t / fadeInSec, fadeInCurve);
@@ -1101,7 +1125,7 @@ class StudioAudioEngine {
           curve[i] = clipGainLin * Math.max(0, Math.min(1, f));
         }
         try {
-          gain.gain.setValueCurveAtTime(curve, safeStart, maxPlayDurSec);
+          gain.gain.setValueCurveAtTime(curve, safeStart, effectiveFadeDurSec);
         } catch {
           gain.gain.setValueAtTime(clipGainLin, safeStart);
         }
@@ -1123,7 +1147,7 @@ class StudioAudioEngine {
         }
       };
 
-      src.start(safeStart, safeOffset, maxPlayDurSec * speed);
+      src.start(safeStart, mappedOffset, stretchedPlayDur);
     });
   }
 

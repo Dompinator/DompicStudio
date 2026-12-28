@@ -80,9 +80,14 @@ export function getTrackDompicDrumsParams(track: Track): DompicDrumsParams {
 
 export type InstrumentCategoryId =
   | 'piano'
+  | 'organ'
+  | 'guitars'
+  | 'ebass'
   | 'pads'
+  | 'voice'
   | 'winds'
   | 'strings'
+  | 'plucks'
   | 'synths'
   | 'basses';
 
@@ -92,10 +97,32 @@ export type PianoPresetId =
   | 'rhodes'
   | 'bright'
   | 'electric'
+  | 'key-accordion'
+  | 'key-harpsichord'
+  | 'key-dark'
+  | 'organ-house'
+  | 'organ-rock'
+  | 'organ-classical'
+  | 'str-pluck'
+  | 'gtr-nylon'
+  | 'gtr-clean'
+  | 'gtr-jazz'
+  | 'gtr-muted'
+  | 'gtr-overdrive'
+  | 'gtr-lead'
+  | 'ebass-slap'
+  | 'ebass-pop'
+  | 'ebass-finger'
+  | 'ebass-pick'
+  | 'ebass-fretless'
   | 'pad-warm'
   | 'pad-shimmer'
   | 'pad-glass'
   | 'pad-dark'
+  | 'voice-oohs'
+  | 'voice-halo'
+  | 'voice-synth'
+  | 'voice-solo'
   | 'wind-flute'
   | 'wind-pan'
   | 'wind-clarinet'
@@ -103,9 +130,13 @@ export type PianoPresetId =
   | 'wind-trumpet'
   | 'str-ensemble'
   | 'str-violin'
-  | 'str-pluck'
   | 'str-harp'
   | 'str-bell'
+  | 'pluck-koto'
+  | 'pluck-pizz'
+  | 'pluck-kalimba'
+  | 'pluck-future'
+  | 'pluck-fm'
   | 'synth-supersaw'
   | 'synth-square'
   | 'synth-sine'
@@ -115,7 +146,8 @@ export type PianoPresetId =
   | 'bass-organ'
   | 'bass-upright'
   | 'bass-808'
-  | 'bass-acid';
+  | 'bass-acid'
+  | 'bass-drive';
 
 export interface InstrumentPresetMeta {
   id: PianoPresetId;
@@ -140,6 +172,42 @@ export const INSTRUMENT_CATEGORIES: InstrumentCategoryMeta[] = [
       { id: 'rhodes', label: 'Warm Rhodes', category: 'piano', detail: 'Electric tine with magnetic bark' },
       { id: 'bright', label: 'Concert Bright', category: 'piano', detail: 'Crisp studio steel strings' },
       { id: 'electric', label: 'DX FM Bell Keys', category: 'piano', detail: 'Layered 80s electric piano' },
+      { id: 'key-accordion', label: 'Accordion', category: 'piano', detail: 'Bellows musette free-reed keyboard' },
+      { id: 'key-harpsichord', label: 'Harpsichord', category: 'piano', detail: 'Quill-plucked baroque steel strings' },
+      { id: 'key-dark', label: 'Dark Keys', category: 'piano', detail: 'Moody felt-damped analog keys' },
+    ],
+  },
+  {
+    id: 'organ',
+    label: 'Organ',
+    items: [
+      { id: 'organ-house', label: 'House Organ', category: 'organ', detail: 'Punchy percussive 90s M1 drawbar organ' },
+      { id: 'organ-rock', label: 'Organ Rock', category: 'organ', detail: 'Overdriven Hammond B3 rotary rock organ' },
+      { id: 'organ-classical', label: 'Classical Organ', category: 'organ', detail: 'Majestic cathedral pipe church organ' },
+    ],
+  },
+  {
+    id: 'guitars',
+    label: 'Guitars',
+    items: [
+      { id: 'str-pluck', label: 'Acoustic Guitar', category: 'guitars', detail: 'Physical plucked steel-string wood body' },
+      { id: 'gtr-nylon', label: 'Classical Nylon', category: 'guitars', detail: 'Warm fingerpicked Spanish nylon guitar' },
+      { id: 'gtr-clean', label: 'Clean Strat', category: 'guitars', detail: 'Crisp glassy single-coil electric guitar' },
+      { id: 'gtr-jazz', label: 'Jazz Hollowbody', category: 'guitars', detail: 'Warm rounded neck-pickup archtop tone' },
+      { id: 'gtr-muted', label: 'Muted Funk Guitar', category: 'guitars', detail: 'Tight palm-muted percussive chord plucks' },
+      { id: 'gtr-overdrive', label: 'Overdriven Guitar', category: 'guitars', detail: 'Warm cranked tube crunch rhythm guitar' },
+      { id: 'gtr-lead', label: 'Axe Lead Guitar', category: 'guitars', detail: 'Searing high-gain distortion solo lead' },
+    ],
+  },
+  {
+    id: 'ebass',
+    label: 'Electric Bass',
+    items: [
+      { id: 'ebass-slap', label: 'Slap Bass', category: 'ebass', detail: 'Punchy thumb-slapped funk electric bass' },
+      { id: 'ebass-pop', label: 'Funk Pop Slap', category: 'ebass', detail: 'Bright snapped & popped funk bass' },
+      { id: 'ebass-finger', label: 'Finger Electric Bass', category: 'ebass', detail: 'Warm fingerstyle P/J electric bass' },
+      { id: 'ebass-pick', label: 'Pick Rock Bass', category: 'ebass', detail: 'Tight plectrum-picked rock bass attack' },
+      { id: 'ebass-fretless', label: 'Fretless Bass', category: 'ebass', detail: 'Smooth singing fretless mwah tone' },
     ],
   },
   {
@@ -147,9 +215,19 @@ export const INSTRUMENT_CATEGORIES: InstrumentCategoryMeta[] = [
     label: 'Pads',
     items: [
       { id: 'pad-warm', label: 'Warm Analog Pad', category: 'pads', detail: 'Lush detuned stereo swell' },
-      { id: 'pad-shimmer', label: 'Shimmer Choir', category: 'pads', detail: 'Airy vocal formant choir' },
       { id: 'pad-glass', label: 'Glass Cloud', category: 'pads', detail: 'Ethereal crystalline drift' },
       { id: 'pad-dark', label: 'Midnight Sub Pad', category: 'pads', detail: 'Deep moody low-end wash' },
+    ],
+  },
+  {
+    id: 'voice',
+    label: 'Voice',
+    items: [
+      { id: 'pad-shimmer', label: 'Shimmer Choir', category: 'voice', detail: 'Lush mixed studio choir Aahs' },
+      { id: 'voice-oohs', label: 'Velvet Choir Oohs', category: 'voice', detail: 'Warm breathy ensemble vocal Oohs' },
+      { id: 'voice-halo', label: 'Cathedral Halo', category: 'voice', detail: 'Ethereal layered cathedral vocal choir' },
+      { id: 'voice-synth', label: 'Chamber Vox', category: 'voice', detail: 'Textured resonant vocal chorus' },
+      { id: 'voice-solo', label: 'Ethereal Solo Vox', category: 'voice', detail: 'Expressive solo vocal lead' },
     ],
   },
   {
@@ -169,9 +247,19 @@ export const INSTRUMENT_CATEGORIES: InstrumentCategoryMeta[] = [
     items: [
       { id: 'str-ensemble', label: 'String Ensemble', category: 'strings', detail: 'Bowed acoustic orchestral section' },
       { id: 'str-violin', label: 'Solo Violin', category: 'strings', detail: 'Expressive bowed rosin & wood' },
-      { id: 'str-pluck', label: 'Acoustic Guitar', category: 'strings', detail: 'Physical plucked wood body' },
       { id: 'str-harp', label: 'Concert Harp', category: 'strings', detail: 'Warm fingerpicked orchestral strings' },
       { id: 'str-bell', label: 'Celesta / Bell', category: 'strings', detail: 'Felt-struck steel bar & chamber' },
+    ],
+  },
+  {
+    id: 'plucks',
+    label: 'Plucks',
+    items: [
+      { id: 'pluck-koto', label: 'Concert Koto', category: 'plucks', detail: 'Real plucked Japanese silk-string harp' },
+      { id: 'pluck-pizz', label: 'Pizzicato Strings', category: 'plucks', detail: 'Real finger-plucked orchestral strings' },
+      { id: 'pluck-kalimba', label: 'Warm Kalimba', category: 'plucks', detail: 'Real African wooden thumb piano tines' },
+      { id: 'pluck-future', label: 'Future Supersaw Pluck', category: 'plucks', detail: 'DompicWAVE detuned saw & filter snap' },
+      { id: 'pluck-fm', label: 'FM Glass Pluck', category: 'plucks', detail: 'DompicWAVE crystalline FM bell transient' },
     ],
   },
   {
@@ -194,6 +282,7 @@ export const INSTRUMENT_CATEGORIES: InstrumentCategoryMeta[] = [
       { id: 'bass-organ', label: 'Organ Bass', category: 'basses', detail: 'Classic house drawbar organ' },
       { id: 'bass-808', label: 'Punchy 808 Sub', category: 'basses', detail: 'Saturated pitch-drop sub' },
       { id: 'bass-acid', label: 'Acid 303 Bass', category: 'basses', detail: 'Resonant squelchy filter' },
+      { id: 'bass-drive', label: 'Drivebass', category: 'basses', detail: 'Overdriven analog grit & punchy sub' },
     ],
   },
 ];
@@ -320,6 +409,9 @@ export interface AudioClip {
   gainDb?: number; // -24..+12 dB clip gain (default 0)
   transposeSemis?: number; // -24..+24 semitones pitch shift (default 0)
   playbackRate?: number; // 0.25..4.0 speed multiplier (default 1)
+  bpmSync?: boolean; // Lock clip playback speed & bar span to project BPM
+  sourceBpm?: number; // Detected or user-entered original BPM when bpmSync is enabled
+  preservePitch?: boolean; // Maintain original pitch while time-stretching (default true when synced)
   fadeInBeats?: number; // 0..lengthBeats fade-in duration
   fadeOutBeats?: number; // 0..lengthBeats fade-out duration
   fadeInCurve?: number; // -1 (scoop) .. 0 (straight) .. +1 (arch/smooth)

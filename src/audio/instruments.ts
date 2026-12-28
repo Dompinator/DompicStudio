@@ -85,19 +85,39 @@ export function spawnInstrumentVoice(
   const pianoDecayScale = Math.pow(0.28, keyNorm);
 
   const isPiano = preset === 'grand' || preset === 'studio' || preset === 'bright';
-  const isEPiano = preset === 'rhodes' || preset === 'electric';
-  const isPad = preset.startsWith('pad-');
+  const isEPiano = preset === 'rhodes' || preset === 'electric' || preset === 'key-dark';
+  const isHarpsichord = preset === 'key-harpsichord';
+  const isAccordion = preset === 'key-accordion';
+  const isOrgan = preset.startsWith('organ-');
+  const isGuitar = preset === 'str-pluck' || preset.startsWith('gtr-');
+  const isDrivenGuitar = preset === 'gtr-overdrive' || preset === 'gtr-lead';
+  const isEBass = preset.startsWith('ebass-');
+  const isVoice = preset === 'pad-shimmer' || preset.startsWith('voice-');
+  const isPad = preset.startsWith('pad-') && preset !== 'pad-shimmer';
   const isWind = preset.startsWith('wind-');
   const isStrings = preset === 'str-ensemble' || preset === 'str-violin';
-  const isPluck = preset === 'str-pluck' || preset === 'str-harp' || preset === 'str-bell';
-  const isUprightBass = preset === 'bass-upright';
-  const isSynth = preset.startsWith('synth-');
-  const isBass = preset.startsWith('bass-');
+  const isSynthPluck = preset === 'pluck-future' || preset === 'pluck-fm';
+  const isPluck =
+    preset === 'str-pluck' ||
+    preset === 'gtr-nylon' ||
+    preset === 'gtr-clean' ||
+    preset === 'gtr-jazz' ||
+    preset === 'gtr-muted' ||
+    preset === 'str-harp' ||
+    preset === 'str-bell' ||
+    preset === 'pluck-koto' ||
+    preset === 'pluck-pizz' ||
+    preset === 'pluck-kalimba' ||
+    isHarpsichord;
+  const isUprightBass = preset === 'bass-upright' || isEBass;
+  const isSynth = preset.startsWith('synth-') || isSynthPluck;
+  const isBass = preset.startsWith('bass-') || isEBass;
 
   const isReese = preset === 'bass-reese';
   const isOrganBass = preset === 'bass-organ';
   const is808 = preset === 'bass-808';
   const isAcid = preset === 'bass-acid';
+  const isDriveBass = preset === 'bass-drive';
 
   const sampledHit = findNearestLoadedSample(ctx, preset, pitch);
   const usingRealSample = sampledHit !== null;
@@ -112,10 +132,32 @@ export function spawnInstrumentVoice(
     bright: 0.39,
     rhodes: 0.35,
     electric: 0.33,
+    'key-accordion': 0.32,
+    'key-harpsichord': 0.38,
+    'key-dark': 0.34,
+    'organ-house': 0.31,
+    'organ-rock': 0.30,
+    'organ-classical': 0.32,
+    'str-pluck': 0.40,
+    'gtr-nylon': 0.39,
+    'gtr-clean': 0.38,
+    'gtr-jazz': 0.37,
+    'gtr-muted': 0.38,
+    'gtr-overdrive': 0.32,
+    'gtr-lead': 0.31,
+    'ebass-slap': 0.40,
+    'ebass-pop': 0.39,
+    'ebass-finger': 0.42,
+    'ebass-pick': 0.40,
+    'ebass-fretless': 0.40,
     'pad-warm': 0.35,
     'pad-shimmer': 0.35,
     'pad-glass': 0.32,
     'pad-dark': 0.37,
+    'voice-oohs': 0.35,
+    'voice-halo': 0.35,
+    'voice-synth': 0.34,
+    'voice-solo': 0.34,
     'wind-flute': 0.32,
     'wind-pan': 0.32,
     'wind-clarinet': 0.31,
@@ -123,9 +165,13 @@ export function spawnInstrumentVoice(
     'wind-trumpet': 0.29,
     'str-ensemble': 0.32,
     'str-violin': 0.33,
-    'str-pluck': 0.40,
     'str-harp': 0.40,
     'str-bell': 0.38,
+    'pluck-koto': 0.39,
+    'pluck-pizz': 0.39,
+    'pluck-kalimba': 0.38,
+    'pluck-future': 0.32,
+    'pluck-fm': 0.34,
     'synth-supersaw': 0.27,
     'synth-square': 0.25,
     'synth-sine': 0.22,
@@ -136,19 +182,26 @@ export function spawnInstrumentVoice(
     'bass-organ': 0.28,
     'bass-808': 0.28,
     'bass-acid': 0.38,
+    'bass-drive': 0.33,
   };
 
   const familyGain = usingRealSample
     ? 0.44 * sampledHit.gainScale * sampledHit.autoNormGain
     : SYNTH_PRESET_GAIN[preset] ??
-      (isPad
+      (isPad || isVoice
         ? 0.34
+        : isOrgan || isAccordion
+        ? 0.31
+        : isDrivenGuitar
+        ? 0.31
+        : isGuitar
+        ? 0.38
         : isStrings
         ? 0.32
         : isWind
         ? 0.31
         : isBass
-        ? 0.32
+        ? 0.36
         : isPiano
         ? 0.40
         : isEPiano
@@ -220,12 +273,12 @@ export function spawnInstrumentVoice(
       scheduledDuration !== undefined
         ? Math.max(0.09, Math.min(0.45, userRelease))
         : Math.max(0.14, Math.min(0.95, userRelease * 1.3));
-  } else if (isPad) {
-    attack = Math.max(0.18, Math.min(0.95, 0.24 + userAttack * 1.8));
+  } else if (isPad || isVoice) {
+    attack = Math.max(isVoice ? 0.1 : 0.18, Math.min(0.95, (isVoice ? 0.12 : 0.24) + userAttack * 1.5));
     release =
       scheduledDuration !== undefined
-        ? Math.max(0.28, Math.min(1.1, userRelease * 2.2))
-        : Math.max(0.45, Math.min(1.8, userRelease * 2.4));
+        ? Math.max(0.24, Math.min(1.0, userRelease * 2.0))
+        : Math.max(0.38, Math.min(1.7, userRelease * 2.2));
   } else if (isStrings) {
     attack =
       preset === 'str-violin'
@@ -244,13 +297,24 @@ export function spawnInstrumentVoice(
       scheduledDuration !== undefined
         ? Math.max(0.075, Math.min(0.32, userRelease))
         : Math.max(0.09, Math.min(0.5, userRelease));
-  } else if (isPluck || isUprightBass) {
+  } else if (isOrgan || isAccordion) {
+    attack =
+      preset === 'organ-classical'
+        ? Math.max(0.025, Math.min(0.28, 0.032 + userAttack * 0.6))
+        : preset === 'key-accordion'
+        ? Math.max(0.015, Math.min(0.2, 0.018 + userAttack * 0.45))
+        : Math.max(0.003, Math.min(0.08, userAttack));
+    release =
+      scheduledDuration !== undefined
+        ? Math.max(0.08, Math.min(0.45, userRelease * (preset === 'organ-classical' ? 1.5 : 1.0)))
+        : Math.max(0.1, Math.min(0.85, userRelease * (preset === 'organ-classical' ? 1.7 : 1.1)));
+  } else if (isPluck || isSynthPluck || isUprightBass) {
     attack = userAttack > 0.04 ? Math.min(0.35, userAttack) : 0.0015;
     release =
       scheduledDuration !== undefined
         ? Math.max(0.12, Math.min(0.55, userRelease * 1.25))
         : Math.max(0.18, Math.min(1.2, userRelease * 1.6));
-  } else if (is808 || isOrganBass) {
+  } else if (is808 || isOrganBass || isDriveBass) {
     attack = 0.003;
     release =
       scheduledDuration !== undefined
@@ -649,53 +713,260 @@ export function spawnInstrumentVoice(
       break;
     }
 
+    case 'key-dark': {
+      // Moody dark felt-damped analog keys: warm sub-triangle + soft detuned drift + dark resonant lowpass
+      addOsc('triangle', freq * 0.5, 0.34, { pan: 0, decaySec: 2.2 });
+      addOsc('triangle', freq, 0.42, { detune: -5.5, pan: -0.28, decaySec: 1.8 });
+      addOsc('triangle', freq, 0.42, { detune: 5.5, pan: 0.28, decaySec: 1.8 });
+      addOsc('sawtooth', freq, 0.14, { detune: -9, pan: -0.45, decaySec: 1.1 });
+      addOsc('sawtooth', freq, 0.14, { detune: 9, pan: 0.45, decaySec: 1.1 });
+      addNoiseBurst('lowpass', 620, 1.2, 0.09 * velNorm, 0.001, 0.022);
+
+      const darkStart = Math.min(4800, 560 + params.brightness * 2800 + velNorm * 950);
+      const darkSettle = Math.max(220, 280 + params.brightness * 1200);
+      voiceFilter.frequency.setValueAtTime(darkStart, startTime);
+      voiceFilter.frequency.exponentialRampToValueAtTime(darkSettle, startTime + 0.55);
+      voiceFilter.Q.value = 1.35;
+      break;
+    }
+
+    case 'key-accordion': {
+      // Bellows Musette Accordion: paired detuned brass reed banks -> reed saturation -> warm nasal formants
+      const reedShaper = trackNode(ctx.createWaveShaper());
+      reedShaper.curve = getReedCurve(ctx);
+
+      addOsc('sawtooth', freq, 0.28, { detune: -9, pan: -0.3, target: reedShaper });
+      addOsc('sawtooth', freq, 0.28, { detune: 9, pan: 0.3, target: reedShaper });
+      addOsc('square', freq, 0.14, { detune: 0, target: reedShaper });
+      reedShaper.connect(voiceSum);
+
+      addSustainedAir('bandpass', 1800, 1.6, 0.015 * velNorm, attack + 0.04);
+
+      bodyEq = trackNode(ctx.createBiquadFilter());
+      bodyEq.type = 'peaking';
+      bodyEq.frequency.value = 1180;
+      bodyEq.Q.value = 1.4;
+      bodyEq.gain.value = 3.4;
+
+      voiceFilter.frequency.setValueAtTime(Math.min(7200, 1400 + params.brightness * 4200), startTime);
+      voiceFilter.Q.value = 0.85;
+      break;
+    }
+
+    case 'organ-house': {
+      // Classic 90s M1 House Organ: 16' + 8' drawbar foundation + punchy percussive 3rd/4th key click
+      addOsc('sine', freq * 0.5, 0.52);
+      addOsc('sine', freq, 0.54);
+      addOsc('triangle', freq * 2, 0.34, { decaySec: 0.16 });
+      addOsc('sine', freq * 3, 0.26, { decaySec: 0.09 });
+      addOsc('sine', freq * 4, 0.15, { decaySec: 0.045 });
+      addNoiseBurst('bandpass', 2400, 1.5, 0.09 * velNorm, 0.001, 0.012);
+
+      const hCut = 1100 + params.brightness * 3600;
+      voiceFilter.frequency.setValueAtTime(Math.min(6800, hCut * 1.45), startTime);
+      voiceFilter.frequency.exponentialRampToValueAtTime(Math.max(480, hCut * 0.6), startTime + 0.18);
+      voiceFilter.Q.value = 1.05;
+      break;
+    }
+
+    case 'organ-rock': {
+      // Overdriven Hammond B3 Rock Organ + Rotary Leslie chorus
+      const rotShaper = trackNode(ctx.createWaveShaper());
+      rotShaper.curve = getSoftClipCurve(ctx);
+
+      const r1 = addOsc('sine', freq * 0.5, 0.42, { target: rotShaper });
+      const r2 = addOsc('sawtooth', freq, 0.28, { detune: -5, pan: -0.35, target: rotShaper });
+      const r3 = addOsc('sawtooth', freq, 0.28, { detune: 5, pan: 0.35, target: rotShaper });
+      addOsc('sine', freq * 2, 0.28, { target: rotShaper });
+      addOsc('sine', freq * 3, 0.18, { target: rotShaper });
+      rotShaper.connect(voiceSum);
+
+      addVibrato([r1, r2, r3], 6.4, 8.5, 0.04, voiceSum, 0.08);
+      voiceFilter.frequency.setValueAtTime(Math.min(7600, 1600 + params.brightness * 4200), startTime);
+      voiceFilter.Q.value = 1.1;
+      break;
+    }
+
+    case 'organ-classical': {
+      // Majestic Pipe Church Organ: 16' Bourdon + 8' Principal + 4' Octave + 2' Mixture in cathedral space
+      addOsc('sine', freq * 0.5, 0.44);
+      addOsc('triangle', freq, 0.38, { detune: -3, pan: -0.4 });
+      addOsc('triangle', freq, 0.38, { detune: 3, pan: 0.4 });
+      addOsc('sawtooth', freq * 2, 0.16, { detune: -4, pan: -0.25 });
+      addOsc('sine', freq * 4, 0.1, { pan: 0.25 });
+      addSustainedAir('bandpass', 1400, 1.4, 0.018, attack + 0.06);
+
+      bodyConvolverKind = 'brass-hall';
+      bodyConvolverMix = 0.52;
+      voiceFilter.frequency.setValueAtTime(Math.min(9000, 1200 + params.brightness * 5400), startTime);
+      voiceFilter.Q.value = 0.7;
+      break;
+    }
+
     case 'str-pluck':
+    case 'gtr-nylon':
+    case 'gtr-clean':
+    case 'gtr-jazz':
+    case 'gtr-muted':
     case 'str-harp':
-    case 'bass-upright': {
-      // True Karplus-Strong Digital Waveguide Plucked String + Wood Cavity Convolver IR
-      const targetPluckPitch = preset === 'bass-upright' ? Math.max(24, pitch - 12) : pitch;
-      const pluckBuf = getPluckSampleBuffer(ctx, preset, targetPluckPitch, velNorm);
+    case 'pluck-koto':
+    case 'pluck-pizz':
+    case 'key-harpsichord':
+    case 'bass-upright':
+    case 'ebass-slap':
+    case 'ebass-pop':
+    case 'ebass-finger':
+    case 'ebass-pick':
+    case 'ebass-fretless': {
+      // True Karplus-Strong Digital Waveguide Plucked String + Wood/Body Convolver IR
+      const targetPluckPitch = isUprightBass ? Math.max(24, pitch - 12) : pitch;
+      const modelKey: 'str-harp' | 'str-pluck' | 'bass-upright' =
+        preset === 'pluck-pizz' || preset === 'key-harpsichord' || preset === 'gtr-nylon' || preset === 'str-harp'
+          ? 'str-harp'
+          : isEBass || preset === 'bass-upright'
+          ? 'bass-upright'
+          : 'str-pluck';
+      const pluckBuf = getPluckSampleBuffer(ctx, modelKey, targetPluckPitch, velNorm);
       addBufferVoice(pluckBuf, 1.0);
 
       bodyConvolverKind = 'guitar-wood';
-      bodyConvolverMix = preset === 'str-pluck' ? 0.5 : preset === 'str-harp' ? 0.38 : 0.28;
+      bodyConvolverMix = preset === 'gtr-jazz' ? 0.42 : preset === 'gtr-muted' ? 0.2 : isGuitar || preset === 'pluck-koto' ? 0.46 : 0.34;
 
-      if (preset === 'bass-upright') {
+      if (isUprightBass) {
         bodyEq = trackNode(ctx.createBiquadFilter());
         bodyEq.type = 'peaking';
-        bodyEq.frequency.value = 105;
+        bodyEq.frequency.value = preset === 'ebass-slap' || preset === 'ebass-pop' ? 125 : 105;
         bodyEq.Q.value = 1.2;
         bodyEq.gain.value = 3.5;
 
         bodyEq2 = trackNode(ctx.createBiquadFilter());
         bodyEq2.type = 'peaking';
-        bodyEq2.frequency.value = 440;
+        bodyEq2.frequency.value = preset === 'ebass-slap' || preset === 'ebass-pop' ? 2100 : preset === 'ebass-pick' ? 1400 : 440;
         bodyEq2.Q.value = 1.4;
-        bodyEq2.gain.value = 2.0;
+        bodyEq2.gain.value = preset === 'ebass-slap' || preset === 'ebass-pop' ? 4.2 : 2.2;
 
-        voiceFilter.frequency.setValueAtTime(Math.min(4800, 620 + params.brightness * 2400 + velNorm * 900), startTime);
+        voiceFilter.frequency.setValueAtTime(
+          Math.min(6200, (preset === 'ebass-slap' || preset === 'ebass-pop' ? 1600 : 650) + params.brightness * 2800 + velNorm * 950),
+          startTime
+        );
       } else {
-        const peakCut = Math.min(12500, 1800 + params.brightness * 6800 + velNorm * 2600);
+        const peakCut =
+          preset === 'gtr-muted'
+            ? Math.min(4800, 900 + params.brightness * 2200)
+            : preset === 'gtr-jazz'
+            ? Math.min(6200, 1200 + params.brightness * 2800)
+            : Math.min(12500, 1800 + params.brightness * 6800 + velNorm * 2600);
         voiceFilter.frequency.setValueAtTime(peakCut, startTime);
         voiceFilter.frequency.exponentialRampToValueAtTime(
-          Math.max(480, 640 + params.brightness * 3600),
-          startTime + 0.55
+          Math.max(480, (preset === 'gtr-jazz' ? 480 : 640) + params.brightness * 3600),
+          startTime + (preset === 'gtr-muted' ? 0.16 : 0.55)
         );
       }
       voiceFilter.Q.value = 0.6;
       break;
     }
 
-    case 'str-bell': {
-      // Modal Celesta / Glockenspiel Bar + Wooden Chamber Resonance
+    case 'gtr-overdrive':
+    case 'gtr-lead': {
+      // Driven Tube / Distortion Electric Guitar fallback voice
+      const isLead = preset === 'gtr-lead';
+      const drivePre = trackNode(ctx.createGain());
+      drivePre.gain.value = (isLead ? 2.4 : 1.75) + velNorm * 0.6;
+      const gtrShaper = trackNode(ctx.createWaveShaper());
+      gtrShaper.curve = getSoftClipCurve(ctx);
+
+      const g1 = addOsc('sawtooth', freq, 0.36, { detune: -5, pan: -0.25, target: drivePre });
+      const g2 = addOsc('sawtooth', freq, 0.36, { detune: 5, pan: 0.25, target: drivePre });
+      addOsc('triangle', freq * 0.5, 0.24, { pan: 0, target: drivePre });
+      if (isLead) {
+        addOsc('sine', Math.min(ctx.sampleRate * 0.4, freq * 2), 0.14, { target: drivePre });
+        addVibrato([g1, g2], 5.6, 12, 0.22);
+      }
+      drivePre.connect(gtrShaper);
+      gtrShaper.connect(voiceSum);
+
+      bodyEq = trackNode(ctx.createBiquadFilter());
+      bodyEq.type = 'peaking';
+      bodyEq.frequency.value = isLead ? 1950 : 1250;
+      bodyEq.Q.value = 1.4;
+      bodyEq.gain.value = isLead ? 4.8 : 3.4;
+
+      voiceFilter.frequency.setValueAtTime(
+        Math.min(7200, (isLead ? 2600 : 2100) + params.brightness * 3600 + velNorm * 900),
+        startTime
+      );
+      voiceFilter.Q.value = 0.9;
+      break;
+    }
+
+    case 'str-bell':
+    case 'pluck-kalimba': {
+      // Modal Celesta / Glockenspiel / Kalimba Tine + Wooden Chamber Resonance
       const bellBuf = getBellSampleBuffer(ctx, pitch, velNorm);
       addBufferVoice(bellBuf, 1.0);
 
-      bodyConvolverKind = 'piano-upright';
-      bodyConvolverMix = 0.24;
+      bodyConvolverKind = preset === 'pluck-kalimba' ? 'guitar-wood' : 'piano-upright';
+      bodyConvolverMix = preset === 'pluck-kalimba' ? 0.38 : 0.24;
 
-      voiceFilter.frequency.setValueAtTime(Math.min(14000, 3200 + params.brightness * 7500), startTime);
-      voiceFilter.Q.value = 0.5;
+      voiceFilter.frequency.setValueAtTime(
+        Math.min(14000, (preset === 'pluck-kalimba' ? 2200 : 3200) + params.brightness * 6500),
+        startTime
+      );
+      voiceFilter.Q.value = 0.55;
+      break;
+    }
+
+    case 'pluck-future': {
+      // DompicWAVE-style Future Bass Supersaw Pluck: detuned saw stack + snappy exponential LP envelope
+      addOsc('sawtooth', freq, 0.22, { detune: -18, pan: -0.7, decaySec: 0.72 });
+      addOsc('sawtooth', freq, 0.24, { detune: -7, pan: -0.3, decaySec: 0.78 });
+      addOsc('sawtooth', freq, 0.26, { detune: 0, pan: 0, decaySec: 0.85 });
+      addOsc('sawtooth', freq, 0.24, { detune: 7, pan: 0.3, decaySec: 0.78 });
+      addOsc('sawtooth', freq, 0.22, { detune: 18, pan: 0.7, decaySec: 0.72 });
+      addOsc('triangle', freq * 0.5, 0.24, { pan: 0, decaySec: 0.65 });
+
+      const baseCut = Math.max(260, 320 + params.brightness * 1800);
+      const peakCut = Math.min(15000, 3400 + params.brightness * 8800 + velNorm * 2400);
+      voiceFilter.frequency.setValueAtTime(peakCut, startTime);
+      voiceFilter.frequency.exponentialRampToValueAtTime(baseCut, startTime + 0.24);
+      voiceFilter.Q.value = 2.4;
+      break;
+    }
+
+    case 'pluck-fm': {
+      // DompicWAVE-style Crystalline 2-Op FM Glass Pluck
+      const mod = ctx.createOscillator();
+      mod.type = 'sine';
+      mod.frequency.setValueAtTime(Math.min(ctx.sampleRate * 0.4, freq * 3), startTime);
+      const modGain = trackNode(ctx.createGain());
+      modGain.gain.setValueAtTime(freq * (1.8 + velNorm * 2.2), startTime);
+      modGain.gain.exponentialRampToValueAtTime(Math.max(1, freq * 0.04), startTime + 0.22);
+
+      const car = ctx.createOscillator();
+      car.type = 'sine';
+      car.frequency.setValueAtTime(freq, startTime);
+      mod.connect(modGain);
+      modGain.connect(car.frequency);
+
+      const carGain = trackNode(ctx.createGain());
+      carGain.gain.setValueAtTime(0.6, startTime);
+      carGain.gain.exponentialRampToValueAtTime(0.015, startTime + 0.95);
+      car.connect(carGain);
+      carGain.connect(voiceSum);
+
+      car.start(startTime);
+      mod.start(startTime);
+      glideEntries.push({ param: car.detune, baseDetune: 0 });
+      glideEntries.push({ param: mod.detune, baseDetune: 0 });
+      stoppableSources.push(car, mod);
+      allNodes.push(car, mod);
+
+      addOsc('triangle', freq, 0.24, { detune: -6, pan: -0.35, decaySec: 0.72 });
+      addOsc('triangle', freq, 0.24, { detune: 6, pan: 0.35, decaySec: 0.72 });
+      addOsc('sine', Math.min(ctx.sampleRate * 0.42, freq * 2), 0.14, { decaySec: 0.32 });
+
+      voiceFilter.frequency.setValueAtTime(Math.min(14500, 2600 + params.brightness * 9200), startTime);
+      voiceFilter.Q.value = 0.85;
       break;
     }
 
@@ -958,30 +1229,42 @@ export function spawnInstrumentVoice(
       break;
     }
 
-    case 'pad-shimmer': {
+    case 'pad-shimmer':
+    case 'voice-oohs':
+    case 'voice-halo':
+    case 'voice-synth':
+    case 'voice-solo': {
       // Real Dual-Formant Vocal Choir ("Ooh -> Aah" vowel resonance + breathy air + human vibrato)
       const choirMix = trackNode(ctx.createGain());
       choirMix.gain.value = 1;
 
-      const v1 = addOsc('custom', freq, 0.24, { wave: waves.choirVocal, detune: -10, pan: -0.58, target: choirMix });
-      const v2 = addOsc('custom', freq, 0.24, { wave: waves.choirVocal, detune: -3, pan: -0.2, target: choirMix });
-      const v3 = addOsc('custom', freq, 0.24, { wave: waves.choirVocal, detune: 4, pan: 0.22, target: choirMix });
-      const v4 = addOsc('custom', freq, 0.24, { wave: waves.choirVocal, detune: 11, pan: 0.58, target: choirMix });
-      addVibrato([v1, v2], 4.9, 9, 0.3);
-      addVibrato([v3, v4], 5.4, 8.5, 0.34);
+      const isSoloVoice = preset === 'voice-solo';
+      const v1 = addOsc('custom', freq, isSoloVoice ? 0.45 : 0.24, { wave: waves.choirVocal, detune: isSoloVoice ? 0 : -10, pan: isSoloVoice ? 0 : -0.58, target: choirMix });
+      const v2 = addOsc('custom', freq, isSoloVoice ? 0.18 : 0.24, { wave: waves.choirVocal, detune: isSoloVoice ? 2.2 : -3, pan: isSoloVoice ? 0.12 : -0.2, target: choirMix });
+      if (!isSoloVoice) {
+        const v3 = addOsc('custom', freq, 0.24, { wave: waves.choirVocal, detune: 4, pan: 0.22, target: choirMix });
+        const v4 = addOsc('custom', freq, 0.24, { wave: waves.choirVocal, detune: 11, pan: 0.58, target: choirMix });
+        addVibrato([v3, v4], 5.4, 8.5, 0.34);
+      }
+      addVibrato([v1, v2], 5.1, isSoloVoice ? 12 : 9, 0.28);
 
-      // Parallel F1 + F2 vocal formants shifting gently from "Ooh" to "Aah"
+      const f1Start = preset === 'voice-oohs' ? 300 : 340;
+      const f1End = preset === 'voice-oohs' ? 380 : preset === 'voice-halo' ? 520 : 640;
+      const f2Start = preset === 'voice-oohs' ? 760 : 820;
+      const f2End = preset === 'voice-oohs' ? 880 : 1180;
+
+      // Parallel F1 + F2 vocal formants
       const f1 = trackNode(ctx.createBiquadFilter());
       f1.type = 'bandpass';
       f1.Q.value = 3.8;
-      f1.frequency.setValueAtTime(340, startTime);
-      f1.frequency.linearRampToValueAtTime(640, startTime + attack + 0.65);
+      f1.frequency.setValueAtTime(f1Start, startTime);
+      f1.frequency.linearRampToValueAtTime(f1End, startTime + attack + 0.65);
 
       const f2 = trackNode(ctx.createBiquadFilter());
       f2.type = 'bandpass';
       f2.Q.value = 4.2;
-      f2.frequency.setValueAtTime(820, startTime);
-      f2.frequency.linearRampToValueAtTime(1180, startTime + attack + 0.65);
+      f2.frequency.setValueAtTime(f2Start, startTime);
+      f2.frequency.linearRampToValueAtTime(f2End, startTime + attack + 0.65);
 
       const f1Gain = trackNode(ctx.createGain());
       f1Gain.gain.value = 1.45;
@@ -1156,6 +1439,38 @@ export function spawnInstrumentVoice(
       break;
     }
 
+    case 'bass-drive': {
+      // Aggressive Overdriven Analog Drivebass: rock-solid sub sine + detuned saw/square -> overdrive shaper + grit EQ
+      addOsc('sine', Math.max(28, freq * 0.5), 0.62, { pan: 0 });
+      addOsc('sawtooth', freq * 0.5, 0.38, { detune: -9, pan: -0.22 });
+      addOsc('sawtooth', freq * 0.5, 0.38, { detune: 9, pan: 0.22 });
+      addOsc('square', freq * 0.5, 0.24, { detune: 0, pan: 0 });
+
+      bodyEq = trackNode(ctx.createBiquadFilter());
+      bodyEq.type = 'peaking';
+      bodyEq.frequency.value = 880;
+      bodyEq.Q.value = 1.4;
+      bodyEq.gain.value = 4.2;
+
+      const drivePre = trackNode(ctx.createGain());
+      drivePre.gain.value = 1.55 + velNorm * 0.45;
+      const shaper = trackNode(ctx.createWaveShaper());
+      shaper.curve = getSoftClipCurve(ctx);
+
+      customRouted = true;
+      voiceSum.connect(bodyEq);
+      bodyEq.connect(drivePre);
+      drivePre.connect(shaper);
+      shaper.connect(voiceFilter);
+
+      const drvBase = 340 + params.brightness * 1900;
+      const drvPeak = Math.min(7500, drvBase * (1.8 + velNorm * 0.9));
+      voiceFilter.frequency.setValueAtTime(drvPeak, startTime);
+      voiceFilter.frequency.exponentialRampToValueAtTime(Math.max(220, drvBase), startTime + 0.19);
+      voiceFilter.Q.value = 2.4;
+      break;
+    }
+
     default: {
       const pianoBuf = getPianoSampleBuffer(ctx, 'grand', pitch, velNorm);
       addBufferVoice(pianoBuf, 1.0);
@@ -1193,16 +1508,20 @@ export function spawnInstrumentVoice(
   }
 
   const reverbScale =
-    isReese || is808 || isAcid || isUprightBass
+    isReese || is808 || isAcid || isUprightBass || isDriveBass
       ? 0.08
       : isOrganBass
       ? 0.2
-      : isPad || isStrings
+      : preset === 'organ-classical'
+      ? 0.72
+      : isPad || isVoice || isStrings
       ? 0.68
-      : isWind
+      : isWind || isAccordion
       ? 0.56
-      : preset === 'str-harp' || preset === 'str-bell'
-      ? 0.62
+      : isOrgan || isDrivenGuitar
+      ? 0.42
+      : preset === 'str-harp' || preset === 'str-bell' || isSynthPluck || isPluck
+      ? 0.54
       : 0.48;
 
   if (reverbDest && params.reverb > 0.02) {
@@ -1243,12 +1562,14 @@ export function spawnInstrumentVoice(
     const noteOffTime = Math.max(peakTime + 0.01, startTime + scheduledDuration);
     const decayTarget = usingRealSample
       ? amp * 0.94
-      : isPad || isStrings || isWind || isReese || isSynth
+      : isSynthPluck
+      ? amp * 0.35
+      : isPad || isVoice || isStrings || isWind || isReese || isOrgan || isAccordion || isDrivenGuitar || (isSynth && !isSynthPluck)
       ? amp * 0.88
       : isOrganBass
       ? amp * 0.36
-      : is808
-      ? amp * 0.62
+      : is808 || isDriveBass
+      ? amp * 0.66
       : isAcid
       ? amp * 0.55
       : isBufferPiano || isBufferPluck
@@ -1268,16 +1589,18 @@ export function spawnInstrumentVoice(
   } else {
     const sustainTarget = usingRealSample
       ? amp * 0.92
-      : isPad || isStrings || isWind || isReese || isSynth
+      : isSynthPluck
+      ? amp * 0.14
+      : isPad || isVoice || isStrings || isWind || isReese || isOrgan || isAccordion || isDrivenGuitar || (isSynth && !isSynthPluck)
       ? amp * 0.88
       : isOrganBass
       ? amp * 0.32
-      : is808
-      ? amp * 0.58
+      : is808 || isDriveBass
+      ? amp * 0.64
       : isBufferPiano || isBufferPluck
       ? amp * 0.9
       : amp * 0.42;
-    const decayTime = usingRealSample ? 1.2 : isOrganBass ? 0.26 : isPiano ? 0.6 + pianoDecayScale * 0.9 : 0.7;
+    const decayTime = usingRealSample ? 1.2 : isSynthPluck ? 0.55 : isOrganBass ? 0.26 : isPiano ? 0.6 + pianoDecayScale * 0.9 : 0.7;
     env.gain.exponentialRampToValueAtTime(Math.max(0.0005, sustainTarget), peakTime + decayTime);
   }
 

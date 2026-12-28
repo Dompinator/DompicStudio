@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Minus, Plus, Trash2, ArrowDown, ArrowUp, Repeat, Music, Check } from 'lucide-react';
+import { Minus, Plus, Trash2, ArrowDown, ArrowUp, Repeat, Music, Check, Stamp, ChevronDown, ChevronRight, X } from 'lucide-react';
 import {
   BEATS_PER_BAR,
   MIN_CLIP_BEATS,
@@ -14,6 +14,11 @@ import {
   isClipLooped,
 } from '../types/daw';
 import { getDompicDrumKit } from '../audio/drumKits';
+import {
+  MIDI_STAMP_CATEGORIES,
+  MidiStampCategoryId,
+  getMidiStampById,
+} from '../utils/midiStamps';
 import {
   NOTE_NAMES,
   POPULAR_SCALES,
@@ -127,6 +132,14 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
     top: number;
     bottom: number;
   } | null>(null);
+  const [activeStampId, setActiveStampId] = useState<string | null>(null);
+  const [stampMenuOpen, setStampMenuOpen] = useState(false);
+  const [stampHoveredCategory, setStampHoveredCategory] = useState<MidiStampCategoryId>('chords');
+  const [stampPopupPos, setStampPopupPos] = useState<{
+    left: number;
+    top: number;
+    bottom: number;
+  } | null>(null);
   const justDraggedRef = useRef(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const rulerRef = useRef<HTMLDivElement>(null);
@@ -134,6 +147,8 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
   const scrollRef = useRef<HTMLDivElement>(null);
   const scaleBtnRef = useRef<HTMLButtonElement>(null);
   const scaleMenuRef = useRef<HTMLDivElement>(null);
+  const stampBtnRef = useRef<HTMLButtonElement>(null);
+  const stampMenuRef = useRef<HTMLDivElement>(null);
   const hasCenteredRef = useRef(false);
   const activeKeyPitchRef = useRef<number | null>(null);
   const clipboardNotesRef = useRef<Array<Omit<MidiNote, 'id'>>>([]);
@@ -211,6 +226,30 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
       window.removeEventListener('keydown', handleEsc);
     };
   }, [scaleMenuAnchor]);
+
+  // Close Stamp 2-column browser on outside click or Escape
+  useEffect(() => {
+    if (!stampMenuOpen) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (
+        (stampMenuRef.current && target && stampMenuRef.current.contains(target)) ||
+        (stampBtnRef.current && target && stampBtnRef.current.contains(target))
+      ) {
+        return;
+      }
+      setStampMenuOpen(false);
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setStampMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [stampMenuOpen]);
 
   const pitches = useMemo(() => {
     const arr: number[] = [];
@@ -728,6 +767,14 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
     onAuditionNoteOff,
   ]);
 
+  const activeStamp = useMemo(() => getMidiStampById(activeStampId), [activeStampId]);
+  const activeStampCategoryObj = useMemo(
+    () =>
+      MIDI_STAMP_CATEGORIES.find((c) => c.id === stampHoveredCategory) ??
+      MIDI_STAMP_CATEGORIES[0],
+    [stampHoveredCategory]
+  );
+
   if (!track) {
     return (
       <div className="h-full flex items-center justify-center text-xs text-[#8E96A4] px-4 text-center">
@@ -774,6 +821,26 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
   const activeKeyLabel =
     hasSelectedKey && activeScaleDef ? `${NOTE_NAMES[scaleRoot]} ${activeScaleDef.shortName}` : 'Key';
 
+  const handleToggleStampBrowser = () => {
+    if (stampMenuOpen) {
+      setStampMenuOpen(false);
+      return;
+    }
+    if (stampBtnRef.current) {
+      const rect = stampBtnRef.current.getBoundingClientRect();
+      setStampPopupPos({
+        left: Math.min(window.innerWidth - 416, Math.max(8, rect.left)),
+        top: rect.top,
+        bottom: rect.bottom,
+      });
+    }
+    if (activeStamp) {
+      setStampHoveredCategory(activeStamp.category);
+    }
+    setScaleMenuAnchor(null);
+    setStampMenuOpen(true);
+  };
+
   const handleGridClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (justDraggedRef.current) return;
     if ((e.target as HTMLElement).closest('[data-note="true"]')) return;
@@ -793,6 +860,50 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
     const noteDuration = isDompicDrums
       ? Math.min(snapBeats, clip.lengthBeats - startBeat)
       : Math.max(snapBeats, Math.min(lastDurationBeats, clip.lengthBeats - startBeat));
+
+    if (!isPadGrid && activeStamp) {
+      const batch: Array<Omit<MidiNote, 'id'>> = [];
+      for (const spec of activeStamp.notes) {
+        const notePitch = pitch + spec.semiOffset;
+        if (notePitch < MIN_PITCH || notePitch > MAX_PITCH) continue;
+        const noteStart = Number((startBeat + spec.beatOffset).toFixed(4));
+        if (noteStart < 0 || noteStart >= clip.lengthBeats - 0.01) continue;
+        const targetDur = spec.durBeats ?? noteDuration;
+        const clampedDur = Math.max(
+          0.06,
+          Math.min(targetDur, clip.lengthBeats - noteStart)
+        );
+        batch.push({
+          pitch: notePitch,
+          startBeat: noteStart,
+          durationBeats: clampedDur,
+          velocity: spec.velocity ?? 100,
+        });
+      }
+      if (batch.length > 0) {
+        if (onAddNotesBatch) {
+          const addedIds = onAddNotesBatch(track.id, clip.id, batch);
+          if (addedIds.length > 0) {
+            setSelectedNoteIds(new Set(addedIds));
+          }
+        } else {
+          batch.forEach((n) => onAddNote(track.id, clip.id, n));
+        }
+        const auditionPitches = Array.from(
+          new Set(
+            batch
+              .filter((n) => n.startBeat <= startBeat + 0.16)
+              .map((n) => n.pitch)
+          )
+        );
+        const toAudition = auditionPitches.length > 0 ? auditionPitches : [batch[0].pitch];
+        toAudition.forEach((p) => onAuditionNoteOn(track, p));
+        window.setTimeout(() => {
+          toAudition.forEach((p) => onAuditionNoteOff(track, p));
+        }, 220);
+      }
+      return;
+    }
 
     onAddNote(track.id, clip.id, {
       pitch,
@@ -953,6 +1064,41 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
         </div>
 
         <div className="flex items-center gap-2 text-xs shrink-0">
+          {!isPadGrid && (
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                ref={stampBtnRef}
+                type="button"
+                onClick={handleToggleStampBrowser}
+                className={`h-6 px-2 rounded border flex items-center gap-1.5 text-[11px] transition-colors shrink-0 whitespace-nowrap ${
+                  activeStamp
+                    ? 'bg-[#A76FF0]/20 border-[#A76FF0] text-[#ECEEF2] font-medium'
+                    : stampMenuOpen
+                    ? 'bg-[#252A35] border-[#4E8CC7] text-[#ECEEF2]'
+                    : 'bg-[#1E222A] border-[#2B303A] text-[#C5CBD6] hover:text-[#ECEEF2]'
+                }`}
+                title="Stamp chords, arpeggios, scales, rhythms, and basslines onto the grid"
+              >
+                <Stamp className={`w-3.5 h-3.5 shrink-0 ${activeStamp ? 'text-[#C084FC]' : 'text-[#8E96A4]'}`} />
+                <span className="max-w-[110px] truncate">
+                  {activeStamp ? activeStamp.label : 'Stamp'}
+                </span>
+                <ChevronDown className="w-3 h-3 text-[#8E96A4] shrink-0" />
+              </button>
+              {activeStamp && (
+                <button
+                  type="button"
+                  onClick={() => setActiveStampId(null)}
+                  className="h-6 w-5 rounded bg-[#1E222A] hover:bg-[#2E2025] border border-[#2B303A] text-[#8E96A4] hover:text-[#FCA5A5] flex items-center justify-center transition-colors"
+                  title="Disable Stamp (back to Single Note)"
+                  aria-label="Disable Stamp"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          )}
+
           <span className="text-[#8E96A4]">Grid</span>
           <select
             value={snapBeats}
@@ -1606,6 +1752,99 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
             {hasSelectedKey
               ? 'Left-click the note button to toggle snap · Right-click to pick key'
               : 'Pick both a Root Key and a Scale to activate key highlighting & snap'}
+          </div>
+        </div>
+      )}
+
+      {/* Hover-Expanding Two-Column MIDI Stamp Browser (matches Instrument Selection) */}
+      {stampMenuOpen && stampPopupPos && !isPadGrid && (
+        <div
+          ref={stampMenuRef}
+          className="fixed z-50 flex items-stretch h-[288px] rounded-lg bg-[#1E222A] border border-[#343A47] shadow-2xl overflow-hidden"
+          style={
+            stampPopupPos.top > 310
+              ? {
+                  left: stampPopupPos.left,
+                  bottom: window.innerHeight - stampPopupPos.top + 6,
+                }
+              : {
+                  left: stampPopupPos.left,
+                  top: stampPopupPos.bottom + 6,
+                }
+          }
+        >
+          {/* Left Column: Stamp Categories */}
+          <div className="w-40 h-full py-1.5 border-r border-[#2B303A] bg-[#181B21] flex flex-col overflow-y-auto daw-scroll">
+            {MIDI_STAMP_CATEGORIES.map((cat) => {
+              const isHovered = cat.id === stampHoveredCategory;
+              const containsActive = activeStamp?.category === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onMouseEnter={() => setStampHoveredCategory(cat.id)}
+                  onFocus={() => setStampHoveredCategory(cat.id)}
+                  onClick={() => setStampHoveredCategory(cat.id)}
+                  className={`w-full px-3 py-2 flex items-center justify-between gap-1.5 text-xs font-medium transition-colors shrink-0 ${
+                    isHovered
+                      ? 'bg-[#282D38] text-[#ECEEF2]'
+                      : containsActive
+                      ? 'text-[#ECEEF2]'
+                      : 'text-[#9AA2B1] hover:text-[#ECEEF2]'
+                  }`}
+                >
+                  <span className="truncate">{cat.label}</span>
+                  <ChevronRight
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      isHovered ? 'text-[#C084FC]' : 'text-[#6B7382]'
+                    }`}
+                  />
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Right Column: Stamp Patterns in Hovered Category */}
+          <div className="w-60 h-full py-1.5 bg-[#1E222A] overflow-y-auto daw-scroll flex flex-col">
+            <div className="px-3 pb-1 pt-0.5 text-[11px] font-medium text-[#8E96A4] shrink-0 flex items-center justify-between">
+              <span className="truncate">{activeStampCategoryObj.label}</span>
+              {activeStampId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveStampId(null);
+                    setStampMenuOpen(false);
+                  }}
+                  className="text-[10px] text-[#9AA2B1] hover:text-[#FCA5A5] transition-colors"
+                >
+                  Single Note
+                </button>
+              )}
+            </div>
+            {activeStampCategoryObj.items.map((item) => {
+              const isSelected = activeStampId === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveStampId(isSelected ? null : item.id);
+                    setStampMenuOpen(false);
+                  }}
+                  className={`w-full px-3 py-2 flex items-center justify-between gap-2 text-left transition-colors shrink-0 ${
+                    isSelected
+                      ? 'bg-[#A76FF0]/20 text-[#ECEEF2]'
+                      : 'text-[#C5CBD6] hover:bg-[#282D38] hover:text-[#ECEEF2]'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium truncate">{item.label}</div>
+                    <div className="text-[11px] text-[#8E96A4] truncate font-mono">{item.detail}</div>
+                  </div>
+                  {isSelected && <Check className="w-3.5 h-3.5 text-[#C084FC] shrink-0" />}
+                </button>
+              );
+            })}
           </div>
         </div>
       )}

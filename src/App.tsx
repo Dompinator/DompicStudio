@@ -30,7 +30,14 @@ import {
   getClipTotalBeats,
   getTrackFxParams,
 } from './types/daw';
-import { ScaleId, createId, formatBarLength, snapBeat } from './utils/music';
+import {
+  COMPUTER_KEY_OFFSETS,
+  ScaleId,
+  createId,
+  formatBarLength,
+  midiToNoteName,
+  snapBeat,
+} from './utils/music';
 import { exportProjectToMidiFile } from './utils/midiExport';
 import { ImportedMidiClipData } from './utils/midiImport';
 import { AudioExportFormat, collectTrackOfflineEvents, exportProjectToAudioFile } from './utils/audioExport';
@@ -80,6 +87,7 @@ import { SamplerDock } from './components/SamplerDock';
 import { DompicDrumsDock } from './components/DompicDrumsDock';
 import { DompicWaveModal } from './components/dompicwave/DompicWaveModal';
 import { CopiedTrackFxClipboard, TrackEffectsDock } from './components/TrackEffectsDock';
+import { PlayablePiano } from './components/PlayablePiano';
 import {
   TUTORIAL_DEFINITIONS,
   TutorialActionId,
@@ -172,6 +180,8 @@ export default function App() {
   const [playheadBeat, setPlayheadBeat] = useState(0);
   const [dockHeight, setDockHeight] = useState(300);
   const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [dockKeysOpen, setDockKeysOpen] = useState(false);
+  const [liveKeyboardNotes, setLiveKeyboardNotes] = useState<number[]>([]);
   const [addVstOpen, setAddVstOpen] = useState(false);
   const [vstHostModalOpen, setVstHostModalOpen] = useState(false);
   const [dompicWaveTrackId, setDompicWaveTrackId] = useState<string | null>(null);
@@ -1205,7 +1215,10 @@ export default function App() {
               s.anchorBeat < clipEnd
             ) {
               s.firedAudioKeys.add(audioKey);
-              const speed = Math.max(0.25, Math.min(4, aClip.playbackRate ?? 1));
+              const speed =
+                aClip.bpmSync && aClip.sourceBpm
+                  ? Math.max(0.25, Math.min(4, currentState.bpm / aClip.sourceBpm))
+                  : Math.max(0.25, Math.min(4, aClip.playbackRate ?? 1));
               const offsetIntoClipSec = (s.anchorBeat - clipStart) * secPerBeat;
               const remainingSec = (clipEnd - s.anchorBeat) * secPerBeat;
               audioEngine.scheduleAudioClip(
@@ -1266,7 +1279,25 @@ export default function App() {
       audioEngine.syncTrackFx(t, nextBpm);
       if (t.kind === 'dompicwave') audioEngine.syncDompicWaveTrack(t, nextBpm);
     });
-    setState((prev) => ({ ...prev, bpm: nextBpm }));
+    setState((prev) => ({
+      ...prev,
+      bpm: nextBpm,
+      tracks: prev.tracks.map((t) =>
+        t.kind === 'audio' && (t.audioClips?.length ?? 0) > 0
+          ? {
+              ...t,
+              audioClips: t.audioClips!.map((c) =>
+                c.bpmSync && c.sourceBpm
+                  ? {
+                      ...c,
+                      playbackRate: Math.max(0.25, Math.min(4, nextBpm / c.sourceBpm)),
+                    }
+                  : c
+              ),
+            }
+          : t
+      ),
+    }));
     if (isPlayingRef.current) {
       const s = schedulerRef.current;
       const now = audioEngine.getCurrentTime();
@@ -3363,6 +3394,107 @@ export default function App() {
     audioEngine.noteOff(track, pitch);
   }, []);
 
+  // Global computer-keyboard piano playing across MIDI, Effects, DompicDrums, Sampler, and collapsed dock
+  const instrumentDockPianoMounted =
+    !dockCollapsed &&
+    state.bottomTab === 'instrument' &&
+    (selectedTrack?.kind === 'instrument' || selectedTrack?.kind === 'vst');
+  const miniDockPianoMounted =
+    !dockCollapsed &&
+    dockKeysOpen &&
+    (state.bottomTab === 'midi' || state.bottomTab === 'effects') &&
+    Boolean(selectedTrack && selectedTrack.kind !== 'audio');
+
+  useEffect(() => {
+    if (
+      !activeProjectId ||
+      dompicWaveTrackId ||
+      instrumentDockPianoMounted ||
+      miniDockPianoMounted ||
+      !selectedTrack ||
+      selectedTrack.kind === 'audio'
+    ) {
+      setLiveKeyboardNotes([]);
+      return;
+    }
+
+    const baseOct =
+      selectedTrack.kind === 'dompicdrums' || selectedTrack.kind === 'sampler'
+        ? 2
+        : selectedTrack.pianoParams?.octave ?? 3;
+    const startMidi = (baseOct + 1) * 12;
+    const heldMap = new Map<string, number>();
+
+    const syncLiveNotes = () => {
+      setLiveKeyboardNotes(Array.from(new Set(heldMap.values())));
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const activeEl = document.activeElement as HTMLElement | null;
+      const tag = target?.tagName;
+      const activeTag = activeEl?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target?.isContentEditable ||
+        activeTag === 'INPUT' ||
+        activeTag === 'TEXTAREA' ||
+        activeTag === 'SELECT' ||
+        activeEl?.isContentEditable
+      ) {
+        return;
+      }
+
+      const offset = COMPUTER_KEY_OFFSETS[e.code];
+      if (offset === undefined) return;
+      const pitch = startMidi + offset;
+      if (pitch < 0 || pitch > 127) return;
+      if (heldMap.has(e.code)) return;
+
+      heldMap.set(e.code, pitch);
+      syncLiveNotes();
+      handleNoteOn(selectedTrack, pitch, 106);
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      const pitch = heldMap.get(e.code);
+      if (pitch === undefined) return;
+      heldMap.delete(e.code);
+      syncLiveNotes();
+      handleNoteOff(selectedTrack, pitch);
+    };
+
+    const onBlur = () => {
+      if (heldMap.size === 0) return;
+      heldMap.forEach((pitch) => handleNoteOff(selectedTrack, pitch));
+      heldMap.clear();
+      setLiveKeyboardNotes([]);
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+      heldMap.forEach((pitch) => handleNoteOff(selectedTrack, pitch));
+      heldMap.clear();
+      setLiveKeyboardNotes([]);
+    };
+  }, [
+    activeProjectId,
+    dompicWaveTrackId,
+    instrumentDockPianoMounted,
+    miniDockPianoMounted,
+    selectedTrack,
+    handleNoteOn,
+    handleNoteOff,
+  ]);
+
   const activeTutorialDef = useMemo(
     () =>
       activeTutorial
@@ -4267,28 +4399,54 @@ export default function App() {
             )}
           </div>
 
-          {/* Collapse / Expand Dock */}
-          <button
-            type="button"
-            onClick={() => {
-              if (popoutInstrumentSelected) {
-                setState((prev) => ({ ...prev, bottomTab: 'midi' }));
-                setDockCollapsed(false);
-                return;
-              }
-              setDockCollapsed((c) => !c);
-            }}
-            className="w-7 h-7 flex items-center justify-center rounded text-[#8E96A4] hover:text-[#ECEEF2] hover:bg-[#1E222A] transition-colors shrink-0"
-            title={showDockBody ? 'Collapse bottom panel' : 'Expand bottom panel'}
-            aria-label={showDockBody ? 'Collapse panel' : 'Expand panel'}
-          >
-            {showDockBody ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
-          </button>
+          {/* Collapse / Expand Dock + Always-Playable Keys Toggle */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {liveKeyboardNotes.length > 0 && (
+              <span className="h-6 px-2 rounded bg-[#E88D3F]/15 border border-[#E88D3F]/40 text-[10px] font-mono text-[#E88D3F] flex items-center whitespace-nowrap">
+                {liveKeyboardNotes.map((p) => midiToNoteName(p)).join(' ')}
+              </span>
+            )}
+            {selectedTrack && selectedTrack.kind !== 'audio' && (state.bottomTab === 'midi' || state.bottomTab === 'effects') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDockKeysOpen((o) => !o);
+                  setDockCollapsed(false);
+                }}
+                className={`h-6 px-2 rounded border text-[11px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap ${
+                  dockKeysOpen && showDockBody
+                    ? 'bg-[#E88D3F]/20 border-[#E88D3F]/60 text-[#E88D3F]'
+                    : 'bg-[#111317] border-[#2B303A] text-[#8E96A4] hover:text-[#ECEEF2]'
+                }`}
+                title="Show clickable mini piano keys (Computer keyboard Z–M / Q–P is always active)"
+              >
+                <Piano className="w-3 h-3" />
+                <span>Keys</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                if (popoutInstrumentSelected) {
+                  setState((prev) => ({ ...prev, bottomTab: 'midi' }));
+                  setDockCollapsed(false);
+                  return;
+                }
+                setDockCollapsed((c) => !c);
+              }}
+              className="w-7 h-7 flex items-center justify-center rounded text-[#8E96A4] hover:text-[#ECEEF2] hover:bg-[#1E222A] transition-colors shrink-0"
+              title={showDockBody ? 'Collapse bottom panel' : 'Expand bottom panel'}
+              aria-label={showDockBody ? 'Collapse panel' : 'Expand panel'}
+            >
+              {showDockBody ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
+            </button>
+          </div>
         </div>
 
         {/* Dock Body */}
         {showDockBody && (
-          <div className="flex-1 min-h-0 overflow-hidden bg-[#181B21]">
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[#181B21]">
+            <div className="flex-1 min-h-0 overflow-hidden">
             {state.bottomTab === 'effects' ? (
               <TrackEffectsDock
                 track={selectedTrack}
@@ -4379,6 +4537,30 @@ export default function App() {
                 tutorialScaleCommand={tutorialScaleCommand}
               />
             )}
+            </div>
+            {dockKeysOpen &&
+              (state.bottomTab === 'midi' || state.bottomTab === 'effects') &&
+              selectedTrack &&
+              selectedTrack.kind !== 'audio' && (
+                <div className="shrink-0 border-t border-[#2B303A] bg-[#13161C] px-2.5 py-1.5">
+                  <PlayablePiano
+                    size="mini"
+                    baseOctave={
+                      selectedTrack.kind === 'dompicdrums' || selectedTrack.kind === 'sampler'
+                        ? 2
+                        : selectedTrack.pianoParams?.octave ?? 3
+                    }
+                    octaveCount={selectedTrack.kind === 'dompicdrums' || selectedTrack.kind === 'sampler' ? 2 : 3}
+                    onChangeOctave={
+                      selectedTrack.kind === 'dompicdrums' || selectedTrack.kind === 'sampler'
+                        ? undefined
+                        : (oct) => handleUpdatePianoParams(selectedTrack.id, { octave: oct })
+                    }
+                    onNoteOn={(pitch, vel) => handleNoteOn(selectedTrack, pitch, vel)}
+                    onNoteOff={(pitch) => handleNoteOff(selectedTrack, pitch)}
+                  />
+                </div>
+              )}
           </div>
         )}
       </section>
