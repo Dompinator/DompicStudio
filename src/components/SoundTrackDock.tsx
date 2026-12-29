@@ -17,6 +17,7 @@ import {
   registerAudioBlob,
 } from '../audio/audioStore';
 import { audioEngine } from '../audio/audioEngine';
+import { isDesktopApp } from '../audio/vstBridge';
 import { NOTE_NAMES, POPULAR_SCALES, ScaleId } from '../utils/music';
 
 interface SoundTrackDockProps {
@@ -481,8 +482,9 @@ export const SoundTrackDock: React.FC<SoundTrackDockProps> = ({
         </div>
         {audioClips.length === 0 ? (
           <div className="px-4 py-6 rounded-md border border-dashed border-[#2B303A] bg-[#14171D] text-center text-xs text-[#6B7382]">
-            No audio clips yet. Hit <span className="text-[#ECEEF2] font-medium">Record Mic</span>, click{' '}
-            <span className="text-[#ECEEF2] font-medium">Import Audio</span>, or drag a sound from the left File Explorer.
+            No audio clips yet. Hit <span className="text-[#ECEEF2] font-medium">Record Mic</span> or click{' '}
+            <span className="text-[#ECEEF2] font-medium">Import Audio</span>
+            {isDesktopApp() ? ', or drag a sound from the left File Explorer.' : '.'}
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">

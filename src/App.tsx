@@ -47,6 +47,8 @@ import { groupSimultaneousArpNotes } from './audio/instruments';
 import { preloadDrumKitSamples, preloadProjectDrumSamples } from './audio/drumKits';
 import {
   ExplorerAudioItem,
+  ensureBundledAudioLoaded,
+  listBundledDesktopSamples,
   loadExplorerItems,
   saveExplorerItems,
 } from './audio/audioStore';
@@ -176,6 +178,11 @@ export default function App() {
   const [state, setState] = useState<DawState>(() => INITIAL_STATE);
   const [globalVstLibrary, setGlobalVstLibrary] = useState<VstPluginRef[]>(() => loadGlobalVstLibrary());
   const [explorerItems, setExplorerItems] = useState<ExplorerAudioItem[]>(() => loadExplorerItems());
+  const [bundledExplorerItems, setBundledExplorerItems] = useState<ExplorerAudioItem[]>([]);
+  const allExplorerItems = useMemo(
+    () => [...bundledExplorerItems, ...explorerItems],
+    [bundledExplorerItems, explorerItems]
+  );
   const [scrollResetToken, setScrollResetToken] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playheadBeat, setPlayheadBeat] = useState(0);
@@ -264,6 +271,19 @@ export default function App() {
   useEffect(() => {
     saveExplorerItems(explorerItems);
   }, [explorerItems]);
+
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    let cancelled = false;
+    void listBundledDesktopSamples().then((list) => {
+      if (!cancelled && list.length > 0) {
+        setBundledExplorerItems(list);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const buildSaveSignature = useCallback((s: DawState) => {
     return JSON.stringify({
@@ -1613,29 +1633,44 @@ export default function App() {
   const handleAssignSamplerPad = useCallback(
     (trackId: string, padIndex: number, item: ExplorerAudioItem) => {
       if (padIndex < 0 || padIndex >= 16) return;
-      setExplorerItems((prev) =>
-        prev.some((i) => i.id === item.id) ? prev : [...prev, item]
-      );
-      setState((prev) => ({
-        ...prev,
-        tracks: prev.tracks.map((t) => {
-          if (t.id !== trackId) return t;
-          const pads =
-            t.samplerPads && t.samplerPads.length === 16
-              ? [...t.samplerPads]
-              : createDefaultSamplerPads();
-          const current = pads[padIndex];
-          pads[padIndex] = {
-            ...current,
-            audioAssetId: item.id,
-            name: item.name,
-            durationSec: item.durationSec,
-            peaks: item.peaks,
-            gain: current.gain ?? 1,
-          };
-          return { ...t, samplerPads: pads };
-        }),
-      }));
+      const applyPad = (readyItem: ExplorerAudioItem) => {
+        if (!readyItem.builtIn) {
+          setExplorerItems((prev) =>
+            prev.some((i) => i.id === readyItem.id) ? prev : [...prev, readyItem]
+          );
+        }
+        setState((prev) => ({
+          ...prev,
+          tracks: prev.tracks.map((t) => {
+            if (t.id !== trackId) return t;
+            const pads =
+              t.samplerPads && t.samplerPads.length === 16
+                ? [...t.samplerPads]
+                : createDefaultSamplerPads();
+            const current = pads[padIndex];
+            pads[padIndex] = {
+              ...current,
+              audioAssetId: readyItem.id,
+              name: readyItem.name,
+              durationSec: readyItem.durationSec,
+              peaks: readyItem.peaks,
+              gain: current.gain ?? 1,
+            };
+            return { ...t, samplerPads: pads };
+          }),
+        }));
+      };
+
+      if (item.builtIn && item.peaks.length === 0) {
+        void ensureBundledAudioLoaded(item).then((ready) => {
+          setBundledExplorerItems((prev) =>
+            prev.map((p) => (p.id === ready.id ? ready : p))
+          );
+          applyPad(ready);
+        });
+        return;
+      }
+      applyPad(item);
     },
     []
   );
@@ -1763,77 +1798,93 @@ export default function App() {
 
   const handleDropAudioItem = useCallback(
     (targetTrackId: string | null, item: ExplorerAudioItem, startBeat: number) => {
-      // Ensure directly-dropped OS files & recordings also appear in the explorer list
-      setExplorerItems((prev) =>
-        prev.some((i) => i.id === item.id) ? prev : [...prev, item]
-      );
+      const applyDrop = (readyItem: ExplorerAudioItem) => {
+        // Ensure directly-dropped OS files & recordings also appear in the explorer list
+        if (!readyItem.builtIn) {
+          setExplorerItems((prev) =>
+            prev.some((i) => i.id === readyItem.id) ? prev : [...prev, readyItem]
+          );
+        }
 
-      const safeStart = Math.max(0, startBeat);
-      const lengthBeats = Math.max(0.5, item.durationSec * (stateRef.current.bpm / 60));
+        const safeStart = Math.max(0, startBeat);
+        const safeDur = Math.max(0.05, readyItem.durationSec || 0.5);
+        const lengthBeats = Math.max(0.5, safeDur * (stateRef.current.bpm / 60));
 
-      setState((prev) => {
-        const targetTrack = targetTrackId
-          ? prev.tracks.find((t) => t.id === targetTrackId)
-          : undefined;
+        setState((prev) => {
+          const targetTrack = targetTrackId
+            ? prev.tracks.find((t) => t.id === targetTrackId)
+            : undefined;
 
-        if (targetTrack && targetTrack.kind === 'audio') {
+          if (targetTrack && targetTrack.kind === 'audio') {
+            const newClip: AudioClip = {
+              id: createId('aclip'),
+              trackId: targetTrack.id,
+              audioAssetId: readyItem.id,
+              name: readyItem.name,
+              startBeat: safeStart,
+              durationSec: safeDur,
+              offsetSec: 0,
+              lengthBeats,
+              peaks: readyItem.peaks,
+            };
+            return {
+              ...prev,
+              tracks: prev.tracks.map((t) =>
+                t.id === targetTrack.id
+                  ? { ...t, audioClips: [...(t.audioClips ?? []), newClip] }
+                  : t
+              ),
+              selectedTrackId: targetTrack.id,
+              selectedClipId: null,
+            };
+          }
+
+          // Create a new Sound Track automatically when dropping onto empty space or a non-audio track
+          const newTrackId = createId('trk');
+          const cleanName = readyItem.name.replace(/\.(mp3|wav|ogg|webm)$/i, '').slice(0, 28) || 'Sound Track';
           const newClip: AudioClip = {
             id: createId('aclip'),
-            trackId: targetTrack.id,
-            audioAssetId: item.id,
-            name: item.name,
+            trackId: newTrackId,
+            audioAssetId: readyItem.id,
+            name: readyItem.name,
             startBeat: safeStart,
-            durationSec: item.durationSec,
+            durationSec: safeDur,
             offsetSec: 0,
             lengthBeats,
-            peaks: item.peaks,
+            peaks: readyItem.peaks,
+          };
+          const newTrack: Track = {
+            id: newTrackId,
+            name: cleanName,
+            kind: 'audio',
+            color: TRACK_COLORS[prev.tracks.length % TRACK_COLORS.length],
+            volume: 0.85,
+            muted: false,
+            solo: false,
+            pianoParams: { ...DEFAULT_PIANO_PARAMS },
+            vstParams: { ...DEFAULT_VST_PARAMS },
+            clips: [],
+            audioClips: [newClip],
           };
           return {
             ...prev,
-            tracks: prev.tracks.map((t) =>
-              t.id === targetTrack.id
-                ? { ...t, audioClips: [...(t.audioClips ?? []), newClip] }
-                : t
-            ),
-            selectedTrackId: targetTrack.id,
+            tracks: [...prev.tracks, newTrack],
+            selectedTrackId: newTrackId,
             selectedClipId: null,
           };
-        }
+        });
+      };
 
-        // Create a new Sound Track automatically when dropping onto empty space or a non-audio track
-        const newTrackId = createId('trk');
-        const cleanName = item.name.replace(/\.(mp3|wav|ogg|webm)$/i, '').slice(0, 28) || 'Sound Track';
-        const newClip: AudioClip = {
-          id: createId('aclip'),
-          trackId: newTrackId,
-          audioAssetId: item.id,
-          name: item.name,
-          startBeat: safeStart,
-          durationSec: item.durationSec,
-          offsetSec: 0,
-          lengthBeats,
-          peaks: item.peaks,
-        };
-        const newTrack: Track = {
-          id: newTrackId,
-          name: cleanName,
-          kind: 'audio',
-          color: TRACK_COLORS[prev.tracks.length % TRACK_COLORS.length],
-          volume: 0.85,
-          muted: false,
-          solo: false,
-          pianoParams: { ...DEFAULT_PIANO_PARAMS },
-          vstParams: { ...DEFAULT_VST_PARAMS },
-          clips: [],
-          audioClips: [newClip],
-        };
-        return {
-          ...prev,
-          tracks: [...prev.tracks, newTrack],
-          selectedTrackId: newTrackId,
-          selectedClipId: null,
-        };
-      });
+      if (item.builtIn && item.peaks.length === 0) {
+        void ensureBundledAudioLoaded(item).then((ready) => {
+          setBundledExplorerItems((prev) =>
+            prev.map((p) => (p.id === ready.id ? ready : p))
+          );
+          applyDrop(ready);
+        });
+        return;
+      }
+      applyDrop(item);
     },
     []
   );
@@ -4299,16 +4350,18 @@ export default function App() {
 
       {/* Main Arrangement / File Explorer + Track Scene */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        <FileExplorerSidebar
-          items={explorerItems}
-          onAddItems={handleAddExplorerItems}
-          onRemoveItem={handleRemoveExplorerItem}
-          onQuickAddAudioClip={handleQuickAddAudioClip}
-          onDropAudioItem={handleDropAudioItem}
-          onAudioDragTargetChange={setExternalAudioDropTarget}
-          onDropAudioToSamplerPad={handleAssignSamplerPad}
-          onSamplerPadHoverChange={setExternalSamplerPadHover}
-        />
+        {isDesktopApp() && (
+          <FileExplorerSidebar
+            items={allExplorerItems}
+            onAddItems={handleAddExplorerItems}
+            onRemoveItem={handleRemoveExplorerItem}
+            onQuickAddAudioClip={handleQuickAddAudioClip}
+            onDropAudioItem={handleDropAudioItem}
+            onAudioDragTargetChange={setExternalAudioDropTarget}
+            onDropAudioToSamplerPad={handleAssignSamplerPad}
+            onSamplerPadHoverChange={setExternalSamplerPadHover}
+          />
+        )}
 
         <TrackTimelineScene
           tracks={state.tracks}

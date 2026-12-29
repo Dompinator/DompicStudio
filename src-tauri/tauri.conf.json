@@ -16,6 +16,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "externalBin": ["binaries/vst-host"]
+    "externalBin": ["binaries/vst-host"],
+    "resources": ["resources/DompicStudio/**/*"]
   }
 }

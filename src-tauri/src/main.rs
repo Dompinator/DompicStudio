@@ -634,6 +634,200 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn resolve_bundled_samples_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(res_dir) = app.path().resource_dir() {
+        candidates.push(res_dir.join("resources").join("DompicStudio"));
+        candidates.push(res_dir.join("DompicStudio"));
+    }
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(dir) = exe_path.parent() {
+            candidates.push(dir.join("resources").join("DompicStudio"));
+            candidates.push(dir.join("DompicStudio"));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("src-tauri").join("resources").join("DompicStudio"));
+        candidates.push(cwd.join("resources").join("DompicStudio"));
+    }
+    candidates.into_iter().find(|p| p.exists() && p.is_dir())
+}
+
+fn is_audio_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|ext| matches!(ext.to_ascii_lowercase().as_str(), "wav" | "mp3" | "ogg" | "flac" | "m4a"))
+        .unwrap_or(false)
+}
+
+fn parse_wav_duration_sec(path: &Path) -> f64 {
+    let Ok(bytes) = fs::read(path) else {
+        return 0.0;
+    };
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return 0.0;
+    }
+    let mut offset = 12usize;
+    let mut byte_rate = 0u32;
+    let mut data_size = 0u32;
+    while offset + 8 <= bytes.len() {
+        let chunk_id = &bytes[offset..offset + 4];
+        let chunk_size = u32::from_le_bytes([
+            bytes[offset + 4],
+            bytes[offset + 5],
+            bytes[offset + 6],
+            bytes[offset + 7],
+        ]);
+        offset += 8;
+        if chunk_id == b"fmt " && chunk_size >= 12 && offset + 12 <= bytes.len() {
+            byte_rate = u32::from_le_bytes([
+                bytes[offset + 8],
+                bytes[offset + 9],
+                bytes[offset + 10],
+                bytes[offset + 11],
+            ]);
+        } else if chunk_id == b"data" {
+            data_size = chunk_size;
+            break;
+        }
+        let step = chunk_size as usize + (chunk_size as usize % 2);
+        if offset.saturating_add(step) > bytes.len() {
+            break;
+        }
+        offset += step;
+    }
+    if byte_rate > 0 && data_size > 0 {
+        (data_size as f64) / (byte_rate as f64)
+    } else {
+        0.0
+    }
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+fn collect_bundled_samples(base: &Path, current: &Path, out: &mut Vec<serde_json::Value>) {
+    let Ok(entries) = fs::read_dir(current) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            collect_bundled_samples(base, &path, out);
+        } else if path.is_file() && is_audio_extension(&path) {
+            let Ok(rel) = path.strip_prefix(base) else {
+                continue;
+            };
+            let rel_posix = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().to_string())
+                .collect::<Vec<_>>()
+                .join("/");
+            let Some(file_name) = path.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()) else {
+                continue;
+            };
+            let parent_rel = rel
+                .parent()
+                .map(|p| {
+                    p.components()
+                        .map(|c| c.as_os_str().to_string_lossy().to_string())
+                        .collect::<Vec<_>>()
+                        .join("/")
+                })
+                .unwrap_or_default();
+            let folder = if parent_rel.is_empty() {
+                "DompicStudio".to_string()
+            } else {
+                format!("DompicStudio/{}", parent_rel)
+            };
+            let size_bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            let duration_sec = if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("wav"))
+                .unwrap_or(false)
+            {
+                parse_wav_duration_sec(&path)
+            } else {
+                0.0
+            };
+            let mime_type = match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+                "mp3" => "audio/mpeg",
+                "ogg" => "audio/ogg",
+                "flac" => "audio/flac",
+                "m4a" => "audio/mp4",
+                _ => "audio/wav",
+            };
+            out.push(serde_json::json!({
+                "id": format!("builtin:{}", rel_posix),
+                "name": file_name,
+                "folder": folder,
+                "bundledRelPath": rel_posix,
+                "sizeBytes": size_bytes,
+                "durationSec": duration_sec,
+                "mimeType": mime_type,
+                "builtIn": true
+            }));
+        }
+    }
+}
+
+#[tauri::command]
+async fn dompic_list_bundled_samples(app: tauri::AppHandle) -> Result<Vec<serde_json::Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut out = Vec::new();
+        if let Some(base) = resolve_bundled_samples_dir(&app) {
+            collect_bundled_samples(&base, &base, &mut out);
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {}", e))?
+}
+
+#[tauri::command]
+async fn dompic_read_bundled_sample(app: tauri::AppHandle, rel_path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let trimmed = rel_path.trim().replace('\\', "/");
+        if trimmed.is_empty()
+            || trimmed.starts_with('/')
+            || trimmed.contains(':')
+            || trimmed.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..")
+        {
+            return Err("Invalid bundled sample path.".into());
+        }
+        let base = resolve_bundled_samples_dir(&app)
+            .ok_or_else(|| "Bundled DompicStudio samples folder was not found.".to_string())?;
+        let candidate = base.join(&trimmed);
+        if !candidate.is_file() || !is_audio_extension(&candidate) {
+            return Err("Bundled sample file not found.".into());
+        }
+        let canon_base = fs::canonicalize(&base).map_err(|e| format!("Path error: {}", e))?;
+        let canon_file = fs::canonicalize(&candidate).map_err(|e| format!("Path error: {}", e))?;
+        if !canon_file.starts_with(&canon_base) {
+            return Err("Access denied outside bundled samples folder.".into());
+        }
+        let bytes = fs::read(&canon_file).map_err(|e| format!("Failed to read bundled sample: {}", e))?;
+        Ok(base64_encode(&bytes))
+    })
+    .await
+    .map_err(|e| format!("Task failed: {}", e))?
+}
+
 #[tauri::command]
 async fn dompic_export_standalone(
     app: tauri::AppHandle,
@@ -847,7 +1041,9 @@ fn main() {
             dompic_delete_project,
             dompic_load_wave_theme,
             dompic_save_wave_theme,
-            dompic_export_standalone
+            dompic_export_standalone,
+            dompic_list_bundled_samples,
+            dompic_read_bundled_sample
         ])
         .setup(|app| {
             // Manage guard immediately, then spawn vst-host.exe on a background thread

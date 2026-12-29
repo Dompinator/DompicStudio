@@ -17,6 +17,7 @@ import {
 import {
   ExplorerAudioItem,
   deleteStoredAsset,
+  ensureBundledAudioLoaded,
   formatAudioDuration,
   isSupportedAudioFile,
   registerAudioBlob,
@@ -341,6 +342,9 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
       return;
     }
     setPreviewingId(item.id);
+    if (item.builtIn) {
+      await ensureBundledAudioLoaded(item);
+    }
     const ok = await audioEngine.previewAudioAsset(item.id, () => {
       setPreviewingId((cur) => (cur === item.id ? null : cur));
     });
@@ -367,22 +371,46 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
     );
   }, [items, search]);
 
-  const grouped = useMemo(() => {
-    const folders = new Map<string, ExplorerAudioItem[]>();
-    const root: ExplorerAudioItem[] = [];
-    for (const item of filtered) {
-      if (!item.folder) {
-        root.push(item);
-      } else {
-        const list = folders.get(item.folder) ?? [];
-        list.push(item);
-        folders.set(item.folder, list);
-      }
-    }
-    return {
-      root,
-      folders: Array.from(folders.entries()).sort((a, b) => a[0].localeCompare(b[0])),
+  type FolderNode = {
+    name: string;
+    path: string;
+    subfolders: Map<string, FolderNode>;
+    files: ExplorerAudioItem[];
+    totalCount: number;
+  };
+
+  const folderTree = useMemo(() => {
+    const rootNode: FolderNode = {
+      name: '',
+      path: '',
+      subfolders: new Map(),
+      files: [],
+      totalCount: 0,
     };
+    for (const item of filtered) {
+      const parts = item.folder ? item.folder.split('/').filter(Boolean) : [];
+      let cur = rootNode;
+      cur.totalCount += 1;
+      for (let i = 0; i < parts.length; i++) {
+        const seg = parts[i];
+        const nextPath = cur.path ? `${cur.path}/${seg}` : seg;
+        let child = cur.subfolders.get(seg);
+        if (!child) {
+          child = {
+            name: seg,
+            path: nextPath,
+            subfolders: new Map(),
+            files: [],
+            totalCount: 0,
+          };
+          cur.subfolders.set(seg, child);
+        }
+        child.totalCount += 1;
+        cur = child;
+      }
+      cur.files.push(item);
+    }
+    return rootNode;
   }, [filtered]);
 
   const toggleFolder = (folder: string) => {
@@ -394,8 +422,16 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
     });
   };
 
-  const renderAudioRow = (item: ExplorerAudioItem, indented = false) => {
+  const formatSampleDuration = (sec: number): string => {
+    if (!Number.isFinite(sec) || sec <= 0) return 'WAV';
+    if (sec < 1) return `${sec.toFixed(1)}s`;
+    return formatAudioDuration(sec);
+  };
+
+  const renderAudioRow = (item: ExplorerAudioItem, depth = 0) => {
     const isPlaying = previewingId === item.id;
+    const isProtected = Boolean(item.builtIn);
+    const padLeft = 8 + depth * 12;
     return (
       <div
         key={item.id}
@@ -412,7 +448,8 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
         onDoubleClick={() => onQuickAddAudioClip(item)}
         className={`group flex items-center gap-1.5 py-1.5 pr-2 rounded-md hover:bg-[#222731] cursor-grab active:cursor-grabbing transition-colors touch-none ${
           dragGhost?.item.id === item.id ? 'bg-[#222731] ring-1 ring-[#4FA686]/60' : ''
-        } ${indented ? 'pl-6' : 'pl-2'}`}
+        }`}
+        style={{ paddingLeft: `${padLeft}px` }}
         title={`Drag "${item.name}" onto a Sound Track or timeline (or double-click to add)`}
       >
         <button
@@ -437,22 +474,77 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
           {item.name}
         </span>
 
-        <span className="text-[10px] font-mono text-[#6B7382] shrink-0 group-hover:hidden tabular-nums">
-          {formatAudioDuration(item.durationSec)}
+        <span
+          className={`text-[10px] font-mono text-[#6B7382] shrink-0 tabular-nums ${
+            isProtected ? '' : 'group-hover:hidden'
+          }`}
+        >
+          {formatSampleDuration(item.durationSec)}
         </span>
 
+        {!isProtected && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleDelete(item);
+            }}
+            className="hidden group-hover:flex w-5 h-5 rounded items-center justify-center text-[#8E96A4] hover:text-[#FCA5A5] hover:bg-[#111317] shrink-0"
+            title="Remove from explorer"
+            aria-label={`Remove ${item.name}`}
+          >
+            <Trash2 className="w-3 h-3" />
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  const renderFolderNode = (node: FolderNode, depth: number): React.ReactNode => {
+    const isCollapsed = collapsedFolders.has(node.path);
+    const isDompicRoot = node.path === 'DompicStudio';
+    const sortedSubfolders = Array.from(node.subfolders.values()).sort((a, b) =>
+      a.name.localeCompare(b.name)
+    );
+    return (
+      <div key={node.path} className="space-y-0.5">
         <button
           type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            handleDelete(item);
-          }}
-          className="hidden group-hover:flex w-5 h-5 rounded items-center justify-center text-[#8E96A4] hover:text-[#FCA5A5] hover:bg-[#111317] shrink-0"
-          title="Remove from explorer"
-          aria-label={`Remove ${item.name}`}
+          onClick={() => toggleFolder(node.path)}
+          className="w-full py-1.5 pr-2 rounded flex items-center gap-1.5 text-left hover:bg-[#1E222A] transition-colors"
+          style={{ paddingLeft: `${6 + depth * 12}px` }}
         >
-          <Trash2 className="w-3 h-3" />
+          {isCollapsed ? (
+            <ChevronRight className="w-3 h-3 text-[#6B7382] shrink-0" />
+          ) : (
+            <ChevronDown className="w-3 h-3 text-[#6B7382] shrink-0" />
+          )}
+          {isCollapsed ? (
+            <Folder
+              className={`w-3.5 h-3.5 shrink-0 ${isDompicRoot ? 'text-[#D96BC9]' : 'text-[#E88D3F]'}`}
+            />
+          ) : (
+            <FolderOpen
+              className={`w-3.5 h-3.5 shrink-0 ${isDompicRoot ? 'text-[#D96BC9]' : 'text-[#E88D3F]'}`}
+            />
+          )}
+          <span
+            className={`text-[11.5px] truncate flex-1 ${
+              isDompicRoot ? 'font-semibold text-[#ECEEF2]' : 'font-medium text-[#C5CBD6]'
+            }`}
+          >
+            {node.name}
+          </span>
+          <span className="text-[10px] text-[#6B7382] shrink-0 tabular-nums">
+            {node.totalCount}
+          </span>
         </button>
+        {!isCollapsed && (
+          <>
+            {sortedSubfolders.map((sub) => renderFolderNode(sub, depth + 1))}
+            {node.files.map((item) => renderAudioRow(item, depth + 1))}
+          </>
+        )}
       </div>
     );
   };
@@ -610,37 +702,14 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
               </p>
             ) : (
               <>
-                {grouped.folders.map(([folderName, folderItems]) => {
-                  const isCollapsed = collapsedFolders.has(folderName);
-                  return (
-                    <div key={folderName} className="space-y-0.5">
-                      <button
-                        type="button"
-                        onClick={() => toggleFolder(folderName)}
-                        className="w-full px-1.5 py-1.5 rounded flex items-center gap-1.5 text-left hover:bg-[#1E222A] transition-colors"
-                      >
-                        {isCollapsed ? (
-                          <ChevronRight className="w-3 h-3 text-[#6B7382] shrink-0" />
-                        ) : (
-                          <ChevronDown className="w-3 h-3 text-[#6B7382] shrink-0" />
-                        )}
-                        {isCollapsed ? (
-                          <Folder className="w-3.5 h-3.5 text-[#E88D3F] shrink-0" />
-                        ) : (
-                          <FolderOpen className="w-3.5 h-3.5 text-[#E88D3F] shrink-0" />
-                        )}
-                        <span className="text-[11.5px] font-medium text-[#C5CBD6] truncate flex-1">
-                          {folderName}
-                        </span>
-                        <span className="text-[10px] text-[#6B7382] shrink-0 tabular-nums">
-                          {folderItems.length}
-                        </span>
-                      </button>
-                      {!isCollapsed && folderItems.map((item) => renderAudioRow(item, true))}
-                    </div>
-                  );
-                })}
-                {grouped.root.map((item) => renderAudioRow(item, false))}
+                {Array.from(folderTree.subfolders.values())
+                  .sort((a, b) => {
+                    if (a.path === 'DompicStudio') return -1;
+                    if (b.path === 'DompicStudio') return 1;
+                    return a.name.localeCompare(b.name);
+                  })
+                  .map((node) => renderFolderNode(node, 0))}
+                {folderTree.files.map((item) => renderAudioRow(item, 0))}
               </>
             )}
           </div>

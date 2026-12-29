@@ -14,6 +14,114 @@ export interface ExplorerAudioItem {
   mimeType: string;
   peaks: number[];
   addedAt: number;
+  builtIn?: boolean;
+  bundledRelPath?: string;
+}
+
+interface TauriInvokeLike {
+  invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+}
+
+function getTauriInvoke(): TauriInvokeLike['invoke'] | null {
+  const tauri = (window as unknown as { __TAURI_INTERNALS__?: TauriInvokeLike })
+    .__TAURI_INTERNALS__;
+  return tauri?.invoke ?? null;
+}
+
+function base64ToArrayBuffer(b64: string): ArrayBuffer {
+  const binary = window.atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+async function fetchBundledRawBuffer(assetId: string, relPath?: string): Promise<ArrayBuffer | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  const resolvedRel =
+    relPath || (assetId.startsWith('builtin:') ? assetId.slice('builtin:'.length) : '');
+  if (!resolvedRel) return null;
+  try {
+    const b64 = (await invoke('dompic_read_bundled_sample', { relPath: resolvedRel })) as string;
+    if (!b64) return null;
+    const raw = base64ToArrayBuffer(b64);
+    rawBufferCache.set(assetId, raw);
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+export async function listBundledDesktopSamples(): Promise<ExplorerAudioItem[]> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return [];
+  try {
+    const rawList = (await invoke('dompic_list_bundled_samples')) as Array<{
+      id: string;
+      name: string;
+      folder: string;
+      bundledRelPath: string;
+      sizeBytes: number;
+      durationSec: number;
+      mimeType: string;
+      builtIn: boolean;
+    }>;
+    if (!Array.isArray(rawList)) return [];
+    return rawList.map((entry) => ({
+      id: entry.id,
+      name: entry.name,
+      folder: entry.folder || 'DompicStudio',
+      durationSec: Number.isFinite(entry.durationSec) ? entry.durationSec : 0,
+      sizeBytes: Number.isFinite(entry.sizeBytes) ? entry.sizeBytes : 0,
+      mimeType: entry.mimeType || 'audio/wav',
+      peaks: [],
+      addedAt: 0,
+      builtIn: true,
+      bundledRelPath: entry.bundledRelPath,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export async function ensureBundledAudioLoaded(item: ExplorerAudioItem): Promise<ExplorerAudioItem> {
+  if (!item.builtIn && !item.id.startsWith('builtin:')) return item;
+  const relPath =
+    item.bundledRelPath || (item.id.startsWith('builtin:') ? item.id.slice('builtin:'.length) : '');
+  if (!relPath) return item;
+
+  const existingBuffer = decodedCache.get(item.id);
+  if (existingBuffer && item.peaks.length > 0) return item;
+
+  let raw = rawBufferCache.get(item.id) ?? null;
+  if (!raw) {
+    const stored = await getStoredAsset(item.id).catch(() => null);
+    if (stored) {
+      raw = stored.buffer;
+      rawBufferCache.set(item.id, raw);
+    } else {
+      raw = await fetchBundledRawBuffer(item.id, relPath);
+    }
+  }
+  if (!raw) return item;
+
+  const ctx = getDecodeContext();
+  const audioBuffer = existingBuffer ?? (await ctx.decodeAudioData(raw.slice(0)));
+  decodedCache.set(item.id, audioBuffer);
+  await putStoredAsset({
+    id: item.id,
+    name: item.name,
+    mimeType: item.mimeType || 'audio/wav',
+    buffer: raw,
+  }).catch(() => {});
+
+  return {
+    ...item,
+    durationSec: audioBuffer.duration,
+    peaks: extractWaveformPeaks(audioBuffer, 96),
+  };
 }
 
 interface StoredAssetRecord {
@@ -186,9 +294,13 @@ export async function getDecodedAudioBuffer(assetId: string): Promise<AudioBuffe
     let raw = rawBufferCache.get(assetId);
     if (!raw) {
       const record = await getStoredAsset(assetId);
-      if (!record) return null;
-      raw = record.buffer;
-      rawBufferCache.set(assetId, raw);
+      if (record) {
+        raw = record.buffer;
+        rawBufferCache.set(assetId, raw);
+      } else if (assetId.startsWith('builtin:')) {
+        raw = (await fetchBundledRawBuffer(assetId)) ?? undefined;
+      }
+      if (!raw) return null;
     }
     const ctx = getDecodeContext();
     const audioBuffer = await ctx.decodeAudioData(raw.slice(0));
@@ -221,9 +333,13 @@ export async function preloadAudioAssetForContext(
       let raw = rawBufferCache.get(assetId);
       if (!raw) {
         const record = await getStoredAsset(assetId);
-        if (!record) return null;
-        raw = record.buffer;
-        rawBufferCache.set(assetId, raw);
+        if (record) {
+          raw = record.buffer;
+          rawBufferCache.set(assetId, raw);
+        } else if (assetId.startsWith('builtin:')) {
+          raw = (await fetchBundledRawBuffer(assetId)) ?? undefined;
+        }
+        if (!raw) return null;
       }
       const decoded = await ctx.decodeAudioData(raw.slice(0));
       map.set(assetId, decoded);
@@ -272,7 +388,8 @@ export function loadExplorerItems(): ExplorerAudioItem[] {
 
 export function saveExplorerItems(items: ExplorerAudioItem[]): void {
   try {
-    window.localStorage.setItem(EXPLORER_TREE_KEY, JSON.stringify(items));
+    const userOnly = items.filter((i) => !i.builtIn && !i.id.startsWith('builtin:'));
+    window.localStorage.setItem(EXPLORER_TREE_KEY, JSON.stringify(userOnly));
   } catch {
     // Ignore localStorage quota issues
   }
