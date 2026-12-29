@@ -16,6 +16,10 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
+  ArpControls,
+  ArpModeId,
+  ArpRateId,
+  DEFAULT_ARP_CONTROLS,
   INSTRUMENT_CATEGORIES,
   InstrumentPresetMeta,
   PianoParams,
@@ -487,6 +491,113 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
             </label>
           </div>
         </div>
+
+        {/* Arp Controls Strip */}
+        {!p.dompicWaveParams && p.preset.startsWith('arp-') && (() => {
+          const arpCtrl: ArpControls = { ...DEFAULT_ARP_CONTROLS, ...p.arpControls };
+          const updateArp = (patch: Partial<ArpControls>) =>
+            onUpdatePianoParams(track.id, { arpControls: { ...arpCtrl, ...patch } });
+          return (
+            <div className="flex flex-wrap items-center gap-4 px-3 py-2 rounded-md bg-[#111317] border border-[#2B303A] text-xs">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-[#D96BC9] shrink-0">
+                Arp Controls
+              </span>
+
+              <label className="flex items-center gap-1.5 text-[#8E96A4]">
+                <span>Rate</span>
+                <select
+                  value={arpCtrl.rate}
+                  onChange={(e) => updateArp({ rate: e.target.value as ArpRateId })}
+                  className="h-6 bg-[#181B21] border border-[#2B303A] rounded px-2 text-[11px] text-[#ECEEF2] focus:outline-none focus:border-[#D96BC9]"
+                >
+                  <option value="default">Default</option>
+                  <option value="1/4">1/4</option>
+                  <option value="1/8">1/8</option>
+                  <option value="1/8T">1/8T</option>
+                  <option value="1/16">1/16</option>
+                  <option value="1/16T">1/16T</option>
+                </select>
+              </label>
+
+              <label className="flex items-center gap-1.5 text-[#8E96A4]">
+                <span>Mode</span>
+                <select
+                  value={arpCtrl.mode}
+                  onChange={(e) => updateArp({ mode: e.target.value as ArpModeId })}
+                  className="h-6 bg-[#181B21] border border-[#2B303A] rounded px-2 text-[11px] text-[#ECEEF2] focus:outline-none focus:border-[#D96BC9]"
+                >
+                  <option value="default">Default</option>
+                  <option value="up">Up</option>
+                  <option value="down">Down</option>
+                  <option value="up-down">Up-Down</option>
+                  <option value="random">Random</option>
+                </select>
+              </label>
+
+              <label className="flex items-center gap-2 text-[#8E96A4]">
+                <span>Gate</span>
+                <input
+                  type="range"
+                  min={0.2}
+                  max={1.2}
+                  step={0.05}
+                  value={arpCtrl.gate}
+                  onChange={(e) => updateArp({ gate: Number(e.target.value) })}
+                  className="studio-slider w-16"
+                />
+                <span className="w-8 text-[10px] font-mono tabular-nums text-[#C5CBD6]">
+                  {Math.round(arpCtrl.gate * 100)}%
+                </span>
+              </label>
+
+              <label className="flex items-center gap-2 text-[#8E96A4]">
+                <span>Swing</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={0.65}
+                  step={0.01}
+                  value={arpCtrl.swing}
+                  onChange={(e) => updateArp({ swing: Number(e.target.value) })}
+                  className="studio-slider w-16"
+                />
+                <span className="w-7 text-[10px] font-mono tabular-nums text-[#C5CBD6]">
+                  {Math.round(arpCtrl.swing * 100)}%
+                </span>
+              </label>
+
+              <label className="flex items-center gap-2 text-[#8E96A4]">
+                <span>Delay</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={arpCtrl.delay}
+                  onChange={(e) => updateArp({ delay: Number(e.target.value) })}
+                  className="studio-slider w-16"
+                />
+                <span className="w-8 text-[10px] font-mono tabular-nums text-[#C5CBD6]">
+                  {Math.round(arpCtrl.delay * 100)}%
+                </span>
+              </label>
+
+              {(arpCtrl.rate !== 'default' ||
+                arpCtrl.mode !== 'default' ||
+                Math.abs(arpCtrl.gate - DEFAULT_ARP_CONTROLS.gate) > 0.001 ||
+                arpCtrl.swing > 0.001 ||
+                Math.abs(arpCtrl.delay - DEFAULT_ARP_CONTROLS.delay) > 0.001) && (
+                <button
+                  type="button"
+                  onClick={() => onUpdatePianoParams(track.id, { arpControls: { ...DEFAULT_ARP_CONTROLS } })}
+                  className="ml-auto h-6 px-2 rounded bg-[#1E232C] hover:bg-[#2A303D] border border-[#343B4A] text-[10px] font-medium text-[#C5CBD6] transition-colors"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Playable Piano */}
         <PlayablePiano

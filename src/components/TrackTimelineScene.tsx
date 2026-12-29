@@ -1909,6 +1909,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                   track.groupParentId && track.groupParentId !== track.id
                     ? trackById.get(track.groupParentId) ?? null
                     : null;
+                const isFxMergedIntoParent = Boolean(parentTrack?.mergeGroupEffects);
                 const isGroupingAnchor = groupingParentId === track.id;
                 const isChildOfGroupingAnchor = Boolean(groupingParentId && track.groupParentId === groupingParentId);
                 const canDragIntoGroup = Boolean(
@@ -2128,31 +2129,35 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                       </button>
                     )}
 
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onOpenTrackEffects(track.id);
-                      }}
-                      className={`relative flex items-center justify-center w-5 h-5 rounded transition-colors ${
-                        isEffectsOpenForTrack
-                          ? 'bg-[#E88D3F]/25 text-[#E88D3F] ring-1 ring-[#E88D3F]/60'
-                          : fxCount > 0
-                          ? 'bg-[#111317] text-[#E88D3F] hover:bg-[#232834]'
-                          : 'text-[#8E96A4] hover:text-[#E88D3F] hover:bg-[#111317]'
-                      }`}
-                      title={
-                        fxCount > 0
-                          ? `Open Track Effects (${fxCount} active)`
-                          : 'Open Track Effects'
-                      }
-                      aria-label={`Open Track Effects for ${track.name}`}
-                    >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      {fxCount > 0 && (
-                        <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-[#E88D3F]" />
-                      )}
-                    </button>
+                    {!isFxMergedIntoParent && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenTrackEffects(track.id);
+                        }}
+                        className={`relative flex items-center justify-center w-5 h-5 rounded transition-colors ${
+                          isEffectsOpenForTrack
+                            ? 'bg-[#E88D3F]/25 text-[#E88D3F] ring-1 ring-[#E88D3F]/60'
+                            : fxCount > 0
+                            ? 'bg-[#111317] text-[#E88D3F] hover:bg-[#232834]'
+                            : 'text-[#8E96A4] hover:text-[#E88D3F] hover:bg-[#111317]'
+                        }`}
+                        title={
+                          track.mergeGroupEffects && isGroupParent
+                            ? `Open Shared Group Effects (${fxCount} active · ${childTracks.length} child${childTracks.length === 1 ? '' : 'ren'})`
+                            : fxCount > 0
+                            ? `Open Track Effects (${fxCount} active)`
+                            : 'Open Track Effects'
+                        }
+                        aria-label={`Open Track Effects for ${track.name}`}
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        {fxCount > 0 && (
+                          <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-[#E88D3F]" />
+                        )}
+                      </button>
+                    )}
                   </div>
 
                   {/* Right column: Row 1 (color + name + automation play button + delete) & Row 2 (M / S / Cable / Volume) */}

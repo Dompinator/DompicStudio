@@ -592,6 +592,25 @@ export interface VstPluginRef {
   addedAt: number;
 }
 
+export type ArpRateId = 'default' | '1/4' | '1/8' | '1/8T' | '1/16' | '1/16T';
+export type ArpModeId = 'default' | 'up' | 'down' | 'up-down' | 'random';
+
+export interface ArpControls {
+  rate: ArpRateId;
+  mode: ArpModeId;
+  gate: number; // 0.2..1.2 multiplier
+  swing: number; // 0..0.65
+  delay: number; // 0..1 wet delay mix scale (0.5 = default preset level)
+}
+
+export const DEFAULT_ARP_CONTROLS: ArpControls = {
+  rate: 'default',
+  mode: 'default',
+  gate: 1,
+  swing: 0,
+  delay: 0.5,
+};
+
 export interface PianoParams {
   preset: PianoPresetId;
   attack: number; // seconds
@@ -599,6 +618,7 @@ export interface PianoParams {
   brightness: number; // 0..1 filter openness
   reverb: number; // 0..1 wet send
   octave: number; // base display octave for keyboard (default 3 => C3..C5)
+  arpControls?: ArpControls;
   publishedInstrumentId?: string;
   publishedName?: string;
   publishedCategory?: string;
@@ -641,6 +661,7 @@ export interface Track {
   autoTune?: TrackAutoTuneConfig;
   groupParentId?: string | null;
   groupCollapsed?: boolean;
+  mergeGroupEffects?: boolean;
   clips: MidiClip[];
   audioClips?: AudioClip[];
   samplerPads?: SamplerPad[];

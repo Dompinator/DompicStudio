@@ -68,6 +68,8 @@ class StudioAudioEngine {
   private currentBpm = 120;
   private dompicBuses = new Map<string, DompicWaveFxBus>();
   private trackFxBuses = new Map<string, TrackFxBus>();
+  private tracksById = new Map<string, Track>();
+  private mergedChildPreNodes = new Map<string, { gain: GainNode; panner: StereoPannerNode; parentId: string }>();
   private trackOutputGains = new Map<string, GainNode>();
   private trackOutputPanners = new Map<string, StereoPannerNode>();
   private sidechainSmoothGain = new Map<string, number>();
@@ -119,7 +121,39 @@ class StudioAudioEngine {
     return gain;
   }
 
-  private getOrUpdateTrackFxBus(track: Track): TrackFxBus {
+  syncProjectTracks(tracks: Track[]): void {
+    const nextMap = new Map<string, Track>();
+    for (const t of tracks) {
+      nextMap.set(t.id, t);
+    }
+    this.tracksById = nextMap;
+    // Clean up stale child pre-nodes whose parent unmerged, changed, or was deleted
+    for (const [childId, entry] of this.mergedChildPreNodes.entries()) {
+      const child = nextMap.get(childId);
+      const parent = child?.groupParentId ? nextMap.get(child.groupParentId) : undefined;
+      if (!child || !parent || !parent.mergeGroupEffects || parent.id !== entry.parentId) {
+        try {
+          entry.gain.disconnect();
+          entry.panner.disconnect();
+        } catch {
+          // Already disconnected
+        }
+        this.mergedChildPreNodes.delete(childId);
+      }
+    }
+  }
+
+  private getEffectiveFxTarget(track: Track): Track {
+    if (track.groupParentId && track.groupParentId !== track.id) {
+      const parent = this.tracksById.get(track.groupParentId);
+      if (parent && parent.mergeGroupEffects) {
+        return parent;
+      }
+    }
+    return track;
+  }
+
+  private ensureRawTrackFxBus(track: Track): TrackFxBus {
     const ctx = this.ensureContext();
     const trackOut = this.getOrCreateTrackOutputGain(track.id, track.muted ? 0 : track.volume, track.pan ?? 0);
     const panner = this.trackOutputPanners.get(track.id);
@@ -143,6 +177,43 @@ class StudioAudioEngine {
     return bus;
   }
 
+  private getOrUpdateTrackFxBus(track: Track): TrackFxBus {
+    const ctx = this.ensureContext();
+    const target = this.getEffectiveFxTarget(track);
+    const targetBus = this.ensureRawTrackFxBus(target);
+
+    if (target.id !== track.id) {
+      // Child feeds its own volume/pan/mute straight into Parent's shared group TrackFxBus!
+      let entry = this.mergedChildPreNodes.get(track.id);
+      if (!entry || entry.parentId !== target.id) {
+        if (entry) {
+          try {
+            entry.gain.disconnect();
+            entry.panner.disconnect();
+          } catch {
+            // Already disconnected
+          }
+        }
+        const gain = ctx.createGain();
+        const panner = ctx.createStereoPanner();
+        gain.connect(panner);
+        panner.connect(targetBus.input);
+        entry = { gain, panner, parentId: target.id };
+        this.mergedChildPreNodes.set(track.id, entry);
+      }
+      entry.gain.gain.setTargetAtTime(track.muted ? 0 : Math.max(0, Math.min(1, track.volume)), ctx.currentTime, 0.012);
+      entry.panner.pan.setTargetAtTime(Math.max(-1, Math.min(1, track.pan ?? 0)), ctx.currentTime, 0.012);
+      return {
+        input: entry.gain,
+        analyser: targetBus.analyser,
+        update: (...args: Parameters<TrackFxBus['update']>) => targetBus.update(...args),
+        disconnect: () => {},
+      } as unknown as TrackFxBus;
+    }
+
+    return targetBus;
+  }
+
   syncTrackFx(track: Track, bpm: number): void {
     this.currentBpm = Math.max(40, Math.min(240, bpm || 120));
     if (!this.ctx) return;
@@ -153,6 +224,16 @@ class StudioAudioEngine {
   }
 
   disposeTrackFx(trackId: string): void {
+    const childEntry = this.mergedChildPreNodes.get(trackId);
+    if (childEntry) {
+      try {
+        childEntry.gain.disconnect();
+        childEntry.panner.disconnect();
+      } catch {
+        // Ignore
+      }
+      this.mergedChildPreNodes.delete(trackId);
+    }
     const bus = this.trackFxBuses.get(trackId);
     if (bus) {
       bus.disconnect();

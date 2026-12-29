@@ -93,6 +93,9 @@ interface TrackEffectsDockProps {
   onPasteFx: (trackId: string) => void;
   onFxDragStart?: (info: { sourceTrackId: string; fxId?: TrackFxId; label: string }) => void;
   onFxDragEnd?: () => void;
+  groupChildCount?: number;
+  isGroupEffectsMerged?: boolean;
+  onToggleMergeGroupEffects?: (parentTrackId: string) => void;
 }
 
 const STUDIO_KNOB_THEME: DompicWaveTheme = {
@@ -195,6 +198,9 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
   onPasteFx,
   onFxDragStart,
   onFxDragEnd,
+  groupChildCount = 0,
+  isGroupEffectsMerged = false,
+  onToggleMergeGroupEffects,
 }) => {
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [fxSearch, setFxSearch] = useState('');
@@ -782,6 +788,30 @@ export const TrackEffectsDock: React.FC<TrackEffectsDockProps> = ({
               <ClipboardPaste className="w-3 h-3 text-[#4FA686]" />
               <span>Paste{clipboard ? ` (${clipboard.label})` : ''}</span>
             </button>
+
+            {groupChildCount > 0 && onToggleMergeGroupEffects && (
+              <button
+                type="button"
+                onClick={() => onToggleMergeGroupEffects(track.id)}
+                className={`h-6 px-3 rounded border text-[11px] font-bold tracking-wide flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 ${
+                  isGroupEffectsMerged
+                    ? 'bg-[#4FA686] hover:bg-[#5CB896] border-[#7FD1B0] text-[#0D1311] shadow-[0_0_12px_rgba(79,166,134,0.35)]'
+                    : 'bg-[#E88D3F]/20 hover:bg-[#E88D3F]/30 border-[#E88D3F] text-[#FBBF24] shadow-[0_0_10px_rgba(232,141,63,0.22)]'
+                }`}
+                title={
+                  isGroupEffectsMerged
+                    ? `Click to unmerge effects from ${groupChildCount} grouped child track${groupChildCount === 1 ? '' : 's'}`
+                    : `Apply ${track.name}'s Effects to all ${groupChildCount} grouped child track${groupChildCount === 1 ? '' : 's'} and hide their individual FX buttons`
+                }
+              >
+                <Sparkles className="w-3 h-3 shrink-0" />
+                <span>
+                  {isGroupEffectsMerged
+                    ? `GROUP EFFECTS MERGED (${groupChildCount})`
+                    : 'MERGE GROUP EFFECTS'}
+                </span>
+              </button>
+            )}
           </div>
 
           {/* Right: DompicStudio > Effects Preset Controls */}

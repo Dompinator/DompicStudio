@@ -733,6 +733,28 @@ export default function App() {
     return selectedTrack.clips[0] ?? null;
   }, [selectedTrack, state.selectedClipId]);
 
+  // Keep live audio engine track map synced so merged group effects route children into their parent FX bus
+  useEffect(() => {
+    audioEngine.syncProjectTracks(state.tracks);
+  }, [state.tracks]);
+
+  const selectedParentTrack = useMemo(() => {
+    if (!selectedTrack?.groupParentId || selectedTrack.groupParentId === selectedTrack.id) return null;
+    return state.tracks.find((t) => t.id === selectedTrack.groupParentId) ?? null;
+  }, [state.tracks, selectedTrack]);
+
+  const effectiveEffectsTrack = useMemo(() => {
+    if (selectedParentTrack?.mergeGroupEffects) return selectedParentTrack;
+    return selectedTrack;
+  }, [selectedParentTrack, selectedTrack]);
+
+  const effectiveEffectsChildCount = useMemo(() => {
+    if (!effectiveEffectsTrack) return 0;
+    return state.tracks.filter(
+      (t) => t.groupParentId === effectiveEffectsTrack.id && t.id !== effectiveEffectsTrack.id
+    ).length;
+  }, [state.tracks, effectiveEffectsTrack]);
+
   // Track debounced Undo/Redo history for arrangement edits (clips, notes, tracks)
   useEffect(() => {
     if (!activeProjectId) return;
@@ -750,18 +772,35 @@ export default function App() {
     if (historyTimerRef.current !== null) {
       window.clearTimeout(historyTimerRef.current);
     }
-    const tracksSnapshot = state.tracks;
+    const serializedNow = JSON.stringify(state.tracks);
+    if (serializedNow === lastCommittedTracksRef.current) {
+      historyTimerRef.current = null;
+      if (pendingUndoSnapshotRef.current !== null) {
+        pendingUndoSnapshotRef.current = null;
+        syncHistoryCounts();
+      }
+      return;
+    }
+    if (pendingUndoSnapshotRef.current === null) {
+      pendingUndoSnapshotRef.current = lastCommittedTracksRef.current;
+      syncHistoryCounts();
+    }
     historyTimerRef.current = window.setTimeout(() => {
       historyTimerRef.current = null;
-      const serialized = JSON.stringify(tracksSnapshot);
-      if (serialized === lastCommittedTracksRef.current) return;
-      undoStackRef.current.push(lastCommittedTracksRef.current);
+      const baseSnapshot = pendingUndoSnapshotRef.current ?? lastCommittedTracksRef.current;
+      if (serializedNow === baseSnapshot) {
+        pendingUndoSnapshotRef.current = null;
+        lastCommittedTracksRef.current = serializedNow;
+        syncHistoryCounts();
+        return;
+      }
+      undoStackRef.current.push(baseSnapshot);
       if (undoStackRef.current.length > 60) {
         undoStackRef.current.shift();
       }
       redoStackRef.current = [];
       pendingUndoSnapshotRef.current = null;
-      lastCommittedTracksRef.current = serialized;
+      lastCommittedTracksRef.current = serializedNow;
       syncHistoryCounts();
     }, 320);
   }, [state.tracks, activeProjectId, syncHistoryCounts]);
@@ -773,11 +812,13 @@ export default function App() {
     }
     const currentSerialized = JSON.stringify(stateRef.current.tracks);
     if (pendingUndoSnapshotRef.current !== null) {
-      undoStackRef.current.push(pendingUndoSnapshotRef.current);
-      if (undoStackRef.current.length > 60) {
-        undoStackRef.current.shift();
+      if (pendingUndoSnapshotRef.current !== currentSerialized) {
+        undoStackRef.current.push(pendingUndoSnapshotRef.current);
+        if (undoStackRef.current.length > 60) {
+          undoStackRef.current.shift();
+        }
+        redoStackRef.current = [];
       }
-      redoStackRef.current = [];
       pendingUndoSnapshotRef.current = null;
       lastCommittedTracksRef.current = currentSerialized;
       syncHistoryCounts();
@@ -2129,7 +2170,10 @@ export default function App() {
     (
       trackId: string,
       patch: Partial<
-        Pick<Track, 'volume' | 'pan' | 'muted' | 'solo' | 'color' | 'groupParentId' | 'groupCollapsed'>
+        Pick<
+          Track,
+          'volume' | 'pan' | 'muted' | 'solo' | 'color' | 'groupParentId' | 'groupCollapsed' | 'mergeGroupEffects'
+        >
       >
     ) => {
       setState((prev) => {
@@ -2151,7 +2195,10 @@ export default function App() {
       updates: Array<{
         trackId: string;
         patch: Partial<
-          Pick<Track, 'volume' | 'pan' | 'muted' | 'solo' | 'color' | 'groupParentId' | 'groupCollapsed'>
+          Pick<
+            Track,
+            'volume' | 'pan' | 'muted' | 'solo' | 'color' | 'groupParentId' | 'groupCollapsed' | 'mergeGroupEffects'
+          >
         >;
       }>
     ) => {
@@ -3331,6 +3378,16 @@ export default function App() {
     });
   }, []);
 
+  const handleToggleMergeGroupEffects = useCallback((parentTrackId: string) => {
+    setState((prev) => {
+      const tracks = prev.tracks.map((t) =>
+        t.id === parentTrackId ? { ...t, mergeGroupEffects: !t.mergeGroupEffects } : t
+      );
+      audioEngine.syncProjectTracks(tracks);
+      return { ...prev, tracks };
+    });
+  }, []);
+
   const handleOpenTrackEffects = useCallback((trackId: string) => {
     setState((prev) => {
       const target = prev.tracks.find((t) => t.id === trackId);
@@ -4356,7 +4413,7 @@ export default function App() {
           onOpenDompicWave={(trackId) => setDompicWaveTrackId(trackId)}
           onOpenTrackEffects={handleOpenTrackEffects}
           activeEffectsTrackId={
-            state.bottomTab === 'effects' && showDockBody ? state.selectedTrackId : null
+            state.bottomTab === 'effects' && showDockBody ? effectiveEffectsTrack?.id ?? null : null
           }
           draggingFxSource={draggingFxSource}
           onCloneTrackFx={handleCloneTrackFx}
@@ -4441,13 +4498,17 @@ export default function App() {
                   ? 'bg-[#262B36] text-[#ECEEF2]'
                   : 'text-[#8E96A4] hover:text-[#ECEEF2]'
               }`}
-              title="Open Track Effects Rack"
+              title={
+                selectedParentTrack?.mergeGroupEffects
+                  ? `Open Shared Group Effects (${selectedParentTrack.name})`
+                  : 'Open Track Effects Rack'
+              }
             >
               <Sparkles className="w-3.5 h-3.5 text-[#E88D3F]" />
               <span>Effects</span>
-              {(selectedTrack?.fx?.chain?.length ?? 0) > 0 && (
+              {(effectiveEffectsTrack?.fx?.chain?.length ?? 0) > 0 && (
                 <span className="px-1 py-0.2 rounded bg-[#E88D3F]/20 text-[#E88D3F] text-[10px] font-mono leading-tight">
-                  {selectedTrack?.fx?.chain.length}
+                  {effectiveEffectsTrack?.fx?.chain.length}
                 </span>
               )}
             </button>
@@ -4475,8 +4536,12 @@ export default function App() {
                   <>
                     <span className="text-[#454D5E]">·</span>
                     <span className="whitespace-nowrap text-[#E88D3F]">
-                      {selectedTrack.fx?.chain.length
-                        ? `${selectedTrack.fx.chain.length} Track FX`
+                      {selectedParentTrack?.mergeGroupEffects && effectiveEffectsTrack
+                        ? `Group FX: ${effectiveEffectsTrack.name}${effectiveEffectsTrack.fx?.chain.length ? ` (${effectiveEffectsTrack.fx.chain.length})` : ''}`
+                        : effectiveEffectsTrack?.mergeGroupEffects && effectiveEffectsChildCount > 0
+                        ? `Shared Group FX (${effectiveEffectsTrack.fx?.chain.length ?? 0})`
+                        : effectiveEffectsTrack?.fx?.chain.length
+                        ? `${effectiveEffectsTrack.fx.chain.length} Track FX`
                         : 'Track Effects'}
                     </span>
                   </>
@@ -4537,7 +4602,7 @@ export default function App() {
             <div className="flex-1 min-h-0 overflow-hidden">
             {state.bottomTab === 'effects' ? (
               <TrackEffectsDock
-                track={selectedTrack}
+                track={effectiveEffectsTrack}
                 bpm={state.bpm}
                 clipboard={copiedTrackFx}
                 onUpdateTrackFx={handleUpdateTrackFx}
@@ -4546,6 +4611,9 @@ export default function App() {
                 onPasteFx={handlePasteFx}
                 onFxDragStart={(info) => setDraggingFxSource(info)}
                 onFxDragEnd={() => setDraggingFxSource(null)}
+                groupChildCount={effectiveEffectsChildCount}
+                isGroupEffectsMerged={Boolean(effectiveEffectsTrack?.mergeGroupEffects)}
+                onToggleMergeGroupEffects={handleToggleMergeGroupEffects}
               />
             ) : state.bottomTab === 'instrument' ? (
               selectedTrack?.kind === 'audio' ? (

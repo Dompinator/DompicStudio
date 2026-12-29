@@ -1,4 +1,4 @@
-import { PianoParams } from '../types/daw';
+import { ArpModeId, ArpRateId, DEFAULT_ARP_CONTROLS, PianoParams } from '../types/daw';
 import { midiToFrequency } from '../utils/music';
 import {
   BodyIrKind,
@@ -64,16 +64,68 @@ function safePan(ctx: BaseAudioContext, pan: number): AudioNode {
  * Shared high-quality multi-layer & physical-modeling instrument synthesizer
  * used identically by live playback (AudioContext) and offline export (OfflineAudioContext).
  */
+function resolveArpStepSec(beatSec: number, defaultStepSec: number, rate: ArpRateId): number {
+  switch (rate) {
+    case '1/4':
+      return beatSec;
+    case '1/8':
+      return beatSec / 2;
+    case '1/8T':
+      return beatSec / 3;
+    case '1/16':
+      return beatSec / 4;
+    case '1/16T':
+      return beatSec / 6;
+    default:
+      return defaultStepSec;
+  }
+}
+
+function deterministicShuffleSemis(values: number[], seedInput: number): number[] {
+  const out = [...values];
+  let seed = (seedInput * 1664525 + 1013904223) >>> 0;
+  for (let i = out.length - 1; i > 0; i--) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    const j = seed % (i + 1);
+    const tmp = out[i];
+    out[i] = out[j];
+    out[j] = tmp;
+  }
+  return out;
+}
+
 function buildArpPatternSemis(
   preset: PianoParams['preset'],
   defaultSemis: number[],
-  chordPitches?: number[]
+  chordPitches?: number[],
+  mode: ArpModeId = 'default'
 ): number[] {
-  if (!chordPitches || chordPitches.length < 2) return defaultSemis;
-  const sorted = Array.from(new Set(chordPitches)).sort((a, b) => a - b);
-  if (sorted.length < 2) return defaultSemis;
-  const root = sorted[0];
-  const up = sorted.map((p) => p - root);
+  const hasChord = Boolean(chordPitches && chordPitches.length >= 2);
+  const sortedChord = hasChord
+    ? Array.from(new Set(chordPitches!)).sort((a, b) => a - b)
+    : [];
+  const useChord = sortedChord.length >= 2;
+
+  if (mode !== 'default') {
+    const base = useChord
+      ? sortedChord.map((p) => p - sortedChord[0])
+      : Array.from(new Set(defaultSemis)).sort((a, b) => a - b);
+    if (base.length <= 1) return base;
+    if (mode === 'up') return base;
+    if (mode === 'down') return [...base].reverse();
+    if (mode === 'up-down') {
+      return base.length === 2 ? base : [...base, ...[...base].reverse().slice(1, -1)];
+    }
+    if (mode === 'random') {
+      const seedBase = (useChord ? sortedChord.reduce((a, b) => a + b * 7, 17) : defaultSemis.reduce((a, b) => a + b * 11, 29)) + preset.length * 13;
+      const expanded = base.length < 4 ? [...base, ...base.map((s) => s + 12)] : base;
+      return deterministicShuffleSemis(expanded, seedBase);
+    }
+  }
+
+  if (!useChord) return defaultSemis;
+  const root = sortedChord[0];
+  const up = sortedChord.map((p) => p - root);
   const upOct = up.map((s) => s + 12);
   const top = up[up.length - 1];
 
@@ -2315,10 +2367,15 @@ export function spawnInstrumentVoice(
     case 'arp-dark':
     case 'arp-pluck':
     case 'arp-acid': {
+      const arpCtrl = { ...DEFAULT_ARP_CONTROLS, ...params.arpControls };
+      const gateMult = Math.max(0.2, Math.min(1.2, arpCtrl.gate));
+      const swingAmt = Math.max(0, Math.min(0.65, arpCtrl.swing));
+      const delayScale = Math.max(0, Math.min(1, arpCtrl.delay)) * 2;
       const safeBpm = Math.max(60, Math.min(220, bpm || 124));
       const beatSec = 60 / safeBpm;
       const sixteenthSec = beatSec / 4;
-      const stepSec = preset === 'arp-dark' ? sixteenthSec * 1.5 : sixteenthSec;
+      const defaultStepSec = preset === 'arp-dark' ? sixteenthSec * 1.5 : sixteenthSec;
+      const stepSec = resolveArpStepSec(beatSec, defaultStepSec, arpCtrl.rate);
 
       const defaultPatternSemis =
         preset === 'arp-synthwave'
@@ -2332,7 +2389,7 @@ export function spawnInstrumentVoice(
           : preset === 'arp-pluck'
           ? [0, 4, 7, 12, 16, 12, 7, 4]
           : [0, 0, 12, 3, 7, 12, 10, 0];
-      const patternSemis = buildArpPatternSemis(preset, defaultPatternSemis, chordPitches);
+      const patternSemis = buildArpPatternSemis(preset, defaultPatternSemis, chordPitches, arpCtrl.mode);
 
       const totalWindowSec =
         scheduledDuration !== undefined
@@ -2361,7 +2418,7 @@ export function spawnInstrumentVoice(
       const fbR = trackNode(ctx.createGain());
       fbR.gain.value = fbAmt;
       const wetMix = trackNode(ctx.createGain());
-      wetMix.gain.value = preset === 'arp-acid' ? 0.24 : preset === 'arp-crystal' ? 0.42 : 0.34;
+      wetMix.gain.value = (preset === 'arp-acid' ? 0.24 : preset === 'arp-crystal' ? 0.42 : 0.34) * delayScale;
       const panDL = trackNode(safePan(ctx, -0.78));
       const panDR = trackNode(safePan(ctx, 0.78));
 
@@ -2384,12 +2441,13 @@ export function spawnInstrumentVoice(
       if (preset === 'arp-crystal') {
         // Overlapping polyphonic 2-operator FM glass bell chimes with alternating stereo sparkle
         for (let i = 0; i < stepCount; i++) {
-          const t = startTime + i * stepSec;
+          const swingOffset = i % 2 === 1 ? stepSec * swingAmt * 0.55 : 0;
+          const t = startTime + i * stepSec + swingOffset;
           const semi = patternSemis[i % patternSemis.length];
           const stepHz = Math.max(40, Math.min(10000, freq * Math.pow(2, semi / 12)));
           const accent = i % 4 === 0 ? 1.0 : i % 2 === 0 ? 0.86 : 0.74;
           const panVal = Math.sin(i * 1.15) * 0.62;
-          const chimeDecay = Math.min(0.68, stepSec * 3.8);
+          const chimeDecay = Math.max(0.05, Math.min(1.1, stepSec * 3.8 * gateMult));
 
           const car = ctx.createOscillator();
           car.type = 'sine';
@@ -2531,19 +2589,21 @@ export function spawnInstrumentVoice(
           : 440 + params.brightness * 2800;
 
       for (let i = 0; i < stepCount; i++) {
-        const t = startTime + i * stepSec;
+        const swingOffset = i % 2 === 1 ? stepSec * swingAmt * 0.55 : 0;
+        const t = startTime + i * stepSec + swingOffset;
         const semi = patternSemis[i % patternSemis.length];
         const stepHz = Math.max(28, Math.min(12000, freq * Math.pow(2, semi / 12)));
 
         // Smooth evolving filter sweep over 16 steps for living analog motion
         const sweepMod = 0.78 + 0.52 * (0.5 + 0.5 * Math.sin((i / 16) * Math.PI * 2 - Math.PI / 2));
         const accent = i % 4 === 0 ? 1.0 : i % 2 === 0 ? 0.84 : 0.7;
-        const gateLen =
+        const baseGate =
           preset === 'arp-pluck'
             ? stepSec * 0.72
             : preset === 'arp-trance'
             ? stepSec * 0.78
             : stepSec * 0.9;
+        const gateLen = Math.max(0.025, Math.min(stepSec * 1.15, baseGate * gateMult));
 
         for (const item of oscNodes) {
           item.osc.frequency.setValueAtTime(Math.min(15000, stepHz * item.ratio), t);
@@ -2579,10 +2639,14 @@ export function spawnInstrumentVoice(
 
     // ─── GALACTIC HARP ARP (16th-TRIPLET DREAMY CASCADING SHIMMER) ───────────
     case 'arp-galactic': {
+      const arpCtrl = { ...DEFAULT_ARP_CONTROLS, ...params.arpControls };
+      const gateMult = Math.max(0.2, Math.min(1.2, arpCtrl.gate));
+      const swingAmt = Math.max(0, Math.min(0.65, arpCtrl.swing));
+      const delayScale = Math.max(0, Math.min(1, arpCtrl.delay)) * 2;
       const safeBpm = Math.max(60, Math.min(220, bpm || 124));
       const beatSec = 60 / safeBpm;
-      const stepSec = beatSec / 6; // Flowing 16th-note triplets
-      const patternSemis = buildArpPatternSemis(preset, [0, 7, 11, 14, 19, 23, 24, 23, 19, 14, 11, 7], chordPitches);
+      const stepSec = resolveArpStepSec(beatSec, beatSec / 6, arpCtrl.rate); // Default: flowing 16th-note triplets
+      const patternSemis = buildArpPatternSemis(preset, [0, 7, 11, 14, 19, 23, 24, 23, 19, 14, 11, 7], chordPitches, arpCtrl.mode);
       const totalWindowSec =
         scheduledDuration !== undefined
           ? Math.min(10.0, Math.max(stepSec, scheduledDuration + 0.01))
@@ -2592,7 +2656,7 @@ export function spawnInstrumentVoice(
       // Dreamy high-passed cross-panned stereo ping-pong delay
       const dryBus = trackNode(ctx.createGain());
       const wetMix = trackNode(ctx.createGain());
-      wetMix.gain.value = 0.48;
+      wetMix.gain.value = 0.48 * delayScale;
       const dL = trackNode(ctx.createDelay(1.2));
       dL.delayTime.value = Math.min(0.85, beatSec * 0.75);
       const dR = trackNode(ctx.createDelay(1.2));
@@ -2625,12 +2689,13 @@ export function spawnInstrumentVoice(
       wetMix.connect(voiceSum);
 
       for (let i = 0; i < stepCount; i++) {
-        const t = startTime + i * stepSec;
+        const swingOffset = i % 2 === 1 ? stepSec * swingAmt * 0.55 : 0;
+        const t = startTime + i * stepSec + swingOffset;
         const semi = patternSemis[i % patternSemis.length];
         const stepHz = Math.max(55, Math.min(8800, freq * Math.pow(2, semi / 12)));
         const waveSwell = 0.65 + 0.35 * Math.sin((i / patternSemis.length) * Math.PI);
         const panVal = Math.sin((i / 6) * Math.PI) * 0.76;
-        const decay = Math.min(0.92, beatSec * 1.65);
+        const decay = Math.max(0.06, Math.min(1.3, beatSec * 1.65 * gateMult));
 
         const g = trackNode(ctx.createGain());
         g.gain.setValueAtTime(0.0001, t);
@@ -2681,12 +2746,16 @@ export function spawnInstrumentVoice(
 
     // ─── CYBER GLITCH ARP (SYNCOPATED BREAKBEAT STUTTER + FM DRIVE) ──────────
     case 'arp-cyber': {
+      const arpCtrl = { ...DEFAULT_ARP_CONTROLS, ...params.arpControls };
+      const gateMult = Math.max(0.2, Math.min(1.2, arpCtrl.gate));
+      const swingAmt = Math.max(0, Math.min(0.65, arpCtrl.swing));
+      const delayScale = Math.max(0, Math.min(1, arpCtrl.delay)) * 2;
       const safeBpm = Math.max(60, Math.min(220, bpm || 124));
       const beatSec = 60 / safeBpm;
-      const sixteenthSec = beatSec / 4;
+      const sixteenthSec = resolveArpStepSec(beatSec, beatSec / 4, arpCtrl.rate);
       // Irregular syncopated breakbeat grid per 16-step bar
       const hitSteps = [0, 1, 2, 4, 5, 7, 8, 9, 11, 12, 14];
-      const patternSemis = buildArpPatternSemis(preset, [0, 12, 0, 15, 7, 19, 6, 12, 3, 15, -5], chordPitches);
+      const patternSemis = buildArpPatternSemis(preset, [0, 12, 0, 15, 7, 19, 6, 12, 3, 15, -5], chordPitches, arpCtrl.mode);
       const totalWindowSec =
         scheduledDuration !== undefined
           ? Math.min(10.0, Math.max(sixteenthSec, scheduledDuration + 0.01))
@@ -2695,7 +2764,7 @@ export function spawnInstrumentVoice(
       // Tight slapback glitch stereo delay
       const dryBus = trackNode(ctx.createGain());
       const wetMix = trackNode(ctx.createGain());
-      wetMix.gain.value = 0.3;
+      wetMix.gain.value = 0.3 * delayScale;
       const dL = trackNode(ctx.createDelay(0.6));
       dL.delayTime.value = Math.max(0.055, sixteenthSec * 1.5);
       const dR = trackNode(ctx.createDelay(0.6));
@@ -2732,13 +2801,14 @@ export function spawnInstrumentVoice(
       let spawned = 0;
       while (barIdx * 16 * sixteenthSec < totalWindowSec && spawned < 34) {
         for (let k = 0; k < hitSteps.length && spawned < 34; k++) {
-          const offsetSec = (barIdx * 16 + hitSteps[k]) * sixteenthSec;
+          const swingOffset = hitSteps[k] % 2 === 1 ? sixteenthSec * swingAmt * 0.55 : 0;
+          const offsetSec = (barIdx * 16 + hitSteps[k]) * sixteenthSec + swingOffset;
           if (offsetSec >= totalWindowSec) break;
           const t = startTime + offsetSec;
           const semi = patternSemis[k % patternSemis.length];
           const stepHz = Math.max(42, Math.min(8200, freq * Math.pow(2, semi / 12)));
           const isStutter = k === 1 || k === 8;
-          const hitLen = isStutter ? sixteenthSec * 0.72 : sixteenthSec * 1.15;
+          const hitLen = Math.max(0.03, (isStutter ? sixteenthSec * 0.72 : sixteenthSec * 1.15) * gateMult);
           const accent = k === 0 || k === 5 || k === 9 ? 1.0 : 0.76;
 
           const car = ctx.createOscillator();
@@ -2794,12 +2864,16 @@ export function spawnInstrumentVoice(
 
     // ─── TROPICAL BOUNCE ARP (3-3-2 AFROBEAT WOODY MALLET GROOVE) ────────────
     case 'arp-kalimba': {
+      const arpCtrl = { ...DEFAULT_ARP_CONTROLS, ...params.arpControls };
+      const gateMult = Math.max(0.2, Math.min(1.2, arpCtrl.gate));
+      const swingAmt = Math.max(0, Math.min(0.65, arpCtrl.swing));
+      const delayScale = Math.max(0, Math.min(1, arpCtrl.delay)) * 2;
       const safeBpm = Math.max(60, Math.min(220, bpm || 124));
       const beatSec = 60 / safeBpm;
-      const eighthSec = beatSec / 2;
+      const eighthSec = resolveArpStepSec(beatSec, beatSec / 2, arpCtrl.rate);
       // Classic 3-3-2 tresillo / Afrobeat bounce in 8th notes
       const grooveOffsets = [0, 1.5, 3, 4, 5.5, 7];
-      const patternSemis = buildArpPatternSemis(preset, [0, 4, 7, 12, 14, 11, 7, 4], chordPitches);
+      const patternSemis = buildArpPatternSemis(preset, [0, 4, 7, 12, 14, 11, 7, 4], chordPitches, arpCtrl.mode);
       const totalWindowSec =
         scheduledDuration !== undefined
           ? Math.min(10.0, Math.max(eighthSec, scheduledDuration + 0.01))
@@ -2808,7 +2882,7 @@ export function spawnInstrumentVoice(
       // Warm tape-filtered stereo dotted-8th echo
       const dryBus = trackNode(ctx.createGain());
       const wetMix = trackNode(ctx.createGain());
-      wetMix.gain.value = 0.36;
+      wetMix.gain.value = 0.36 * delayScale;
       const dL = trackNode(ctx.createDelay(1.0));
       dL.delayTime.value = Math.min(0.75, beatSec * 0.75);
       const dR = trackNode(ctx.createDelay(1.0));
@@ -2844,13 +2918,14 @@ export function spawnInstrumentVoice(
       let stepIdx = 0;
       while (barIdx * 8 * eighthSec < totalWindowSec && stepIdx < 32) {
         for (let k = 0; k < grooveOffsets.length && stepIdx < 32; k++) {
-          const offsetSec = (barIdx * 8 + grooveOffsets[k]) * eighthSec;
+          const swingOffset = k % 2 === 1 ? eighthSec * swingAmt * 0.55 : 0;
+          const offsetSec = (barIdx * 8 + grooveOffsets[k]) * eighthSec + swingOffset;
           if (offsetSec >= totalWindowSec) break;
           const t = startTime + offsetSec;
           const semi = patternSemis[stepIdx % patternSemis.length];
           const stepHz = Math.max(60, Math.min(6400, freq * Math.pow(2, semi / 12)));
           const accent = k === 0 || k === 3 ? 1.0 : k === 2 || k === 5 ? 0.85 : 0.74;
-          const decay = Math.min(0.65, beatSec * 0.95);
+          const decay = Math.max(0.05, Math.min(0.95, beatSec * 0.95 * gateMult));
           const panVal = Math.sin(stepIdx * 1.35) * 0.52;
 
           const g = trackNode(ctx.createGain());
@@ -2905,10 +2980,14 @@ export function spawnInstrumentVoice(
 
     // ─── CATHEDRAL PULSE ARP (SLOW 8TH-NOTE SINGING FORMANT SWELL) ───────────
     case 'arp-choir': {
+      const arpCtrl = { ...DEFAULT_ARP_CONTROLS, ...params.arpControls };
+      const gateMult = Math.max(0.2, Math.min(1.2, arpCtrl.gate));
+      const swingAmt = Math.max(0, Math.min(0.65, arpCtrl.swing));
+      const delayScale = Math.max(0, Math.min(1, arpCtrl.delay)) * 2;
       const safeBpm = Math.max(60, Math.min(220, bpm || 124));
       const beatSec = 60 / safeBpm;
-      const stepSec = beatSec / 2; // Dramatic 8th-note orchestral pulse
-      const patternSemis = buildArpPatternSemis(preset, [0, 7, 12, 15, 19, 15, 12, 7], chordPitches);
+      const stepSec = resolveArpStepSec(beatSec, beatSec / 2, arpCtrl.rate); // Default: dramatic 8th-note orchestral pulse
+      const patternSemis = buildArpPatternSemis(preset, [0, 7, 12, 15, 19, 15, 12, 7], chordPitches, arpCtrl.mode);
       const totalWindowSec =
         scheduledDuration !== undefined
           ? Math.min(10.0, Math.max(stepSec, scheduledDuration + 0.01))
@@ -2918,7 +2997,7 @@ export function spawnInstrumentVoice(
       // Wide hall stereo echo
       const dryBus = trackNode(ctx.createGain());
       const wetMix = trackNode(ctx.createGain());
-      wetMix.gain.value = 0.44;
+      wetMix.gain.value = 0.44 * delayScale;
       const dL = trackNode(ctx.createDelay(1.2));
       dL.delayTime.value = Math.min(0.85, beatSec * 0.75);
       const dR = trackNode(ctx.createDelay(1.2));
@@ -2998,7 +3077,8 @@ export function spawnInstrumentVoice(
       bodyConvolverMix = 0.46;
 
       for (let i = 0; i < stepCount; i++) {
-        const t = startTime + i * stepSec;
+        const swingOffset = i % 2 === 1 ? stepSec * swingAmt * 0.55 : 0;
+        const t = startTime + i * stepSec + swingOffset;
         const semi = patternSemis[i % patternSemis.length];
         const stepHz = Math.max(40, Math.min(8200, freq * Math.pow(2, semi / 12)));
         const swellAccent = 0.74 + 0.26 * Math.sin((i / patternSemis.length) * Math.PI);
@@ -3011,12 +3091,13 @@ export function spawnInstrumentVoice(
           fn.bp.frequency.setTargetAtTime(fn.baseHz * vowelShift * (0.88 + params.brightness * 0.28), t, 0.04);
         }
 
+        const choirGate = Math.max(0.05, Math.min(stepSec * 1.15, stepSec * 0.92 * gateMult));
         if (i > 0) {
           stepEnv.gain.setTargetAtTime(0.0001, t - 0.012, 0.004);
         }
         stepEnv.gain.setValueAtTime(0.0001, t);
-        stepEnv.gain.linearRampToValueAtTime(swellAccent, t + Math.min(0.048, stepSec * 0.22));
-        stepEnv.gain.exponentialRampToValueAtTime(0.012, t + stepSec * 0.92);
+        stepEnv.gain.linearRampToValueAtTime(swellAccent, t + Math.min(0.048, choirGate * 0.22));
+        stepEnv.gain.exponentialRampToValueAtTime(0.012, t + choirGate);
       }
 
       voiceFilter.frequency.setValueAtTime(Math.min(12000, 2200 + params.brightness * 7600), startTime);

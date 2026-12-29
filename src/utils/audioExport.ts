@@ -346,8 +346,40 @@ export async function exportProjectToAudioFile(
   let vstRenderedCount = 0;
   let vstFallbackReason: string | undefined;
 
+  const trackById = new Map(state.tracks.map((t) => [t.id, t]));
+  const childCountByParent = new Map<string, number>();
+  for (const t of state.tracks) {
+    if (t.groupParentId && t.groupParentId !== t.id) {
+      childCountByParent.set(t.groupParentId, (childCountByParent.get(t.groupParentId) ?? 0) + 1);
+    }
+  }
+  const sharedFxBuses = new Map<string, TrackFxBus>();
+  const ensureSharedGroupFxBus = (parent: Track): TrackFxBus => {
+    const existing = sharedFxBuses.get(parent.id);
+    if (existing) return existing;
+    const busOut = offline.createGain();
+    busOut.gain.setValueAtTime(1, 0);
+    busOut.connect(compressor);
+    const bus = new TrackFxBus(offline, busOut, getTrackFxParams(parent), state.bpm);
+    sharedFxBuses.set(parent.id, bus);
+    return bus;
+  };
+
   for (const track of activeTracks) {
     const trackFxParams = getTrackFxParams(track);
+    const parentTrack =
+      track.groupParentId && track.groupParentId !== track.id
+        ? trackById.get(track.groupParentId) ?? null
+        : null;
+    const isMergedChild = Boolean(parentTrack?.mergeGroupEffects);
+    const isMergedParent = Boolean(
+      track.mergeGroupEffects && (childCountByParent.get(track.id) ?? 0) > 0
+    );
+    const sharedGroupBus = isMergedChild
+      ? ensureSharedGroupFxBus(parentTrack!)
+      : isMergedParent
+      ? ensureSharedGroupFxBus(track)
+      : null;
 
     // Track output gain + stereo panner for volume/pan automation and sidechain ducking
     const trackOutputGain = offline.createGain();
@@ -355,7 +387,7 @@ export async function exportProjectToAudioFile(
     const trackPanner = offline.createStereoPanner();
     trackPanner.pan.setValueAtTime(Math.max(-1, Math.min(1, track.pan ?? 0)), 0);
     trackOutputGain.connect(trackPanner);
-    trackPanner.connect(compressor);
+    trackPanner.connect(sharedGroupBus ? sharedGroupBus.input : compressor);
 
     const panPoints = track.automation?.lanes?.['pan'];
     if (panPoints && panPoints.length > 0) {
@@ -434,9 +466,11 @@ export async function exportProjectToAudioFile(
             src.buffer = decoded;
             const gain = offline.createGain();
             gain.gain.value = Math.max(0, Math.min(1, track.volume));
-            const vstFxBus = new TrackFxBus(offline, trackOutputGain, trackFxParams, state.bpm);
+            const vstFxInput: AudioNode = sharedGroupBus
+              ? trackOutputGain
+              : new TrackFxBus(offline, trackOutputGain, trackFxParams, state.bpm).input;
             src.connect(gain);
-            gain.connect(vstFxBus.input);
+            gain.connect(vstFxInput);
             src.start(0);
             vstRenderedCount += 1;
             continue;
@@ -455,7 +489,9 @@ export async function exportProjectToAudioFile(
         vstFallbackReason = 'VST3 host is not connected (open the Windows desktop app to export real VST3 audio).';
       }
 
-      const trackFxBus = new TrackFxBus(offline, trackOutputGain, trackFxParams, state.bpm);
+      const trackFxBus = sharedGroupBus
+        ? { input: trackOutputGain }
+        : new TrackFxBus(offline, trackOutputGain, trackFxParams, state.bpm);
       for (const clip of track.clips) {
         const totalClipBeats = getClipTotalBeats(clip);
         const patternLen = Math.max(0.25, clip.lengthBeats);
@@ -483,7 +519,9 @@ export async function exportProjectToAudioFile(
       continue;
     }
 
-    const trackFxBus = new TrackFxBus(offline, trackOutputGain, trackFxParams, state.bpm);
+    const trackFxBus = sharedGroupBus
+      ? { input: trackOutputGain }
+      : new TrackFxBus(offline, trackOutputGain, trackFxParams, state.bpm);
 
     if (track.kind === 'sampler') {
       const bufferCache = new Map<string, AudioBuffer | null>();
