@@ -149,6 +149,7 @@ const INITIAL_STATE: DawState = {
   loopEndBeat: 16,
   metronomeEnabled: false,
   totalBars: 16,
+  lyrics: '',
 };
 
 function loadSavedState(): DawState {
@@ -161,6 +162,7 @@ function loadSavedState(): DawState {
       ...parsed,
       tracks: Array.isArray(parsed.tracks) ? parsed.tracks : [],
       vstLibrary: Array.isArray(parsed.vstLibrary) ? parsed.vstLibrary : [],
+      lyrics: typeof parsed.lyrics === 'string' ? parsed.lyrics : '',
     };
   } catch {
     return INITIAL_STATE;
@@ -296,6 +298,7 @@ export default function App() {
       snapBeats: s.snapBeats,
       pianoRollSnapBeats: s.pianoRollSnapBeats,
       metronomeEnabled: s.metronomeEnabled,
+      lyrics: s.lyrics,
     });
   }, []);
 
@@ -413,6 +416,7 @@ export default function App() {
         metronomeEnabled: proj.metronomeEnabled,
         tracks: Array.isArray(proj.tracks) ? proj.tracks : [],
         vstLibrary: globalVstLibraryRef.current,
+        lyrics: typeof proj.lyrics === 'string' ? proj.lyrics : '',
         selectedTrackId: proj.tracks?.[0]?.id ?? null,
         selectedClipId: proj.tracks?.[0]?.clips?.[0]?.id ?? null,
       };
@@ -4353,6 +4357,8 @@ export default function App() {
         {isDesktopApp() && (
           <FileExplorerSidebar
             items={allExplorerItems}
+            lyrics={state.lyrics}
+            onLyricsChange={(lyrics) => setState((prev) => ({ ...prev, lyrics }))}
             onAddItems={handleAddExplorerItems}
             onRemoveItem={handleRemoveExplorerItem}
             onQuickAddAudioClip={handleQuickAddAudioClip}

@@ -18,6 +18,7 @@ export interface ProjectRecord {
   metronomeEnabled: boolean;
   tracks: Track[];
   vstLibrary: VstPluginRef[];
+  lyrics: string;
 }
 
 export interface DompicStudioProjectFile {
@@ -36,6 +37,7 @@ export interface DompicStudioProjectFile {
     metronomeEnabled: boolean;
     tracks: Track[];
     vstLibrary: VstPluginRef[];
+    lyrics: string;
   };
 }
 
@@ -52,6 +54,7 @@ interface RawDesktopProjectEntry {
 const MAX_NAME_LEN = 80;
 const MAX_TRACKS = 64;
 const MAX_VST_LIBRARY = 100;
+const MAX_LYRICS_LEN = 250_000;
 
 const IDB_NAME = 'dompicstudio_projects_db_v1';
 const IDB_STORE = 'projects';
@@ -134,6 +137,7 @@ function serializeToDspFile(project: ProjectRecord): DompicStudioProjectFile {
       metronomeEnabled: Boolean(project.metronomeEnabled),
       tracks: cloneSafe(project.tracks.slice(0, MAX_TRACKS)),
       vstLibrary: cloneSafe(project.vstLibrary.slice(0, MAX_VST_LIBRARY)),
+      lyrics: typeof project.lyrics === 'string' ? project.lyrics.slice(0, MAX_LYRICS_LEN) : '',
     },
   };
 }
@@ -155,6 +159,7 @@ export function parseDspProjectContent(
       pianoRollSnapBeats?: number;
       metronomeEnabled?: boolean;
       projectName?: string;
+      lyrics?: string;
     };
 
     if (!parsed || typeof parsed !== 'object') return null;
@@ -197,6 +202,7 @@ export function parseDspProjectContent(
       metronomeEnabled: Boolean(data.metronomeEnabled ?? false),
       tracks: Array.isArray(data.tracks) ? data.tracks.slice(0, MAX_TRACKS) : [],
       vstLibrary: Array.isArray(data.vstLibrary) ? data.vstLibrary.slice(0, MAX_VST_LIBRARY) : [],
+      lyrics: typeof data.lyrics === 'string' ? data.lyrics.slice(0, MAX_LYRICS_LEN) : '',
     };
   } catch {
     return null;
@@ -360,6 +366,7 @@ export async function createProject(
     metronomeEnabled: Boolean(seed?.metronomeEnabled ?? false),
     tracks: cloneSafe((seed?.tracks ?? []).slice(0, MAX_TRACKS)),
     vstLibrary: cloneSafe((seed?.vstLibrary ?? []).slice(0, MAX_VST_LIBRARY)),
+    lyrics: typeof seed?.lyrics === 'string' ? seed.lyrics.slice(0, MAX_LYRICS_LEN) : '',
   };
 
   const invoke = getTauriInvoke();
@@ -393,6 +400,7 @@ export async function saveProjectState(
     metronomeEnabled: Boolean(state.metronomeEnabled),
     tracks: cloneSafe(state.tracks.slice(0, MAX_TRACKS)),
     vstLibrary: cloneSafe(state.vstLibrary.slice(0, MAX_VST_LIBRARY)),
+    lyrics: typeof state.lyrics === 'string' ? state.lyrics.slice(0, MAX_LYRICS_LEN) : '',
   };
 
   const invoke = getTauriInvoke();
@@ -466,6 +474,7 @@ export function downloadProjectDsp(project: ProjectRecord, state?: DawState): vo
         metronomeEnabled: state.metronomeEnabled,
         tracks: state.tracks,
         vstLibrary: state.vstLibrary,
+        lyrics: typeof state.lyrics === 'string' ? state.lyrics.slice(0, MAX_LYRICS_LEN) : '',
       }
     : project;
   const payload = JSON.stringify(serializeToDspFile(merged), null, 2);

@@ -711,6 +711,7 @@ export interface DawState {
   loopEndBeat: number;
   metronomeEnabled: boolean;
   totalBars: number;
+  lyrics: string;
 }
 
 export const BEATS_PER_BAR = 4;
