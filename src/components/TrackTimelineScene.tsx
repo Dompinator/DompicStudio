@@ -15,6 +15,12 @@ import {
   Play,
   Zap,
   Drum,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  GripVertical,
+  Pencil,
+  Layers,
 } from 'lucide-react';
 import {
   AudioClip,
@@ -23,6 +29,7 @@ import {
   MidiClip,
   SAMPLER_BASE_PITCH,
   SAMPLER_PAD_COUNT,
+  TRACK_COLORS,
   TRACK_FX_MIME_CHAIN,
   TRACK_FX_MIME_SINGLE,
   Track,
@@ -79,10 +86,21 @@ interface TrackTimelineSceneProps {
   onAddExistingVstTrack: (plugin: VstPluginRef) => void;
   onRemoveVstFromLibrary: (pluginId: string) => void;
   onRenameTrack: (trackId: string, name: string) => void;
-  onUpdateTrack: (trackId: string, patch: Partial<Pick<Track, 'volume' | 'pan' | 'muted' | 'solo'>>) => void;
-  onUpdateMultipleTracks?: (
-    updates: Array<{ trackId: string; patch: Partial<Pick<Track, 'volume' | 'pan' | 'muted' | 'solo'>> }>
+  onUpdateTrack: (
+    trackId: string,
+    patch: Partial<
+      Pick<Track, 'volume' | 'pan' | 'muted' | 'solo' | 'color' | 'groupParentId' | 'groupCollapsed'>
+    >
   ) => void;
+  onUpdateMultipleTracks?: (
+    updates: Array<{
+      trackId: string;
+      patch: Partial<
+        Pick<Track, 'volume' | 'pan' | 'muted' | 'solo' | 'color' | 'groupParentId' | 'groupCollapsed'>
+      >;
+    }>
+  ) => void;
+  onDuplicateTrack?: (trackId: string) => void;
   onDeleteTrack: (trackId: string) => void;
   onDeleteTracksBatch?: (trackIds: string[]) => void;
   onCreateClipAt: (trackId: string, startBeat: number) => void;
@@ -478,6 +496,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   onRenameTrack,
   onUpdateTrack,
   onUpdateMultipleTracks,
+  onDuplicateTrack,
   onDeleteTrack,
   onDeleteTracksBatch,
   onCreateClipAt,
@@ -524,16 +543,30 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
 
   const applyTrackUpdate = (
     track: Track,
-    patch: Partial<Pick<Track, 'volume' | 'pan' | 'muted' | 'solo'>>,
+    patch: Partial<
+      Pick<Track, 'volume' | 'pan' | 'muted' | 'solo' | 'color' | 'groupParentId' | 'groupCollapsed'>
+    >,
     options?: { absolutePan?: boolean }
   ) => {
-    if (effectiveSelectedTrackIds.has(track.id) && effectiveSelectedTrackIds.size > 1 && onUpdateMultipleTracks) {
-      const updates: Array<{ trackId: string; patch: Partial<Pick<Track, 'volume' | 'pan' | 'muted' | 'solo'>> }> = [];
+    if (
+      (patch.muted !== undefined || patch.solo !== undefined || patch.volume !== undefined || patch.pan !== undefined) &&
+      effectiveSelectedTrackIds.has(track.id) &&
+      effectiveSelectedTrackIds.size > 1 &&
+      onUpdateMultipleTracks
+    ) {
+      const updates: Array<{
+        trackId: string;
+        patch: Partial<
+          Pick<Track, 'volume' | 'pan' | 'muted' | 'solo' | 'color' | 'groupParentId' | 'groupCollapsed'>
+        >;
+      }> = [];
       const volDelta = patch.volume !== undefined ? patch.volume - track.volume : 0;
       const panDelta = patch.pan !== undefined ? patch.pan - (track.pan ?? 0) : 0;
       for (const tr of tracks) {
         if (!effectiveSelectedTrackIds.has(tr.id)) continue;
-        const p: Partial<Pick<Track, 'volume' | 'pan' | 'muted' | 'solo'>> = {};
+        const p: Partial<
+          Pick<Track, 'volume' | 'pan' | 'muted' | 'solo' | 'color' | 'groupParentId' | 'groupCollapsed'>
+        > = {};
         if (patch.muted !== undefined) p.muted = patch.muted;
         if (patch.solo !== undefined) p.solo = patch.solo;
         if (patch.volume !== undefined) {
@@ -612,15 +645,83 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
     x: number;
     y: number;
   } | null>(null);
+  const [trackContextMenu, setTrackContextMenu] = useState<{
+    trackId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [groupingParentId, setGroupingParentId] = useState<string | null>(null);
+  const [draggingGroupTrackId, setDraggingGroupTrackId] = useState<string | null>(null);
+  const [groupDropHover, setGroupDropHover] = useState(false);
   const cableMovedRef = useRef(false);
 
-  // Close popovers on Escape or outside click
+  const trackById = useMemo(() => {
+    const map = new Map<string, Track>();
+    tracks.forEach((t) => map.set(t.id, t));
+    return map;
+  }, [tracks]);
+
+  // Clear grouping mode if its anchor track was deleted
   useEffect(() => {
-    if (!sidechainPopover && !audioClipMenu) return;
+    if (groupingParentId && !trackById.has(groupingParentId)) {
+      setGroupingParentId(null);
+    }
+  }, [groupingParentId, trackById]);
+
+  const { childTracksByParent, visibleTracks } = useMemo(() => {
+    const children = new Map<string, Track[]>();
+    const topLevel: Track[] = [];
+    for (const t of tracks) {
+      const pid = t.groupParentId;
+      if (pid && pid !== t.id && trackById.has(pid)) {
+        const list = children.get(pid);
+        if (list) list.push(t);
+        else children.set(pid, [t]);
+      } else {
+        topLevel.push(t);
+      }
+    }
+    const ordered: Track[] = [];
+    for (const parent of topLevel) {
+      ordered.push(parent);
+      const kids = children.get(parent.id);
+      if (kids && kids.length > 0 && (!parent.groupCollapsed || groupingParentId === parent.id)) {
+        ordered.push(...kids);
+      }
+    }
+    return { childTracksByParent: children, visibleTracks: ordered };
+  }, [tracks, trackById, groupingParentId]);
+
+  const assignTrackToGroup = (childId: string, parentId: string | null) => {
+    const child = trackById.get(childId);
+    if (!child) return;
+    if (parentId === childId) return;
+    if (parentId) {
+      const parent = trackById.get(parentId);
+      if (!parent) return;
+      // Avoid nesting a parent that already has children
+      const childKids = childTracksByParent.get(childId) ?? [];
+      if (childKids.length > 0) return;
+      onUpdateTrack(childId, { groupParentId: parentId });
+      if (parent.groupCollapsed) {
+        onUpdateTrack(parentId, { groupCollapsed: false });
+      }
+    } else {
+      onUpdateTrack(childId, { groupParentId: null });
+    }
+  };
+
+  // Close popovers & exit grouping mode on Escape or outside click
+  useEffect(() => {
+    if (!sidechainPopover && !audioClipMenu && !trackContextMenu && !groupingParentId) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setSidechainPopover(null);
         setAudioClipMenu(null);
+        setTrackContextMenu(null);
+        setGroupingParentId(null);
+        setDraggingGroupTrackId(null);
+        setGroupDropHover(false);
       }
     };
     const handleDown = (e: MouseEvent) => {
@@ -628,6 +729,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
       if (target?.closest('[data-floating-popover="true"]')) return;
       setSidechainPopover(null);
       setAudioClipMenu(null);
+      setTrackContextMenu(null);
     };
     window.addEventListener('keydown', handleKey);
     window.addEventListener('mousedown', handleDown);
@@ -635,7 +737,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
       window.removeEventListener('keydown', handleKey);
       window.removeEventListener('mousedown', handleDown);
     };
-  }, [sidechainPopover, audioClipMenu]);
+  }, [sidechainPopover, audioClipMenu, trackContextMenu, groupingParentId]);
 
   useEffect(() => {
     if (!cableDrag) return;
@@ -980,9 +1082,9 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
         // Compute hovered track under pointer for visual allowed/blocked feedback
         const lanesRect = lanesContainerRef.current?.getBoundingClientRect();
         const hoverIdx = lanesRect
-          ? Math.max(0, Math.min(tracks.length - 1, Math.floor((e.clientY - lanesRect.top) / TRACK_HEIGHT)))
-          : Math.max(0, Math.min(tracks.length - 1, dragState.origTrackIndex + rowDelta));
-        const hoveredTrack = tracks[hoverIdx];
+          ? Math.max(0, Math.min(visibleTracks.length - 1, Math.floor((e.clientY - lanesRect.top) / TRACK_HEIGHT)))
+          : Math.max(0, Math.min(visibleTracks.length - 1, dragState.origTrackIndex + rowDelta));
+        const hoveredTrack = visibleTracks[hoverIdx];
 
         if (dragState.items.length > 1) {
           // Multi-clip move: keep relative beats & track spacing; only allow vertical shift if EVERY destination is MIDI-capable
@@ -996,14 +1098,14 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
             rowDelta !== 0 &&
             dragState.items.every((it) => {
               const idx = it.origTrackIndex + rowDelta;
-              const target = tracks[idx];
+              const target = visibleTracks[idx];
               return Boolean(target && target.kind !== 'audio');
             });
 
           const appliedRowDelta = allTargetsValid ? rowDelta : 0;
           const nextMoves = dragState.items.map((it) => {
-            const targetIdx = Math.max(0, Math.min(tracks.length - 1, it.origTrackIndex + appliedRowDelta));
-            const targetTrackId = tracks[targetIdx]?.id ?? it.currentTrackId;
+            const targetIdx = Math.max(0, Math.min(visibleTracks.length - 1, it.origTrackIndex + appliedRowDelta));
+            const targetTrackId = visibleTracks[targetIdx]?.id ?? it.currentTrackId;
             return {
               sourceTrackId: it.currentTrackId,
               clipId: it.clipId,
@@ -1036,8 +1138,8 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
         } else {
           // Single MIDI clip drag (horizontally + across MIDI-compatible tracks, blocked on Audio Tracks)
           const snappedStart = Math.max(0, snapBeat(dragState.origStartBeat + deltaBeatsRaw, snapBeats));
-          const candidateIdx = Math.max(0, Math.min(tracks.length - 1, dragState.origTrackIndex + rowDelta));
-          const candidateTrack = tracks[candidateIdx];
+          const candidateIdx = Math.max(0, Math.min(visibleTracks.length - 1, dragState.origTrackIndex + rowDelta));
+          const candidateTrack = visibleTracks[candidateIdx];
           const primaryItem = dragState.items[0];
           const isBlocked = Boolean(candidateTrack && candidateTrack.kind === 'audio');
 
@@ -1334,7 +1436,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
     dragState,
     beatWidth,
     snapBeats,
-    tracks,
+    visibleTracks,
     onMoveClip,
     onMoveMultipleClips,
     onResizeClip,
@@ -1364,7 +1466,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
       let primaryTrackId: string | undefined;
       let primaryClipId: string | undefined;
 
-      tracks.forEach((track, tIdx) => {
+      visibleTracks.forEach((track, tIdx) => {
         const laneTop = tIdx * TRACK_HEIGHT + 6;
         const laneBottom = (tIdx + 1) * TRACK_HEIGHT - 6;
         if (laneBottom < minY || laneTop > maxY) return;
@@ -1419,7 +1521,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
       window.removeEventListener('pointerup', handleUp);
       window.removeEventListener('pointercancel', handleUp);
     };
-  }, [marquee, tracks, beatWidth, onSelectClips]);
+  }, [marquee, visibleTracks, beatWidth, onSelectClips]);
 
   const handleRulerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -1675,6 +1777,40 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
               <Play className="w-2 h-2 fill-current" />
               <span>Auto</span>
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (groupingParentId) {
+                  setGroupingParentId(null);
+                  setDraggingGroupTrackId(null);
+                  setGroupDropHover(false);
+                } else {
+                  const targetId = selectedTrackId || visibleTracks[0]?.id || null;
+                  if (targetId) {
+                    const target = trackById.get(targetId);
+                    const anchorId =
+                      target?.groupParentId && trackById.has(target.groupParentId)
+                        ? target.groupParentId
+                        : targetId;
+                    setGroupingParentId(anchorId);
+                  }
+                }
+              }}
+              disabled={tracks.length === 0}
+              className={`text-[10px] font-bold px-1.5 py-0.5 rounded transition-colors flex items-center gap-1 disabled:opacity-40 ${
+                groupingParentId
+                  ? 'bg-[#4E8CC7] text-[#0B111A] ring-1 ring-[#7DD3FC]'
+                  : 'text-[#8E96A4] hover:text-[#ECEEF2] bg-[#111317] border border-[#2B303A]'
+              }`}
+              title={
+                groupingParentId
+                  ? 'Exit Grouping Mode (Esc) — drag tracks onto the highlighted parent track'
+                  : 'Enter Grouping Mode (G) — drag tracks under the selected track'
+              }
+            >
+              <span>G</span>
+              {groupingParentId && <span className="text-[9px] font-semibold">Done</span>}
+            </button>
           </div>
           <div className="flex items-center gap-1.5">
             {zoomPct !== 100 && (
@@ -1755,7 +1891,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
             </div>
           ) : (
             <div ref={trackHeadersInnerRef} className="relative divide-y divide-[#2B303A]">
-              {tracks.map((track) => {
+              {visibleTracks.map((track) => {
                 const isPrimarySelected = track.id === selectedTrackId;
                 const isMultiSelected = effectiveSelectedTrackIds.has(track.id);
                 const isSelected = isPrimarySelected || isMultiSelected;
@@ -1767,6 +1903,20 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                   Boolean(track.sidechain?.sourceTrackId) ||
                   (track.automation?.lanes?.['volume']?.length ?? 0) > 0;
                 const isSidechainSource = sidechainSourceSet.has(track.id);
+                const childTracks = childTracksByParent.get(track.id) ?? [];
+                const isGroupParent = childTracks.length > 0;
+                const parentTrack =
+                  track.groupParentId && track.groupParentId !== track.id
+                    ? trackById.get(track.groupParentId) ?? null
+                    : null;
+                const isGroupingAnchor = groupingParentId === track.id;
+                const isChildOfGroupingAnchor = Boolean(groupingParentId && track.groupParentId === groupingParentId);
+                const canDragIntoGroup = Boolean(
+                  groupingParentId && groupingParentId !== track.id && !isGroupParent
+                );
+                const isGroupDropTarget = Boolean(
+                  groupingParentId && isGroupingAnchor && groupDropHover && draggingGroupTrackId
+                );
 
                 return (
                 <div
@@ -1775,13 +1925,49 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                   data-drop-track-kind={track.kind}
                   data-drop-track-name={track.name}
                   data-drop-surface="header"
+                  draggable={canDragIntoGroup}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onSelectTrack(track.id);
+                    const menuW = 224;
+                    const menuH = 330;
+                    setTrackContextMenu({
+                      trackId: track.id,
+                      x: Math.min(e.clientX, window.innerWidth - menuW - 8),
+                      y: Math.min(e.clientY, window.innerHeight - menuH - 8),
+                    });
+                  }}
                   onClick={(e) =>
                     onSelectTrack(track.id, {
                       shiftKey: e.shiftKey,
                       metaOrCtrl: e.metaKey || e.ctrlKey,
                     })
                   }
+                  onDragStart={(e) => {
+                    if (!canDragIntoGroup) return;
+                    e.stopPropagation();
+                    setDraggingGroupTrackId(track.id);
+                    e.dataTransfer.setData('application/x-dompic-group-track', track.id);
+                    e.dataTransfer.effectAllowed = 'move';
+                  }}
+                  onDragEnd={() => {
+                    setDraggingGroupTrackId(null);
+                    setGroupDropHover(false);
+                  }}
                   onDragOver={(e) => {
+                    if (
+                      groupingParentId &&
+                      (e.dataTransfer.types.includes('application/x-dompic-group-track') || draggingGroupTrackId)
+                    ) {
+                      if (isGroupingAnchor || isChildOfGroupingAnchor) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.dataTransfer.dropEffect = 'move';
+                        if (!groupDropHover) setGroupDropHover(true);
+                      }
+                      return;
+                    }
                     if (hasFxDrag(e)) {
                       if (draggingFxSource && draggingFxSource.sourceTrackId === track.id) return;
                       e.preventDefault();
@@ -1800,8 +1986,19 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                   onDragLeave={() => {
                     if (fxDropTargetId === track.id) setFxDropTargetId(null);
                     if (dropTargetId === track.id) setDropTargetId(null);
+                    if (isGroupingAnchor && groupDropHover) setGroupDropHover(false);
                   }}
                   onDrop={(e) => {
+                    const groupDragId =
+                      e.dataTransfer.getData('application/x-dompic-group-track') || draggingGroupTrackId;
+                    if (groupingParentId && groupDragId && (isGroupingAnchor || isChildOfGroupingAnchor)) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      assignTrackToGroup(groupDragId, groupingParentId);
+                      setDraggingGroupTrackId(null);
+                      setGroupDropHover(false);
+                      return;
+                    }
                     if (hasFxDrag(e)) {
                       e.preventDefault();
                       e.stopPropagation();
@@ -1838,8 +2035,16 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                       void handleDropAudio(e, track.id, { forceZeroBeat: true });
                     }
                   }}
-                  className={`px-3 py-2 flex items-stretch gap-2 transition-colors cursor-pointer group ${
-                    isFxDropTarget
+                  className={`relative py-2 flex items-stretch gap-2 transition-colors group ${
+                    parentTrack ? 'pl-5 pr-3' : 'px-3'
+                  } ${
+                    canDragIntoGroup ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
+                  } ${
+                    isGroupDropTarget
+                      ? 'bg-[#4E8CC7]/30 ring-2 ring-inset ring-[#7DD3FC]'
+                      : isGroupingAnchor
+                      ? 'bg-[#4E8CC7]/16 ring-1 ring-inset ring-[#4E8CC7]'
+                      : isFxDropTarget
                       ? 'bg-[#E88D3F]/20 ring-1 ring-inset ring-[#E88D3F]'
                       : isHeaderDropTarget
                       ? 'bg-[#4FA686]/20 ring-1 ring-inset ring-[#4FA686]/80'
@@ -1851,6 +2056,16 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                   }`}
                   style={{ height: TRACK_HEIGHT }}
                 >
+                  {parentTrack && (
+                    <span
+                      className="absolute left-2 top-0 bottom-0 w-1 rounded-full opacity-80"
+                      style={{ backgroundColor: parentTrack.color }}
+                      title={`Child of ${parentTrack.name}`}
+                    />
+                  )}
+                  {canDragIntoGroup && (
+                    <GripVertical className="w-3 h-3 text-[#64748B] self-center -ml-1 shrink-0" />
+                  )}
                   {/* Left micro-column: Track Open/Icon button on top + Sparkles FX button directly underneath */}
                   <div className="flex flex-col items-center justify-between shrink-0 py-0.5">
                     {track.kind === 'instrument' ? (
@@ -1999,28 +2214,118 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                         >
                           <Play className="w-2.5 h-2.5 fill-current" />
                         </button>
+
+                        {/* Grouping Mode (G) button directly to the right of Automation */}
+                        {!parentTrack && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setGroupingParentId((cur) => (cur === track.id ? null : track.id));
+                              setDraggingGroupTrackId(null);
+                              setGroupDropHover(false);
+                            }}
+                            className={`h-4 min-w-[16px] px-1 rounded text-[9px] font-bold flex items-center justify-center transition-colors shrink-0 ${
+                              isGroupingAnchor
+                                ? 'bg-[#4E8CC7] text-[#0B111A] ring-1 ring-[#7DD3FC]'
+                                : isGroupParent
+                                ? 'bg-[#4E8CC7]/25 text-[#93C5FD] hover:bg-[#4E8CC7]/40'
+                                : 'text-[#6B7382] hover:text-[#ECEEF2] hover:bg-[#111317]'
+                            }`}
+                            title={
+                              isGroupingAnchor
+                                ? 'Exit Grouping Mode — drag tracks here or click + on tracks'
+                                : 'Enter Grouping Mode on this track (drag tracks underneath to make children)'
+                            }
+                            aria-label={`Group tracks under ${track.name}`}
+                          >
+                            G
+                          </button>
+                        )}
+
+                        {/* Collapse / Expand children chevron for parent tracks */}
+                        {isGroupParent && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onUpdateTrack(track.id, { groupCollapsed: !track.groupCollapsed });
+                            }}
+                            className="h-4 px-1 rounded flex items-center gap-0.5 text-[9px] font-semibold bg-[#111317] border border-[#2B303A] text-[#93C5FD] hover:text-white hover:border-[#4E8CC7] shrink-0 transition-colors"
+                            title={
+                              track.groupCollapsed
+                                ? `Show ${childTracks.length} child track(s)`
+                                : `Hide ${childTracks.length} child track(s)`
+                            }
+                          >
+                            {track.groupCollapsed ? (
+                              <ChevronRight className="w-2.5 h-2.5" />
+                            ) : (
+                              <ChevronDown className="w-2.5 h-2.5" />
+                            )}
+                            <span>{childTracks.length}</span>
+                          </button>
+                        )}
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (effectiveSelectedTrackIds.has(track.id) && effectiveSelectedTrackIds.size > 1 && onDeleteTracksBatch) {
-                            onDeleteTracksBatch(Array.from(effectiveSelectedTrackIds));
-                          } else {
-                            onDeleteTrack(track.id);
+                      {canDragIntoGroup ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            assignTrackToGroup(
+                              track.id,
+                              isChildOfGroupingAnchor ? null : groupingParentId
+                            );
+                          }}
+                          className={`h-5 px-1.5 rounded text-[10px] font-bold shrink-0 border transition-colors ${
+                            isChildOfGroupingAnchor
+                              ? 'bg-[#4E8CC7]/25 border-[#4E8CC7] text-[#BAE6FD] hover:bg-[#DC2626]/25 hover:border-[#EF4444] hover:text-[#FCA5A5]'
+                              : 'bg-[#111317] border-[#343A47] text-[#94A3B8] hover:border-[#4E8CC7] hover:text-white'
+                          }`}
+                          title={
+                            isChildOfGroupingAnchor
+                              ? 'Remove from group'
+                              : 'Add as child of grouping track'
                           }
-                        }}
-                        className="opacity-0 group-hover:opacity-100 focus:opacity-100 w-6 h-6 flex items-center justify-center rounded text-[#8E96A4] hover:text-[#E56B6F] hover:bg-[#111317] transition-all shrink-0"
-                        title={
-                          effectiveSelectedTrackIds.has(track.id) && effectiveSelectedTrackIds.size > 1
-                            ? `Delete ${effectiveSelectedTrackIds.size} selected tracks`
-                            : 'Delete track'
-                        }
-                        aria-label={`Delete ${track.name}`}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                        >
+                          {isChildOfGroupingAnchor ? '−' : '+'}
+                        </button>
+                      ) : parentTrack ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            assignTrackToGroup(track.id, null);
+                          }}
+                          className="opacity-0 group-hover:opacity-100 focus:opacity-100 w-5 h-5 flex items-center justify-center rounded text-[#8E96A4] hover:text-[#93C5FD] hover:bg-[#111317] transition-all shrink-0"
+                          title={`Ungroup from ${parentTrack.name}`}
+                          aria-label={`Ungroup ${track.name}`}
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (effectiveSelectedTrackIds.has(track.id) && effectiveSelectedTrackIds.size > 1 && onDeleteTracksBatch) {
+                              onDeleteTracksBatch(Array.from(effectiveSelectedTrackIds));
+                            } else {
+                              onDeleteTrack(track.id);
+                            }
+                          }}
+                          className="opacity-0 group-hover:opacity-100 focus:opacity-100 w-6 h-6 flex items-center justify-center rounded text-[#8E96A4] hover:text-[#E56B6F] hover:bg-[#111317] transition-all shrink-0"
+                          title={
+                            effectiveSelectedTrackIds.has(track.id) && effectiveSelectedTrackIds.size > 1
+                              ? `Delete ${effectiveSelectedTrackIds.size} selected tracks`
+                              : 'Delete track'
+                          }
+                          aria-label={`Delete ${track.name}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
 
                     {/* Row 2: Mute / Solo / Sidechain Cable / Volume */}
@@ -2458,7 +2763,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
               </div>
 
               {/* Track Lanes */}
-              {tracks.map((track, trackIndex) => {
+              {visibleTracks.map((track, trackIndex) => {
                 const isSelectedTrack = track.id === selectedTrackId;
                 const isDropTarget = activeDropTargetId === track.id;
                 const isMidiHover = midiHoverTarget?.trackId === track.id;
@@ -2628,7 +2933,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                               origTrackIndex: number;
                               origStartBeat: number;
                             }> = [];
-                            tracks.forEach((tr, idx) => {
+                            visibleTracks.forEach((tr, idx) => {
                               if (tr.kind === 'audio') return;
                               for (const c of tr.clips) {
                                 if (nextSelected.has(c.id)) {
@@ -3877,6 +4182,236 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                 </button>
               </div>
             </div>
+          </div>
+        );
+      })()}
+
+      {/* Track Right-Click Context Menu */}
+      {trackContextMenu && (() => {
+        const track = trackById.get(trackContextMenu.trackId);
+        if (!track) return null;
+        const kids = childTracksByParent.get(track.id) ?? [];
+        const hasChildren = kids.length > 0;
+        const parentTrack =
+          track.groupParentId && track.groupParentId !== track.id
+            ? trackById.get(track.groupParentId) ?? null
+            : null;
+        const colorSwatches = [
+          ...TRACK_COLORS,
+          '#EF4444',
+          '#38BDF8',
+          '#A78BFA',
+          '#10B981',
+          '#F472B6',
+          '#94A3B8',
+        ];
+        return (
+          <div
+            data-floating-popover="true"
+            className="fixed z-50 w-56 rounded-lg bg-[#1A1E26] border border-[#323846] shadow-2xl p-2 text-xs text-[#ECEEF2] select-none"
+            style={{ left: trackContextMenu.x, top: trackContextMenu.y }}
+            onMouseDown={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            <div className="px-2 pb-1.5 mb-1 border-b border-[#2A303D] flex items-center gap-2 min-w-0">
+              <span
+                className="w-2.5 h-2.5 rounded-[3px] shrink-0"
+                style={{ backgroundColor: track.color }}
+              />
+              <span className="font-semibold truncate">{track.name}</span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                startEditingTrackName(track);
+                setTrackContextMenu(null);
+              }}
+              className="w-full px-2 py-1.5 rounded flex items-center gap-2 hover:bg-[#262C38] text-left transition-colors"
+            >
+              <Pencil className="w-3.5 h-3.5 text-[#94A3B8]" />
+              <span>Edit Name</span>
+            </button>
+
+            {/* Color Swatches + Custom Color Picker */}
+            <div className="px-2 py-1.5">
+              <div className="text-[10px] font-medium text-[#8E96A4] mb-1.5">Track Color</div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {colorSwatches.map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    onClick={() => {
+                      onUpdateTrack(track.id, { color: hex });
+                    }}
+                    className={`w-4.5 h-4.5 rounded-[4px] border transition-transform hover:scale-110 ${
+                      track.color.toLowerCase() === hex.toLowerCase()
+                        ? 'border-white ring-1 ring-white/50'
+                        : 'border-black/40'
+                    }`}
+                    style={{ backgroundColor: hex }}
+                    title={hex}
+                  />
+                ))}
+                <label
+                  className="w-4.5 h-4.5 rounded-[4px] border border-[#3B4252] bg-[#111317] flex items-center justify-center cursor-pointer text-[9px] text-[#CBD5E1] hover:border-white"
+                  title="Pick custom color"
+                >
+                  +
+                  <input
+                    type="color"
+                    value={/^#[0-9a-fA-F]{6}$/.test(track.color) ? track.color : '#4E8CC7'}
+                    onChange={(e) => onUpdateTrack(track.id, { color: e.target.value })}
+                    className="sr-only"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="my-1 border-t border-[#2A303D]" />
+
+            {!parentTrack && (
+              <button
+                type="button"
+                onClick={() => {
+                  setGroupingParentId((cur) => (cur === track.id ? null : track.id));
+                  setTrackContextMenu(null);
+                }}
+                className="w-full px-2 py-1.5 rounded flex items-center gap-2 hover:bg-[#262C38] text-left transition-colors"
+              >
+                <Layers className="w-3.5 h-3.5 text-[#60A5FA]" />
+                <span>
+                  {groupingParentId === track.id ? 'Exit Grouping Mode' : 'Group Tracks Here (G)'}
+                </span>
+              </button>
+            )}
+
+            {hasChildren && (
+              <button
+                type="button"
+                onClick={() => {
+                  onUpdateTrack(track.id, { groupCollapsed: !track.groupCollapsed });
+                  setTrackContextMenu(null);
+                }}
+                className="w-full px-2 py-1.5 rounded flex items-center gap-2 hover:bg-[#262C38] text-left transition-colors"
+              >
+                {track.groupCollapsed ? (
+                  <ChevronRight className="w-3.5 h-3.5 text-[#93C5FD]" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5 text-[#93C5FD]" />
+                )}
+                <span>
+                  {track.groupCollapsed
+                    ? `Show Children (${kids.length})`
+                    : `Hide Children (${kids.length})`}
+                </span>
+              </button>
+            )}
+
+            {parentTrack && (
+              <button
+                type="button"
+                onClick={() => {
+                  assignTrackToGroup(track.id, null);
+                  setTrackContextMenu(null);
+                }}
+                className="w-full px-2 py-1.5 rounded flex items-center gap-2 hover:bg-[#262C38] text-left transition-colors"
+              >
+                <X className="w-3.5 h-3.5 text-[#93C5FD]" />
+                <span>Remove from "{parentTrack.name}"</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                onOpenTrackEffects(track.id);
+                setTrackContextMenu(null);
+              }}
+              className="w-full px-2 py-1.5 rounded flex items-center gap-2 hover:bg-[#262C38] text-left transition-colors"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#E88D3F]" />
+              <span>Open Effects</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onToggleTrackAutomation?.(track.id);
+                setTrackContextMenu(null);
+              }}
+              className="w-full px-2 py-1.5 rounded flex items-center gap-2 hover:bg-[#262C38] text-left transition-colors"
+            >
+              <Play className="w-3.5 h-3.5 text-[#E88D3F]" />
+              <span>{track.automation?.isOpen ? 'Hide Automation' : 'Show Automation'}</span>
+            </button>
+
+            <div className="my-1 border-t border-[#2A303D]" />
+
+            <div className="grid grid-cols-2 gap-1 mb-1">
+              <button
+                type="button"
+                onClick={() => {
+                  applyTrackUpdate(track, { muted: !track.muted });
+                  setTrackContextMenu(null);
+                }}
+                className={`h-7 rounded border text-[11px] font-medium transition-colors ${
+                  track.muted
+                    ? 'bg-[#D97706] border-[#D97706] text-[#111317] font-semibold'
+                    : 'bg-[#111317] border-[#2B303A] text-[#CBD5E1] hover:bg-[#262C38]'
+                }`}
+              >
+                {track.muted ? 'Unmute' : 'Mute'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  applyTrackUpdate(track, { solo: !track.solo });
+                  setTrackContextMenu(null);
+                }}
+                className={`h-7 rounded border text-[11px] font-medium transition-colors ${
+                  track.solo
+                    ? 'bg-[#4E8CC7] border-[#4E8CC7] text-[#111317] font-semibold'
+                    : 'bg-[#111317] border-[#2B303A] text-[#CBD5E1] hover:bg-[#262C38]'
+                }`}
+              >
+                {track.solo ? 'Unsolo' : 'Solo'}
+              </button>
+            </div>
+
+            {onDuplicateTrack && (
+              <button
+                type="button"
+                onClick={() => {
+                  onDuplicateTrack(track.id);
+                  setTrackContextMenu(null);
+                }}
+                className="w-full px-2 py-1.5 rounded flex items-center gap-2 hover:bg-[#262C38] text-left transition-colors"
+              >
+                <Copy className="w-3.5 h-3.5 text-[#94A3B8]" />
+                <span>Duplicate Track</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                if (effectiveSelectedTrackIds.has(track.id) && effectiveSelectedTrackIds.size > 1 && onDeleteTracksBatch) {
+                  onDeleteTracksBatch(Array.from(effectiveSelectedTrackIds));
+                } else {
+                  onDeleteTrack(track.id);
+                }
+                setTrackContextMenu(null);
+              }}
+              className="w-full px-2 py-1.5 rounded flex items-center gap-2 hover:bg-[#DC2626]/20 text-[#FCA5A5] text-left transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>
+                {effectiveSelectedTrackIds.has(track.id) && effectiveSelectedTrackIds.size > 1
+                  ? `Delete ${effectiveSelectedTrackIds.size} Tracks`
+                  : 'Delete Track'}
+              </span>
+            </button>
           </div>
         );
       })()}

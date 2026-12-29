@@ -159,7 +159,7 @@ export const vstBridge = {
     }>(
       '/api/health',
       { method: 'GET' },
-      1500
+      800
     );
     if (!data) return { connected: false };
     return {

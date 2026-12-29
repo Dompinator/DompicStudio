@@ -325,7 +325,7 @@ export default function App() {
     }
   }, []);
 
-  // Debounced autosave to localStorage + local .dsp project file (avoids synchronous JSON.stringify during drag/playback)
+  // Debounced autosave to localStorage (web) + local .dsp project file (avoids synchronous JSON.stringify spikes during startup/drag/playback)
   useEffect(() => {
     if (!activeProjectId) return;
 
@@ -337,14 +337,18 @@ export default function App() {
     const snapshot = state;
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
-      try {
-        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
-      } catch {
-        // Ignore quota issues
-      }
-
       const sig = buildSaveSignature(snapshot);
       if (sig === lastSavedSignatureRef.current) return;
+
+      // On desktop, real .dsp files are written asynchronously via Tauri spawn_blocking.
+      // Skipping synchronous localStorage writes of large project JSON prevents main-thread hitches.
+      if (!isDesktopApp()) {
+        try {
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+        } catch {
+          // Ignore quota issues
+        }
+      }
 
       const currentRecord = projectsRef.current.find((p) => p.id === targetProjectId);
       if (!currentRecord) {
@@ -365,7 +369,7 @@ export default function App() {
         .catch(() => {
           setSaveStatus('error');
         });
-    }, 900);
+    }, 1200);
 
     return () => {
       if (saveTimerRef.current !== null) {
@@ -405,7 +409,7 @@ export default function App() {
       audioEngine.setBpm(nextState.bpm);
       window.setTimeout(() => {
         void preloadProjectDrumSamples(nextState.tracks, audioEngine.getExistingContext() ?? undefined);
-      }, 150);
+      }, 450);
       setActiveProjectId(proj.id);
       setSelectedClipIds(new Set());
       const firstTrackId = nextState.selectedTrackId;
@@ -537,7 +541,10 @@ export default function App() {
 
   useEffect(() => {
     if (!isDesktopApp()) return;
-    void probeHost();
+    const timer = window.setTimeout(() => {
+      void probeHost();
+    }, 750);
+    return () => window.clearTimeout(timer);
   }, [probeHost]);
 
   useEffect(() => {
@@ -545,7 +552,7 @@ export default function App() {
     const id = window.setInterval(() => {
       if (document.hidden) return;
       void probeHost();
-    }, 3000);
+    }, 3500);
     return () => window.clearInterval(id);
   }, [hostStatus.connected, probeHost]);
 
@@ -566,7 +573,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    void runUpdateCheck(true);
+    if (!isDesktopApp()) return;
+    // Defer initial update check so startup UI, projects, and VST host load smoothly first
+    const startupTimer = window.setTimeout(() => {
+      void runUpdateCheck(true);
+    }, 6000);
     const interval = window.setInterval(() => {
       void runUpdateCheck(true);
     }, 10 * 60 * 1000);
@@ -575,6 +586,7 @@ export default function App() {
     };
     window.addEventListener('focus', onFocus);
     return () => {
+      window.clearTimeout(startupTimer);
       window.clearInterval(interval);
       window.removeEventListener('focus', onFocus);
     };
@@ -655,10 +667,11 @@ export default function App() {
       }
       setVstLoadStates(initialMap);
 
-      // Load sequentially to keep the JUCE message thread responsive
+      // Load sequentially with a short yield between plugins so the UI stays responsive
       for (const t of vstTracks) {
         if (cancelled) break;
         await loadSingleVstTrack(t, false, targetProjectId);
+        await new Promise((resolve) => window.setTimeout(resolve, 80));
       }
     })();
 
@@ -2094,7 +2107,12 @@ export default function App() {
   }, []);
 
   const handleUpdateTrack = useCallback(
-    (trackId: string, patch: Partial<Pick<Track, 'volume' | 'pan' | 'muted' | 'solo'>>) => {
+    (
+      trackId: string,
+      patch: Partial<
+        Pick<Track, 'volume' | 'pan' | 'muted' | 'solo' | 'color' | 'groupParentId' | 'groupCollapsed'>
+      >
+    ) => {
       setState((prev) => {
         const tracks = prev.tracks.map((t) => (t.id === trackId ? { ...t, ...patch } : t));
         const updated = tracks.find((t) => t.id === trackId);
@@ -2110,7 +2128,14 @@ export default function App() {
   );
 
   const handleUpdateMultipleTracks = useCallback(
-    (updates: Array<{ trackId: string; patch: Partial<Pick<Track, 'volume' | 'pan' | 'muted' | 'solo'>> }>) => {
+    (
+      updates: Array<{
+        trackId: string;
+        patch: Partial<
+          Pick<Track, 'volume' | 'pan' | 'muted' | 'solo' | 'color' | 'groupParentId' | 'groupCollapsed'>
+        >;
+      }>
+    ) => {
       if (updates.length === 0) return;
       const byTrackId = new Map(updates.map((u) => [u.trackId, u.patch]));
       setState((prev) => {
@@ -2131,6 +2156,37 @@ export default function App() {
     },
     [hostStatus.connected]
   );
+
+  const handleDuplicateTrack = useCallback((trackId: string) => {
+    setState((prev) => {
+      const idx = prev.tracks.findIndex((t) => t.id === trackId);
+      if (idx === -1) return prev;
+      const source = prev.tracks[idx];
+      const newTrackId = createId('trk');
+      const cloned: Track = {
+        ...(JSON.parse(JSON.stringify(source)) as Track),
+        id: newTrackId,
+        name: `${source.name} (Copy)`,
+        groupCollapsed: false,
+        clips: source.clips.map((c) => ({
+          ...(JSON.parse(JSON.stringify(c)) as typeof c),
+          id: createId('clip'),
+        })),
+        audioClips: (source.audioClips ?? []).map((ac) => ({
+          ...(JSON.parse(JSON.stringify(ac)) as typeof ac),
+          id: createId('aclip'),
+        })),
+      };
+      const nextTracks = [...prev.tracks];
+      nextTracks.splice(idx + 1, 0, cloned);
+      return {
+        ...prev,
+        tracks: nextTracks,
+        selectedTrackId: newTrackId,
+        selectedClipId: cloned.clips[0]?.id ?? null,
+      };
+    });
+  }, []);
 
   const handleDeleteTrack = useCallback(
     (trackId: string) => {
@@ -2157,7 +2213,9 @@ export default function App() {
         return next;
       });
       setState((prev) => {
-        const nextTracks = prev.tracks.filter((t) => t.id !== trackId);
+        const nextTracks = prev.tracks
+          .filter((t) => t.id !== trackId)
+          .map((t) => (t.groupParentId === trackId ? { ...t, groupParentId: null } : t));
         const nextSelectedTrack = prev.selectedTrackId === trackId ? nextTracks[0]?.id ?? null : prev.selectedTrackId;
         const nextSelectedClip = prev.selectedTrackId === trackId ? nextTracks[0]?.clips[0]?.id ?? null : prev.selectedClipId;
         return {
@@ -2198,7 +2256,9 @@ export default function App() {
       });
       setSelectedTrackIds(new Set());
       setState((prev) => {
-        const nextTracks = prev.tracks.filter((t) => !idSet.has(t.id));
+        const nextTracks = prev.tracks
+          .filter((t) => !idSet.has(t.id))
+          .map((t) => (t.groupParentId && idSet.has(t.groupParentId) ? { ...t, groupParentId: null } : t));
         const nextSelectedTrack =
           prev.selectedTrackId && idSet.has(prev.selectedTrackId)
             ? nextTracks[0]?.id ?? null
@@ -4248,6 +4308,7 @@ export default function App() {
           onRenameTrack={handleRenameTrack}
           onUpdateTrack={handleUpdateTrack}
           onUpdateMultipleTracks={handleUpdateMultipleTracks}
+          onDuplicateTrack={handleDuplicateTrack}
           onDeleteTrack={handleDeleteTrack}
           onDeleteTracksBatch={handleDeleteTracksBatch}
           onCreateClipAt={handleCreateClipAt}

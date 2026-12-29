@@ -524,6 +524,8 @@ export interface Track {
   automation?: TrackAutomationState;
   sidechain?: TrackSidechainConfig;
   autoTune?: TrackAutoTuneConfig;
+  groupParentId?: string | null;
+  groupCollapsed?: boolean;
   clips: MidiClip[];
   audioClips?: AudioClip[];
   samplerPads?: SamplerPad[];
