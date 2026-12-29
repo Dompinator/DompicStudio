@@ -320,7 +320,7 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
             {browserOpen && popupPos && (
               <div
                 ref={popupRef}
-                className="fixed z-50 flex items-stretch h-[288px] rounded-lg bg-[#1E222A] border border-[#343A47] shadow-2xl overflow-hidden"
+                className="fixed z-50 flex items-stretch h-[356px] rounded-lg bg-[#1E222A] border border-[#343A47] shadow-2xl overflow-hidden"
                 style={{ left: popupPos.left, bottom: popupPos.bottom }}
               >
                 {/* Categories column — scrollable when creators add custom sections */}
@@ -328,6 +328,7 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                   {mergedCategories.map((cat) => {
                     const isHovered = cat.id === hoveredCategory;
                     const containsActive = cat.id === activeCatKey;
+                    const count = cat.builtins.length + cat.community.length;
                     return (
                       <button
                         key={cat.id}
@@ -335,7 +336,7 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                         onMouseEnter={() => setHoveredCategory(cat.id)}
                         onFocus={() => setHoveredCategory(cat.id)}
                         onClick={() => setHoveredCategory(cat.id)}
-                        className={`w-full px-3 py-2 flex items-center justify-between gap-1.5 text-xs font-medium transition-colors shrink-0 ${
+                        className={`w-full px-3 py-1.5 flex items-center justify-between gap-1.5 text-xs font-medium transition-colors shrink-0 ${
                           isHovered
                             ? 'bg-[#282D38] text-[#ECEEF2]'
                             : containsActive
@@ -344,7 +345,10 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                         }`}
                       >
                         <span className="truncate">{cat.label}</span>
-                        <ChevronRight className={`w-3.5 h-3.5 shrink-0 ${isHovered ? 'text-[#D96BC9]' : 'text-[#6B7382]'}`} />
+                        <span className="flex items-center gap-1 shrink-0">
+                          <span className="text-[10px] tabular-nums text-[#6B7382]">{count}</span>
+                          <ChevronRight className={`w-3.5 h-3.5 ${isHovered ? 'text-[#D96BC9]' : 'text-[#6B7382]'}`} />
+                        </span>
                       </button>
                     );
                   })}

@@ -3,7 +3,7 @@ import { getDecodedAudioBuffer, preloadAudioAssetForContext } from '../audio/aud
 import { getAutoTunedBuffer } from '../audio/autoTune';
 import { getTimeStretchedBuffer } from '../audio/timeStretch';
 import { DompicWaveFxBus, spawnDompicWaveVoice } from '../audio/dompicWaveEngine';
-import { spawnInstrumentVoice } from '../audio/instruments';
+import { groupSimultaneousArpNotes, spawnInstrumentVoice } from '../audio/instruments';
 import { preloadProjectInstrumentSamples } from '../audio/realSamples';
 import {
   findLoadedDrumSample,
@@ -738,6 +738,8 @@ export async function exportProjectToAudioFile(
         voice: ReturnType<typeof spawnInstrumentVoice>;
       }> = [];
       const pendingSlides: Array<{ pitch: number; startTime: number; durSec: number }> = [];
+      const isArpTrack = !shapedDw && track.pianoParams.preset.startsWith('arp-');
+      const arpPendingNotes: Array<{ pitch: number; velocity: number; startTime: number; durationSec: number }> = [];
       for (const clip of track.clips) {
         const totalClipBeats = getClipTotalBeats(clip);
         const patternLen = Math.max(0.25, clip.lengthBeats);
@@ -755,6 +757,10 @@ export async function exportProjectToAudioFile(
             const durSec = Math.max(0.05, maxDurBeats * secPerBeat);
             if (note.slide) {
               pendingSlides.push({ pitch: note.pitch, startTime, durSec });
+              continue;
+            }
+            if (isArpTrack) {
+              arpPendingNotes.push({ pitch: note.pitch, velocity: note.velocity, startTime, durationSec: durSec });
               continue;
             }
             const voice =
@@ -779,10 +785,30 @@ export async function exportProjectToAudioFile(
                     note.velocity,
                     track.volume,
                     startTime,
-                    durSec
+                    durSec,
+                    state.bpm
                   );
             spawnedVoices.push({ startTime, endTime: voice.endTime, voice });
           }
+        }
+      }
+      if (isArpTrack && arpPendingNotes.length > 0) {
+        const groupedArps = groupSimultaneousArpNotes(arpPendingNotes);
+        for (const g of groupedArps) {
+          const voice = spawnInstrumentVoice(
+            offline,
+            trackFxBus.input,
+            reverbNode,
+            track.pianoParams,
+            g.pitch,
+            g.velocity,
+            track.volume,
+            g.startTime,
+            g.durationSec,
+            state.bpm,
+            g.chordPitches
+          );
+          spawnedVoices.push({ startTime: g.startTime, endTime: voice.endTime, voice });
         }
       }
       for (const slide of pendingSlides.sort((a, b) => a.startTime - b.startTime)) {

@@ -43,6 +43,7 @@ import { ImportedMidiClipData } from './utils/midiImport';
 import { AudioExportFormat, collectTrackOfflineEvents, exportProjectToAudioFile } from './utils/audioExport';
 import { AutomationPoint, DEFAULT_AUTOMATION_TARGET_ID } from './types/automation';
 import { audioEngine } from './audio/audioEngine';
+import { groupSimultaneousArpNotes } from './audio/instruments';
 import { preloadDrumKitSamples, preloadProjectDrumSamples } from './audio/drumKits';
 import {
   ExplorerAudioItem,
@@ -1205,9 +1206,27 @@ export default function App() {
             }
           }
 
-          // First trigger non-slide notes, then apply slide glides so voices starting on the same beat also glide cleanly
-          for (const n of normalToPlay) {
-            audioEngine.scheduleNote(track, n.pitch, n.velocity, n.scheduleTime, n.durationSec);
+          // First trigger non-slide notes, grouping simultaneous chord notes on Arp tracks into ONE unified layer
+          if (
+            track.kind === 'instrument' &&
+            !track.pianoParams.dompicWaveParams &&
+            track.pianoParams.preset.startsWith('arp-')
+          ) {
+            const grouped = groupSimultaneousArpNotes(
+              normalToPlay.map((n) => ({
+                pitch: n.pitch,
+                velocity: n.velocity,
+                startTime: n.scheduleTime,
+                durationSec: n.durationSec,
+              }))
+            );
+            for (const g of grouped) {
+              audioEngine.scheduleNote(track, g.pitch, g.velocity, g.startTime, g.durationSec, g.chordPitches);
+            }
+          } else {
+            for (const n of normalToPlay) {
+              audioEngine.scheduleNote(track, n.pitch, n.velocity, n.scheduleTime, n.durationSec);
+            }
           }
           for (const sl of slideToPlay) {
             audioEngine.scheduleSlideNote(track, sl.pitch, sl.scheduleTime, sl.durationSec);

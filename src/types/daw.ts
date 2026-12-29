@@ -86,9 +86,14 @@ export type InstrumentCategoryId =
   | 'pads'
   | 'voice'
   | 'winds'
+  | 'brass'
   | 'strings'
   | 'plucks'
+  | 'percussion'
   | 'synths'
+  | 'leads'
+  | 'arps'
+  | 'hits'
   | 'basses';
 
 export type PianoPresetId =
@@ -128,6 +133,13 @@ export type PianoPresetId =
   | 'wind-clarinet'
   | 'wind-sax'
   | 'wind-trumpet'
+  | 'brass-section'
+  | 'brass-french-horn'
+  | 'brass-trombone'
+  | 'brass-tuba'
+  | 'brass-muted-trumpet'
+  | 'brass-synth'
+  | 'brass-stab'
   | 'str-ensemble'
   | 'str-violin'
   | 'str-harp'
@@ -137,11 +149,44 @@ export type PianoPresetId =
   | 'pluck-kalimba'
   | 'pluck-future'
   | 'pluck-fm'
+  | 'perc-timpani'
+  | 'perc-marimba'
+  | 'perc-vibraphone'
+  | 'perc-xylophone'
+  | 'perc-steel-drum'
+  | 'perc-handpan'
+  | 'perc-toms'
   | 'synth-supersaw'
   | 'synth-square'
   | 'synth-sine'
   | 'synth-saw'
   | 'synth-triangle'
+  | 'lead-supersaw'
+  | 'lead-hyper'
+  | 'lead-sync'
+  | 'lead-square'
+  | 'lead-mono'
+  | 'lead-fm'
+  | 'lead-vocal'
+  | 'lead-whistle'
+  | 'lead-trance'
+  | 'lead-acid'
+  | 'arp-synthwave'
+  | 'arp-trance'
+  | 'arp-crystal'
+  | 'arp-dark'
+  | 'arp-pluck'
+  | 'arp-acid'
+  | 'arp-galactic'
+  | 'arp-cyber'
+  | 'arp-kalimba'
+  | 'arp-choir'
+  | 'hit-orchestra'
+  | 'hit-house'
+  | 'hit-future'
+  | 'hit-brass'
+  | 'hit-sub-boom'
+  | 'hit-rave'
   | 'bass-reese'
   | 'bass-organ'
   | 'bass-upright'
@@ -242,6 +287,19 @@ export const INSTRUMENT_CATEGORIES: InstrumentCategoryMeta[] = [
     ],
   },
   {
+    id: 'brass',
+    label: 'Brass',
+    items: [
+      { id: 'brass-section', label: 'Brass Section', category: 'brass', detail: 'Real orchestral horn & trumpet ensemble' },
+      { id: 'brass-french-horn', label: 'French Horn', category: 'brass', detail: 'Real warm rounded orchestral French horn' },
+      { id: 'brass-trombone', label: 'Trombone', category: 'brass', detail: 'Real deep brassy orchestral trombone' },
+      { id: 'brass-tuba', label: 'Concert Tuba', category: 'brass', detail: 'Real rich low orchestral brass tuba' },
+      { id: 'brass-muted-trumpet', label: 'Muted Trumpet', category: 'brass', detail: 'Real Harmon-muted jazz brass trumpet' },
+      { id: 'brass-synth', label: 'Synth Brass 1', category: 'brass', detail: 'Real sampled classic poly-brass swell' },
+      { id: 'brass-stab', label: 'Synth Brass 2', category: 'brass', detail: 'Real sampled punchy bright brass stab' },
+    ],
+  },
+  {
     id: 'strings',
     label: 'Strings',
     items: [
@@ -263,6 +321,19 @@ export const INSTRUMENT_CATEGORIES: InstrumentCategoryMeta[] = [
     ],
   },
   {
+    id: 'percussion',
+    label: 'Percussion',
+    items: [
+      { id: 'perc-timpani', label: 'Orchestral Timpani', category: 'percussion', detail: 'Real pitched concert kettledrum boom' },
+      { id: 'perc-marimba', label: 'Concert Marimba', category: 'percussion', detail: 'Real resonant rosewood tuned bars' },
+      { id: 'perc-vibraphone', label: 'Vibraphone', category: 'percussion', detail: 'Real shimmering metal vibraphone bars' },
+      { id: 'perc-xylophone', label: 'Bright Xylophone', category: 'percussion', detail: 'Real crisp woody mallet xylophone' },
+      { id: 'perc-steel-drum', label: 'Steel Drum', category: 'percussion', detail: 'Real tropical tuned steel pan drum' },
+      { id: 'perc-handpan', label: 'Tubular Bells', category: 'percussion', detail: 'Real orchestral hanging bronze chimes' },
+      { id: 'perc-toms', label: 'Melodic Toms', category: 'percussion', detail: 'Real tuned punchy melodic tom drums' },
+    ],
+  },
+  {
     id: 'synths',
     label: 'Synths',
     items: [
@@ -271,6 +342,50 @@ export const INSTRUMENT_CATEGORIES: InstrumentCategoryMeta[] = [
       { id: 'synth-sine', label: 'Sine Wave', category: 'synths', detail: 'Pure smooth tone' },
       { id: 'synth-saw', label: 'Saw Wave', category: 'synths', detail: 'Rich bright harmonics' },
       { id: 'synth-triangle', label: 'Triangle Wave', category: 'synths', detail: 'Warm mellow wave' },
+    ],
+  },
+  {
+    id: 'leads',
+    label: 'Leads',
+    items: [
+      { id: 'lead-supersaw', label: 'Festival Supersaw', category: 'leads', detail: 'Massive wide 7-voice detuned EDM lead' },
+      { id: 'lead-hyper', label: 'Hyperpop Saw Lead', category: 'leads', detail: 'Razor-bright clipped pitch-snap lead' },
+      { id: 'lead-sync', label: 'Hard Sync Lead', category: 'leads', detail: 'Screaming resonant harmonic sweep lead' },
+      { id: 'lead-square', label: 'Retro Chiptune Lead', category: 'leads', detail: 'Crisp hollow 8-bit square pulse lead' },
+      { id: 'lead-mono', label: 'Analog Mono Glide', category: 'leads', detail: 'Fat classic analog saw with warm drive' },
+      { id: 'lead-fm', label: 'FM Cyber Lead', category: 'leads', detail: 'Metallic glassy FM harmonic edge lead' },
+      { id: 'lead-vocal', label: 'Vocal Formant Lead', category: 'leads', detail: 'Singing formant-filtered solo synth lead' },
+      { id: 'lead-whistle', label: 'Airy Whistle Lead', category: 'leads', detail: 'Pure breathy sine with expressive vibrato' },
+      { id: 'lead-trance', label: 'Anthem Trance Lead', category: 'leads', detail: 'Bright euphoric octave & fifth shimmer' },
+      { id: 'lead-acid', label: 'Squelch Acid Lead', category: 'leads', detail: 'Resonant biting 303-style melodic lead' },
+    ],
+  },
+  {
+    id: 'arps',
+    label: 'Arps',
+    items: [
+      { id: 'arp-synthwave', label: 'Synthwave Arp', category: 'arps', detail: 'Retro 80s pulsing octave analog motion' },
+      { id: 'arp-trance', label: 'Trance Gate Arp', category: 'arps', detail: 'Euphoric gated supersaw 16th-note pulse' },
+      { id: 'arp-crystal', label: 'Crystal Bell Arp', category: 'arps', detail: 'Sparkling ascending glassy FM chimes' },
+      { id: 'arp-dark', label: 'Dark Tension Arp', category: 'arps', detail: 'Moody minor pulsing thriller sequence' },
+      { id: 'arp-pluck', label: 'Future Pluck Arp', category: 'arps', detail: 'Tight bright bouncy chord arpeggio pulse' },
+      { id: 'arp-acid', label: 'Acid Pulse Arp', category: 'arps', detail: 'Rhythmic resonant squelch sequence arp' },
+      { id: 'arp-galactic', label: 'Galactic Harp Arp', category: 'arps', detail: 'Dreamy 16th-triplet cascading shimmer' },
+      { id: 'arp-cyber', label: 'Cyber Glitch Arp', category: 'arps', detail: 'Syncopated FM neuro stutter & pitch snap' },
+      { id: 'arp-kalimba', label: 'Tropical Bounce Arp', category: 'arps', detail: '3-3-2 Afrobeat warm woody mallet groove' },
+      { id: 'arp-choir', label: 'Cathedral Pulse Arp', category: 'arps', detail: 'Epic 8th-note singing formant swell' },
+    ],
+  },
+  {
+    id: 'hits',
+    label: 'Hits',
+    items: [
+      { id: 'hit-orchestra', label: 'Orchestra Hit', category: 'hits', detail: 'Real full-symphony staccato blast' },
+      { id: 'hit-house', label: 'House Chord Stab', category: 'hits', detail: 'Real percussive organ minor-7th stab' },
+      { id: 'hit-future', label: 'Future Brass Stab', category: 'hits', detail: 'Real sampled wide maj7th brass chord' },
+      { id: 'hit-brass', label: 'Brass Impact Hit', category: 'hits', detail: 'Real brass section with sub impact' },
+      { id: 'hit-sub-boom', label: 'Taiko Impact Boom', category: 'hits', detail: 'Real booming concert taiko drum hit' },
+      { id: 'hit-rave', label: 'Rave Synth Stab', category: 'hits', detail: 'Real sampled punchy rave chord stab' },
     ],
   },
   {

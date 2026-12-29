@@ -53,6 +53,10 @@ class StudioAudioEngine {
   private reverbFilter: BiquadFilterNode | null = null;
   private reverbMasterGain: GainNode | null = null;
   private activeVoices = new Map<string, ActiveVoice>();
+  private arpLiveStates = new Map<
+    string,
+    { notes: Set<number>; voice: ActiveVoice | null; velocity: number; fxInput: AudioNode; params: PianoParams }
+  >();
   private scheduledVoices = new Set<ActiveVoice>();
   private scheduledVoiceMeta: ScheduledVoiceMeta[] = [];
   private scheduledTimers = new Set<number>();
@@ -623,11 +627,81 @@ class StudioAudioEngine {
     const ctx = this.ensureContext();
     void preloadInstrumentSamples(track.pianoParams.preset, ctx);
     const fxBus = this.getOrUpdateTrackFxBus(track);
+
+    // Arps play on ONE unified layer: single held note keeps built-in solo pattern; 2+ held notes arpeggiate the chord!
+    if (track.pianoParams.preset.startsWith('arp-')) {
+      let arpState = this.arpLiveStates.get(track.id);
+      if (!arpState) {
+        arpState = {
+          notes: new Set<number>(),
+          voice: null,
+          velocity,
+          fxInput: fxBus.input,
+          params: track.pianoParams,
+        };
+        this.arpLiveStates.set(track.id, arpState);
+      }
+      arpState.notes.add(pitch);
+      arpState.velocity = velocity;
+      arpState.fxInput = fxBus.input;
+      arpState.params = track.pianoParams;
+
+      if (arpState.voice) {
+        arpState.voice.stop(true);
+        arpState.voice = null;
+      }
+      const sorted = Array.from(arpState.notes).sort((a, b) => a - b);
+      const chordPitches = sorted.length >= 2 ? sorted : undefined;
+      arpState.voice = this.spawnPianoVoice(
+        track.pianoParams,
+        sorted[0],
+        arpState.velocity,
+        1,
+        fxBus.input,
+        undefined,
+        undefined,
+        chordPitches
+      );
+      return;
+    }
+
     const voice = this.spawnPianoVoice(track.pianoParams, pitch, velocity, 1, fxBus.input);
     this.activeVoices.set(voiceKey, voice);
   }
 
   noteOff(track: Track, pitch: number): void {
+    if (
+      track.kind === 'instrument' &&
+      !track.pianoParams.dompicWaveParams &&
+      track.pianoParams.preset.startsWith('arp-')
+    ) {
+      const arpState = this.arpLiveStates.get(track.id);
+      if (arpState) {
+        arpState.notes.delete(pitch);
+        if (arpState.voice) {
+          arpState.voice.stop(arpState.notes.size > 0);
+          arpState.voice = null;
+        }
+        if (arpState.notes.size === 0) {
+          this.arpLiveStates.delete(track.id);
+        } else {
+          const sorted = Array.from(arpState.notes).sort((a, b) => a - b);
+          const chordPitches = sorted.length >= 2 ? sorted : undefined;
+          arpState.voice = this.spawnPianoVoice(
+            arpState.params,
+            sorted[0],
+            arpState.velocity,
+            1,
+            arpState.fxInput,
+            undefined,
+            undefined,
+            chordPitches
+          );
+        }
+      }
+      return;
+    }
+
     const voiceKey = `${track.id}:${pitch}`;
     const voice = this.activeVoices.get(voiceKey);
     if (voice) {
@@ -650,7 +724,14 @@ class StudioAudioEngine {
   /**
    * Schedules a note at an exact Web Audio timestamp for tight, clean playback timing.
    */
-  scheduleNote(track: Track, pitch: number, velocity: number, startTime: number, durationSec: number): void {
+  scheduleNote(
+    track: Track,
+    pitch: number,
+    velocity: number,
+    startTime: number,
+    durationSec: number,
+    chordPitches?: number[]
+  ): void {
     const ctx = this.ensureContext();
     // Never burst-schedule notes that are already well in the past (e.g. after returning from a backgrounded tab)
     if (startTime < ctx.currentTime - 0.25) return;
@@ -762,7 +843,8 @@ class StudioAudioEngine {
       1,
       fxBus.input,
       safeStart,
-      safeDur
+      safeDur,
+      chordPitches
     );
     this.trackScheduledVoice(voice, track.id, safeStart);
   }
@@ -1017,6 +1099,9 @@ class StudioAudioEngine {
     this.activeVoices.forEach((voice) => voice.stop(true));
     this.activeVoices.clear();
 
+    this.arpLiveStates.forEach((st) => st.voice?.stop(true));
+    this.arpLiveStates.clear();
+
     this.scheduledVoices.forEach((voice) => voice.stop(true));
     this.scheduledVoices.clear();
     this.scheduledVoiceMeta = [];
@@ -1200,7 +1285,8 @@ class StudioAudioEngine {
     trackVolume: number,
     destNode?: AudioNode,
     scheduledStart?: number,
-    scheduledDuration?: number
+    scheduledDuration?: number,
+    chordPitches?: number[]
   ): ActiveVoice {
     const ctx = this.ensureContext();
     const target = destNode ?? this.compressor ?? ctx.destination;
@@ -1213,7 +1299,9 @@ class StudioAudioEngine {
       velocity,
       trackVolume,
       scheduledStart,
-      scheduledDuration
+      scheduledDuration,
+      this.currentBpm,
+      chordPitches
     );
   }
 

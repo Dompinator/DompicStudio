@@ -6,6 +6,7 @@ const SAMPLE_STORE_NAME = 'samples';
 
 const TONEJS_CDN = 'https://cdn.jsdelivr.net/gh/nbrosowsky/tonejs-instruments@master/samples';
 const MUSYNG_CDN = 'https://cdn.jsdelivr.net/gh/gleitz/midi-js-soundfonts@master/MusyngKite';
+const FLUIDR3_CDN = 'https://cdn.jsdelivr.net/gh/gleitz/midi-js-soundfonts@master/FluidR3_GM';
 
 const NOTE_NAMES_SHARP = ['C', 'Cs', 'D', 'Ds', 'E', 'F', 'Fs', 'G', 'Gs', 'A', 'As', 'B'] as const;
 const NOTE_NAMES_FLAT = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'] as const;
@@ -60,6 +61,17 @@ function buildMusyngGridZones(inst: string, minMidi = 36, maxMidi = 84, step = 3
     zones.push({
       midi: m,
       url: `${MUSYNG_CDN}/${inst}-mp3/${midiToMusyngName(m)}.mp3`,
+    });
+  }
+  return zones;
+}
+
+function buildFluidR3GridZones(inst: string, minMidi = 36, maxMidi = 84, step = 3): SampleZoneSpec[] {
+  const zones: SampleZoneSpec[] = [];
+  for (let m = minMidi; m <= maxMidi; m += step) {
+    zones.push({
+      midi: m,
+      url: `${FLUIDR3_CDN}/${inst}-mp3/${midiToMusyngName(m)}.mp3`,
     });
   }
   return zones;
@@ -357,6 +369,129 @@ const SAMPLE_BANKS: Partial<Record<PianoPresetId, InstrumentSampleBankSpec>> = {
     sustainLoop: false,
     naturalDecayScale: 1.0,
     zones: buildMusyngGridZones('fretless_bass', 28, 64, 3),
+  },
+  // Real Brass Section (Verified FluidR3_GM multi-samples)
+  'brass-section': {
+    gainScale: 1.0,
+    sustainLoop: true,
+    naturalDecayScale: 0.92,
+    zones: buildFluidR3GridZones('brass_section', 36, 84, 3),
+  },
+  'brass-french-horn': {
+    gainScale: 1.02,
+    sustainLoop: true,
+    naturalDecayScale: 0.92,
+    zones: buildFluidR3GridZones('french_horn', 36, 78, 3),
+  },
+  'brass-trombone': {
+    gainScale: 1.0,
+    sustainLoop: true,
+    naturalDecayScale: 0.9,
+    zones: buildFluidR3GridZones('trombone', 36, 72, 3),
+  },
+  'brass-tuba': {
+    gainScale: 1.06,
+    sustainLoop: true,
+    naturalDecayScale: 0.9,
+    zones: buildFluidR3GridZones('tuba', 28, 60, 3),
+  },
+  'brass-muted-trumpet': {
+    gainScale: 0.98,
+    sustainLoop: true,
+    naturalDecayScale: 0.9,
+    zones: buildFluidR3GridZones('muted_trumpet', 55, 84, 3),
+  },
+  'brass-synth': {
+    gainScale: 0.98,
+    sustainLoop: true,
+    naturalDecayScale: 0.92,
+    zones: buildFluidR3GridZones('synth_brass_1', 36, 84, 3),
+  },
+  'brass-stab': {
+    gainScale: 0.96,
+    sustainLoop: false,
+    naturalDecayScale: 0.95,
+    zones: buildFluidR3GridZones('synth_brass_2', 36, 84, 3),
+  },
+  // Real Chromatic Percussion Section (Verified FluidR3_GM multi-samples)
+  'perc-timpani': {
+    gainScale: 1.12,
+    sustainLoop: false,
+    naturalDecayScale: 1.0,
+    zones: buildFluidR3GridZones('timpani', 36, 60, 3),
+  },
+  'perc-marimba': {
+    gainScale: 1.04,
+    sustainLoop: false,
+    naturalDecayScale: 1.0,
+    zones: buildFluidR3GridZones('marimba', 36, 84, 3),
+  },
+  'perc-vibraphone': {
+    gainScale: 1.02,
+    sustainLoop: false,
+    naturalDecayScale: 1.0,
+    zones: buildFluidR3GridZones('vibraphone', 48, 84, 3),
+  },
+  'perc-xylophone': {
+    gainScale: 0.98,
+    sustainLoop: false,
+    naturalDecayScale: 1.0,
+    zones: buildFluidR3GridZones('xylophone', 60, 96, 3),
+  },
+  'perc-steel-drum': {
+    gainScale: 1.02,
+    sustainLoop: false,
+    naturalDecayScale: 1.0,
+    zones: buildFluidR3GridZones('steel_drums', 48, 84, 3),
+  },
+  'perc-handpan': {
+    gainScale: 1.04,
+    sustainLoop: false,
+    naturalDecayScale: 1.0,
+    zones: buildFluidR3GridZones('tubular_bells', 48, 84, 3),
+  },
+  'perc-toms': {
+    gainScale: 1.08,
+    sustainLoop: false,
+    naturalDecayScale: 1.0,
+    zones: buildFluidR3GridZones('melodic_tom', 36, 72, 3),
+  },
+  // Real Hits & Stabs Section (Verified FluidR3_GM multi-samples)
+  'hit-orchestra': {
+    gainScale: 1.02,
+    sustainLoop: false,
+    naturalDecayScale: 1.0,
+    zones: buildFluidR3GridZones('orchestra_hit', 36, 84, 3),
+  },
+  'hit-house': {
+    gainScale: 0.92,
+    sustainLoop: false,
+    naturalDecayScale: 0.9,
+    zones: buildFluidR3GridZones('percussive_organ', 36, 84, 3),
+  },
+  'hit-future': {
+    gainScale: 0.88,
+    sustainLoop: false,
+    naturalDecayScale: 0.95,
+    zones: buildFluidR3GridZones('synth_brass_1', 36, 84, 3),
+  },
+  'hit-brass': {
+    gainScale: 1.04,
+    sustainLoop: false,
+    naturalDecayScale: 1.0,
+    zones: buildFluidR3GridZones('brass_section', 36, 84, 3),
+  },
+  'hit-sub-boom': {
+    gainScale: 1.15,
+    sustainLoop: false,
+    naturalDecayScale: 1.0,
+    zones: buildFluidR3GridZones('taiko_drum', 36, 72, 3),
+  },
+  'hit-rave': {
+    gainScale: 0.9,
+    sustainLoop: false,
+    naturalDecayScale: 0.9,
+    zones: buildFluidR3GridZones('synth_brass_2', 36, 84, 3),
   },
 };
 
