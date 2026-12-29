@@ -4,6 +4,7 @@ import { getAutoTunedBuffer } from '../audio/autoTune';
 import { getTimeStretchedBuffer } from '../audio/timeStretch';
 import { DompicWaveFxBus, spawnDompicWaveVoice } from '../audio/dompicWaveEngine';
 import { groupSimultaneousArpNotes, spawnInstrumentVoice } from '../audio/instruments';
+import { spawnMiniPluginVoice } from '../audio/miniPlugins';
 import { preloadProjectInstrumentSamples } from '../audio/realSamples';
 import {
   findLoadedDrumSample,
@@ -26,6 +27,7 @@ import {
   getTrackFxParams,
   applyPianoShapeToDompicWaveParams,
   evaluateAudioFadeGain,
+  normalizeMiniPluginParams,
 } from '../types/daw';
 import { midiToFrequency } from './music';
 
@@ -751,6 +753,65 @@ export async function exportProjectToAudioFile(
             spawnedVoices.push({ startTime, endTime: voice.endTime, voice });
           }
         }
+      }
+      for (const slide of pendingSlides.sort((a, b) => a.startTime - b.startTime)) {
+        for (const v of spawnedVoices) {
+          if (v.startTime <= slide.startTime + 0.02 && v.endTime > slide.startTime) {
+            v.voice.glideToPitch?.(slide.pitch, slide.startTime, slide.startTime + slide.durSec);
+          }
+        }
+      }
+      continue;
+    }
+
+    if (track.kind === 'plugin') {
+      const pluginParams = normalizeMiniPluginParams(track.pluginParams, track.pluginId);
+      const spawnedVoices: Array<{
+        startTime: number;
+        endTime: number;
+        voice: ReturnType<typeof spawnMiniPluginVoice>;
+      }> = [];
+      const pendingSlides: Array<{ pitch: number; startTime: number; durSec: number }> = [];
+      const pendingNotes: Array<{ pitch: number; velocity: number; startTime: number; durSec: number }> = [];
+      for (const clip of track.clips) {
+        const totalClipBeats = getClipTotalBeats(clip);
+        const patternLen = Math.max(0.25, clip.lengthBeats);
+        for (let repOffset = 0; repOffset < totalClipBeats - 0.001; repOffset += patternLen) {
+          for (const note of clip.notes) {
+            const noteEnd = note.startBeat + note.durationBeats;
+            if (noteEnd <= 0.001 || note.startBeat >= patternLen - 0.001) continue;
+            const clippedStart = Math.max(0, note.startBeat);
+            const clippedEnd = Math.min(patternLen, noteEnd);
+            const relStart = repOffset + clippedStart;
+            if (relStart >= totalClipBeats - 0.001) continue;
+            const startTime = Math.max(0, (clip.startBeat + relStart) * secPerBeat);
+            const maxDurBeats = Math.min(clippedEnd - clippedStart, totalClipBeats - relStart);
+            if (maxDurBeats <= 0.005) continue;
+            const durSec = Math.max(0.05, maxDurBeats * secPerBeat);
+            if (note.slide) {
+              pendingSlides.push({ pitch: note.pitch, startTime, durSec });
+            } else {
+              pendingNotes.push({ pitch: note.pitch, velocity: note.velocity, startTime, durSec });
+            }
+          }
+        }
+      }
+      pendingNotes.sort((a, b) => a.startTime - b.startTime);
+      let prevPitch: number | undefined;
+      for (const n of pendingNotes) {
+        const voice = spawnMiniPluginVoice(
+          offline,
+          trackFxBus.input,
+          pluginParams,
+          n.pitch,
+          n.velocity,
+          track.volume,
+          n.startTime,
+          n.durSec,
+          prevPitch
+        );
+        prevPitch = n.pitch;
+        spawnedVoices.push({ startTime: n.startTime, endTime: voice.endTime, voice });
       }
       for (const slide of pendingSlides.sort((a, b) => a.startTime - b.startTime)) {
         for (const v of spawnedVoices) {

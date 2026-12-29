@@ -134,6 +134,7 @@ interface FileExplorerSidebarProps {
   items: ExplorerAudioItem[];
   lyrics: string;
   onLyricsChange: (lyrics: string) => void;
+  explorerEnabled?: boolean;
   onAddItems: (newItems: ExplorerAudioItem[]) => void;
   onRemoveItem: (id: string) => void;
   onQuickAddAudioClip: (item: ExplorerAudioItem) => void;
@@ -151,6 +152,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
   items,
   lyrics,
   onLyricsChange,
+  explorerEnabled = true,
   onAddItems,
   onRemoveItem,
   onQuickAddAudioClip,
@@ -161,7 +163,10 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
 }) => {
   const [width, setWidth] = useState(0); // Hidden to the left until widened or opened
   const [lastOpenWidth, setLastOpenWidth] = useState(DEFAULT_WIDTH);
-  const [activeTab, setActiveTab] = useState<'explorer' | 'lyrics'>('explorer');
+  const [activeTab, setActiveTab] = useState<'explorer' | 'lyrics'>(
+    explorerEnabled ? 'explorer' : 'lyrics'
+  );
+  const effectiveTab: 'explorer' | 'lyrics' = explorerEnabled ? activeTab : 'lyrics';
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
@@ -556,25 +561,29 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
 
   return (
     <div className="relative flex shrink-0 h-full select-none z-20">
-      {/* Hidden native file/folder pickers */}
-      <input
-        ref={fileInputRef}
-        type="file"
-        multiple
-        accept=".mp3,.wav,.ogg,audio/mpeg,audio/wav,audio/ogg"
-        className="hidden"
-        onChange={(e) => void importFiles(e.target.files, false)}
-      />
-      <input
-        ref={folderInputRef}
-        type="file"
-        multiple
-        webkitdirectory=""
-        className="hidden"
-        onChange={(e) => void importFiles(e.target.files, true)}
-      />
+      {/* Hidden native file/folder pickers (Desktop only) */}
+      {explorerEnabled && (
+        <>
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept=".mp3,.wav,.ogg,audio/mpeg,audio/wav,audio/ogg"
+            className="hidden"
+            onChange={(e) => void importFiles(e.target.files, false)}
+          />
+          <input
+            ref={folderInputRef}
+            type="file"
+            multiple
+            webkitdirectory=""
+            className="hidden"
+            onChange={(e) => void importFiles(e.target.files, true)}
+          />
+        </>
+      )}
 
-      {/* Expandable File Explorer Body */}
+      {/* Expandable Sidebar Body */}
       {isOpen && (
         <aside
           className="h-full bg-[#15181E] border-r border-[#2B303A] flex flex-col overflow-hidden"
@@ -582,35 +591,41 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
         >
           {/* Header */}
           <div className="h-9 shrink-0 px-1.5 border-b border-[#2B303A] flex items-center justify-between gap-1.5">
-            <div className="flex items-center gap-0.5 min-w-0 bg-[#111317] p-0.5 rounded border border-[#252A34]">
-              <button
-                type="button"
-                onClick={() => setActiveTab('explorer')}
-                className={`px-2 py-1 rounded-[4px] text-[10px] font-semibold tracking-wider uppercase transition-colors ${
-                  activeTab === 'explorer'
-                    ? 'bg-[#252A34] text-[#ECEEF2] shadow-sm'
-                    : 'text-[#6B7382] hover:text-[#C5CBD6]'
-                }`}
-              >
-                Explorer
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAddMenuOpen(false);
-                  setActiveTab('lyrics');
-                }}
-                className={`px-2 py-1 rounded-[4px] text-[10px] font-semibold tracking-wider uppercase transition-colors ${
-                  activeTab === 'lyrics'
-                    ? 'bg-[#252A34] text-[#ECEEF2] shadow-sm'
-                    : 'text-[#6B7382] hover:text-[#C5CBD6]'
-                }`}
-              >
+            {explorerEnabled ? (
+              <div className="flex items-center gap-0.5 min-w-0 bg-[#111317] p-0.5 rounded border border-[#252A34]">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('explorer')}
+                  className={`px-2 py-1 rounded-[4px] text-[10px] font-semibold tracking-wider uppercase transition-colors ${
+                    effectiveTab === 'explorer'
+                      ? 'bg-[#252A34] text-[#ECEEF2] shadow-sm'
+                      : 'text-[#6B7382] hover:text-[#C5CBD6]'
+                  }`}
+                >
+                  Explorer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddMenuOpen(false);
+                    setActiveTab('lyrics');
+                  }}
+                  className={`px-2 py-1 rounded-[4px] text-[10px] font-semibold tracking-wider uppercase transition-colors ${
+                    effectiveTab === 'lyrics'
+                      ? 'bg-[#252A34] text-[#ECEEF2] shadow-sm'
+                      : 'text-[#6B7382] hover:text-[#C5CBD6]'
+                  }`}
+                >
+                  Lyrics
+                </button>
+              </div>
+            ) : (
+              <span className="px-1 text-[11px] font-semibold tracking-wider uppercase text-[#8E96A4] truncate">
                 Lyrics
-              </button>
-            </div>
+              </span>
+            )}
             <div className="flex items-center gap-1 shrink-0">
-              {activeTab === 'explorer' && (
+              {explorerEnabled && effectiveTab === 'explorer' && (
                 <div className="relative" ref={addMenuRef}>
                   <button
                     type="button"
@@ -655,15 +670,15 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
                 type="button"
                 onClick={toggleOpen}
                 className="w-6 h-6 rounded text-[#8E96A4] hover:text-[#ECEEF2] hover:bg-[#232832] flex items-center justify-center transition-colors"
-                title={activeTab === 'lyrics' ? 'Hide lyrics panel' : 'Hide file explorer'}
-                aria-label={activeTab === 'lyrics' ? 'Hide lyrics panel' : 'Hide file explorer'}
+                title={effectiveTab === 'lyrics' ? 'Hide lyrics panel' : 'Hide file explorer'}
+                aria-label={effectiveTab === 'lyrics' ? 'Hide lyrics panel' : 'Hide file explorer'}
               >
                 <PanelLeftClose className="w-3.5 h-3.5" />
               </button>
             </div>
           </div>
 
-          {activeTab === 'lyrics' ? (
+          {effectiveTab === 'lyrics' ? (
             <div className="flex-1 min-h-0 flex flex-col bg-[#111317]">
               <textarea
                 value={lyrics}
@@ -770,7 +785,15 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
             ? 'w-1.5 bg-transparent hover:bg-[#E86BB8]/60 cursor-ew-resize'
             : 'w-5 bg-[#15181E] border-r border-[#2B303A] hover:bg-[#222731] cursor-ew-resize'
         }`}
-        title={isOpen ? 'Drag to resize or hide file explorer' : 'Drag right or click to open File Explorer'}
+        title={
+          isOpen
+            ? explorerEnabled
+              ? 'Drag to resize or hide sidebar'
+              : 'Drag to resize or hide lyrics panel'
+            : explorerEnabled
+              ? 'Drag right or click to open Explorer / Lyrics'
+              : 'Drag right or click to open Lyrics'
+        }
       >
         {!isOpen && (
           <button
@@ -778,7 +801,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
             onPointerDown={(e) => e.stopPropagation()}
             onClick={toggleOpen}
             className="w-full h-24 flex flex-col items-center justify-center gap-1.5 text-[#8E96A4] hover:text-[#ECEEF2] transition-colors"
-            aria-label="Open file explorer"
+            aria-label={explorerEnabled ? 'Open file explorer or lyrics' : 'Open lyrics panel'}
           >
             <PanelLeftOpen className="w-3 h-3 text-[#E86BB8]" />
           </button>

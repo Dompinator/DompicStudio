@@ -8,12 +8,16 @@ import {
   DEFAULT_PIANO_PARAMS,
   DEFAULT_VST_PARAMS,
   DawState,
+  DompicDrumsKitId,
   DompicDrumsParams,
   DompicWaveParams,
   MIN_CLIP_BEATS,
   MidiClip,
   MidiNote,
+  MiniPluginId,
+  MiniPluginParams,
   PianoParams,
+  PianoPresetId,
   SamplerPad,
   TRACK_COLORS,
   TRACK_FX_CATALOG,
@@ -26,10 +30,14 @@ import {
   cloneTrackFxParams,
   createDefaultDompicDrumsParams,
   createDefaultDompicWaveParams,
+  createDefaultMiniPluginParams,
   createDefaultSamplerPads,
   getClipTotalBeats,
+  getInstrumentMeta,
+  getMiniPluginDef,
   getTrackFxParams,
 } from './types/daw';
+import { DompicWavePresetDef } from './types/dompicWave';
 import {
   COMPUTER_KEY_OFFSETS,
   ScaleId,
@@ -82,7 +90,15 @@ import { TrackTimelineScene } from './components/TrackTimelineScene';
 import { InstrumentDock, VstTrackLoadState } from './components/InstrumentDock';
 import { PianoRollEditor } from './components/PianoRollEditor';
 import { AddVstModal } from './components/AddVstModal';
+import { MiniPluginModal } from './components/MiniPluginModal';
+import { MorePluginsModal } from './components/MorePluginsModal';
 import { VstHostModal } from './components/VstHostModal';
+import {
+  CatalogPluginItem,
+  buildPluginCatalog,
+  loadStarredPluginIds,
+  saveStarredPluginIds,
+} from './utils/pluginCatalog';
 import { ProjectsDashboard } from './components/ProjectsDashboard';
 import { FileExplorerSidebar } from './components/FileExplorerSidebar';
 import { SoundTrackDock } from './components/SoundTrackDock';
@@ -179,6 +195,12 @@ export default function App() {
 
   const [state, setState] = useState<DawState>(() => INITIAL_STATE);
   const [globalVstLibrary, setGlobalVstLibrary] = useState<VstPluginRef[]>(() => loadGlobalVstLibrary());
+  const [starredPluginIds, setStarredPluginIds] = useState<string[]>(() => loadStarredPluginIds());
+  const [morePluginsOpen, setMorePluginsOpen] = useState(false);
+  const pluginCatalog = useMemo(
+    () => buildPluginCatalog(globalVstLibrary),
+    [globalVstLibrary]
+  );
   const [explorerItems, setExplorerItems] = useState<ExplorerAudioItem[]>(() => loadExplorerItems());
   const [bundledExplorerItems, setBundledExplorerItems] = useState<ExplorerAudioItem[]>([]);
   const allExplorerItems = useMemo(
@@ -195,6 +217,7 @@ export default function App() {
   const [addVstOpen, setAddVstOpen] = useState(false);
   const [vstHostModalOpen, setVstHostModalOpen] = useState(false);
   const [dompicWaveTrackId, setDompicWaveTrackId] = useState<string | null>(null);
+  const [pluginModalTrackId, setPluginModalTrackId] = useState<string | null>(null);
   const [dompicWaveTabReq, setDompicWaveTabReq] = useState<{
     tab: 'voice' | 'effects' | 'matrix';
     seq: number;
@@ -1492,19 +1515,26 @@ export default function App() {
   }, []);
 
   // Track CRUD
-  const handleAddInstrumentTrack = useCallback(() => {
+  const handleAddInstrumentTrack = useCallback((presetId?: PianoPresetId) => {
     setState((prev) => {
-      const count = prev.tracks.filter((t) => t.kind === 'instrument').length + 1;
+      const meta = presetId ? getInstrumentMeta(presetId) : null;
+      const baseName = meta ? meta.label : 'Piano';
+      const count = meta
+        ? prev.tracks.filter((t) => t.kind === 'instrument' && t.pianoParams.preset === presetId).length + 1
+        : prev.tracks.filter((t) => t.kind === 'instrument').length + 1;
       const color = TRACK_COLORS[prev.tracks.length % TRACK_COLORS.length];
       const newTrack: Track = {
         id: createId('trk'),
-        name: count === 1 ? 'Piano' : `Piano ${count}`,
+        name: count === 1 ? baseName : `${baseName} ${count}`,
         kind: 'instrument',
         color,
         volume: 0.8,
         muted: false,
         solo: false,
-        pianoParams: { ...DEFAULT_PIANO_PARAMS },
+        pianoParams: {
+          ...DEFAULT_PIANO_PARAMS,
+          ...(presetId ? { preset: presetId } : {}),
+        },
         vstParams: { ...DEFAULT_VST_PARAMS },
         clips: [],
       };
@@ -1519,14 +1549,18 @@ export default function App() {
     setDockCollapsed(false);
   }, []);
 
-  const handleAddDompicWaveTrack = useCallback(() => {
+  const handleAddDompicWaveTrack = useCallback((preset?: DompicWavePresetDef) => {
     const newId = createId('trk');
     setState((prev) => {
+      const baseName = preset ? preset.name : 'DompicWAVE';
       const count = prev.tracks.filter((t) => t.kind === 'dompicwave').length + 1;
       const color = '#A78BFA';
+      const clonedParams = preset
+        ? (JSON.parse(JSON.stringify(preset.params)) as DompicWaveParams)
+        : createDefaultDompicWaveParams();
       const newTrack: Track = {
         id: newId,
-        name: count === 1 ? 'DompicWAVE' : `DompicWAVE ${count}`,
+        name: preset ? baseName : count === 1 ? 'DompicWAVE' : `DompicWAVE ${count}`,
         kind: 'dompicwave',
         color,
         volume: 0.85,
@@ -1534,7 +1568,7 @@ export default function App() {
         solo: false,
         pianoParams: { ...DEFAULT_PIANO_PARAMS },
         vstParams: { ...DEFAULT_VST_PARAMS },
-        dompicWaveParams: createDefaultDompicWaveParams(),
+        dompicWaveParams: clonedParams,
         clips: [],
       };
       return {
@@ -1605,7 +1639,8 @@ export default function App() {
     setDockCollapsed(false);
   }, []);
 
-  const handleAddDompicDrumsTrack = useCallback(() => {
+  const handleAddDompicDrumsTrack = useCallback((kitId?: DompicDrumsKitId) => {
+    const targetKit: DompicDrumsKitId = kitId ?? 'indie-rock';
     setState((prev) => {
       const count = prev.tracks.filter((t) => t.kind === 'dompicdrums').length + 1;
       const color = '#F97316';
@@ -1620,7 +1655,7 @@ export default function App() {
         pianoParams: { ...DEFAULT_PIANO_PARAMS },
         vstParams: { ...DEFAULT_VST_PARAMS },
         clips: [],
-        dompicDrumsParams: createDefaultDompicDrumsParams('indie-rock'),
+        dompicDrumsParams: createDefaultDompicDrumsParams(targetKit),
       };
       return {
         ...prev,
@@ -1631,8 +1666,61 @@ export default function App() {
       };
     });
     setDockCollapsed(false);
-    void preloadDrumKitSamples('indie-rock');
+    void preloadDrumKitSamples(targetKit);
   }, []);
+
+  const handleAddMiniPluginTrack = useCallback((pluginId: MiniPluginId) => {
+    const def = getMiniPluginDef(pluginId);
+    const newId = createId('trk');
+    setState((prev) => {
+      const count =
+        prev.tracks.filter((t) => t.kind === 'plugin' && t.pluginId === pluginId).length + 1;
+      const newTrack: Track = {
+        id: newId,
+        name: count === 1 ? def.name : `${def.name} ${count}`,
+        kind: 'plugin',
+        color: def.accent,
+        volume: 0.85,
+        muted: false,
+        solo: false,
+        pianoParams: { ...DEFAULT_PIANO_PARAMS },
+        vstParams: { ...DEFAULT_VST_PARAMS },
+        pluginId,
+        pluginParams: createDefaultMiniPluginParams(pluginId),
+        clips: [],
+      };
+      return {
+        ...prev,
+        tracks: [...prev.tracks, newTrack],
+        selectedTrackId: newTrack.id,
+        selectedClipId: null,
+        bottomTab: 'instrument',
+      };
+    });
+    setPluginModalTrackId(newId);
+    setDockCollapsed(true);
+  }, []);
+
+  const handleUpdateMiniPluginParams = useCallback(
+    (trackId: string, patch: Partial<MiniPluginParams>) => {
+      setState((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) =>
+          t.id === trackId
+            ? {
+                ...t,
+                pluginParams: {
+                  ...createDefaultMiniPluginParams(t.pluginId),
+                  ...t.pluginParams,
+                  ...patch,
+                },
+              }
+            : t
+        ),
+      }));
+    },
+    []
+  );
 
   const handleAssignSamplerPad = useCallback(
     (trackId: string, padIndex: number, item: ExplorerAudioItem) => {
@@ -2188,11 +2276,67 @@ export default function App() {
     [hostStatus.connected, loadSingleVstTrack]
   );
 
+  const handleToggleStarPlugin = useCallback((id: string) => {
+    setStarredPluginIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id];
+      saveStarredPluginIds(next);
+      return next;
+    });
+  }, []);
+
+  const handleSelectCatalogPlugin = useCallback(
+    (item: CatalogPluginItem) => {
+      if (item.kind === 'core') {
+        switch (item.coreId) {
+          case 'instrument':
+            handleAddInstrumentTrack();
+            break;
+          case 'dompicwave':
+            handleAddDompicWaveTrack();
+            break;
+          case 'dompicdrums':
+            handleAddDompicDrumsTrack();
+            break;
+          case 'sampler':
+            handleAddSamplerTrack();
+            break;
+          case 'soundtrack':
+            handleAddSoundTrack();
+            break;
+        }
+        return;
+      }
+      if (item.kind === 'plugin' && item.pluginId) {
+        handleAddMiniPluginTrack(item.pluginId);
+        return;
+      }
+      if (item.kind === 'vst' && item.vst) {
+        handleAddVstTrack(item.vst);
+      }
+    },
+    [
+      handleAddInstrumentTrack,
+      handleAddDompicWaveTrack,
+      handleAddDompicDrumsTrack,
+      handleAddSamplerTrack,
+      handleAddSoundTrack,
+      handleAddMiniPluginTrack,
+      handleAddVstTrack,
+    ]
+  );
+
   const handleAddVstToLibrary = useCallback((plugin: VstPluginRef) => {
     const nextGlobal = mergeVstLibraries(globalVstLibraryRef.current, [plugin]);
     globalVstLibraryRef.current = nextGlobal;
     saveGlobalVstLibrary(nextGlobal);
     setGlobalVstLibrary(nextGlobal);
+    setStarredPluginIds((prev) => {
+      const starId = `vst:${plugin.id}`;
+      if (prev.includes(starId)) return prev;
+      const next = [...prev, starId];
+      saveStarredPluginIds(next);
+      return next;
+    });
     setState((prev) => ({
       ...prev,
       vstLibrary: nextGlobal,
@@ -2208,6 +2352,13 @@ export default function App() {
     globalVstLibraryRef.current = nextGlobal;
     saveGlobalVstLibrary(nextGlobal);
     setGlobalVstLibrary(nextGlobal);
+    setStarredPluginIds((prev) => {
+      const starId = `vst:${pluginId}`;
+      if (!prev.includes(starId)) return prev;
+      const next = prev.filter((id) => id !== starId);
+      saveStarredPluginIds(next);
+      return next;
+    });
     setState((prev) => ({
       ...prev,
       vstLibrary: nextGlobal,
@@ -3572,6 +3723,10 @@ export default function App() {
       setDompicWaveTrackId(selectedTrack.id);
       return;
     }
+    if (tab === 'instrument' && selectedTrack?.kind === 'plugin') {
+      setPluginModalTrackId(selectedTrack.id);
+      return;
+    }
     if (!dockCollapsed && state.bottomTab === tab) {
       setDockCollapsed(true);
       return;
@@ -3581,7 +3736,9 @@ export default function App() {
   };
 
   const popoutInstrumentSelected =
-    (selectedTrack?.kind === 'vst' || selectedTrack?.kind === 'dompicwave') &&
+    (selectedTrack?.kind === 'vst' ||
+      selectedTrack?.kind === 'dompicwave' ||
+      selectedTrack?.kind === 'plugin') &&
     state.bottomTab === 'instrument';
   const showDockBody = !dockCollapsed && !popoutInstrumentSelected;
 
@@ -3596,8 +3753,9 @@ export default function App() {
   // Global computer-keyboard piano playing across MIDI, Effects, DompicDrums, Sampler, and collapsed dock
   const instrumentDockPianoMounted =
     !dockCollapsed &&
+    !popoutInstrumentSelected &&
     state.bottomTab === 'instrument' &&
-    (selectedTrack?.kind === 'instrument' || selectedTrack?.kind === 'vst');
+    selectedTrack?.kind === 'instrument';
   const miniDockPianoMounted =
     !dockCollapsed &&
     dockKeysOpen &&
@@ -3608,6 +3766,7 @@ export default function App() {
     if (
       !activeProjectId ||
       dompicWaveTrackId ||
+      pluginModalTrackId ||
       instrumentDockPianoMounted ||
       miniDockPianoMounted ||
       !selectedTrack ||
@@ -3620,6 +3779,8 @@ export default function App() {
     const baseOct =
       selectedTrack.kind === 'dompicdrums' || selectedTrack.kind === 'sampler'
         ? 2
+        : selectedTrack.kind === 'plugin'
+        ? selectedTrack.pluginParams?.octave ?? 3
         : selectedTrack.pianoParams?.octave ?? 3;
     const startMidi = (baseOct + 1) * 12;
     const heldMap = new Map<string, number>();
@@ -3687,6 +3848,7 @@ export default function App() {
   }, [
     activeProjectId,
     dompicWaveTrackId,
+    pluginModalTrackId,
     instrumentDockPianoMounted,
     miniDockPianoMounted,
     selectedTrack,
@@ -4354,20 +4516,19 @@ export default function App() {
 
       {/* Main Arrangement / File Explorer + Track Scene */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        {isDesktopApp() && (
-          <FileExplorerSidebar
-            items={allExplorerItems}
-            lyrics={state.lyrics}
-            onLyricsChange={(lyrics) => setState((prev) => ({ ...prev, lyrics }))}
-            onAddItems={handleAddExplorerItems}
-            onRemoveItem={handleRemoveExplorerItem}
-            onQuickAddAudioClip={handleQuickAddAudioClip}
-            onDropAudioItem={handleDropAudioItem}
-            onAudioDragTargetChange={setExternalAudioDropTarget}
-            onDropAudioToSamplerPad={handleAssignSamplerPad}
-            onSamplerPadHoverChange={setExternalSamplerPadHover}
-          />
-        )}
+        <FileExplorerSidebar
+          items={allExplorerItems}
+          lyrics={state.lyrics}
+          onLyricsChange={(lyrics) => setState((prev) => ({ ...prev, lyrics }))}
+          explorerEnabled={isDesktopApp()}
+          onAddItems={handleAddExplorerItems}
+          onRemoveItem={handleRemoveExplorerItem}
+          onQuickAddAudioClip={handleQuickAddAudioClip}
+          onDropAudioItem={handleDropAudioItem}
+          onAudioDragTargetChange={setExternalAudioDropTarget}
+          onDropAudioToSamplerPad={handleAssignSamplerPad}
+          onSamplerPadHoverChange={setExternalSamplerPadHover}
+        />
 
         <TrackTimelineScene
           tracks={state.tracks}
@@ -4432,14 +4593,19 @@ export default function App() {
           }}
           onSelectClip={handleSelectClip}
           onSelectClips={handleSelectClips}
-          onAddInstrumentTrack={handleAddInstrumentTrack}
-          onAddDompicWaveTrack={handleAddDompicWaveTrack}
-          onAddDompicDrumsTrack={handleAddDompicDrumsTrack}
+          onAddInstrumentTrack={() => handleAddInstrumentTrack()}
+          onAddDompicWaveTrack={() => handleAddDompicWaveTrack()}
+          onAddDompicDrumsTrack={() => handleAddDompicDrumsTrack()}
           onAddSamplerTrack={handleAddSamplerTrack}
           onAddSoundTrack={handleAddSoundTrack}
           onOpenAddVstModal={() => setAddVstOpen(true)}
           onAddExistingVstTrack={handleAddVstTrack}
           onRemoveVstFromLibrary={handleRemoveVstFromLibrary}
+          pluginCatalog={pluginCatalog}
+          starredPluginIds={starredPluginIds}
+          onToggleStarPlugin={handleToggleStarPlugin}
+          onSelectCatalogPlugin={handleSelectCatalogPlugin}
+          onOpenMorePlugins={() => setMorePluginsOpen(true)}
           onRenameTrack={handleRenameTrack}
           onUpdateTrack={handleUpdateTrack}
           onUpdateMultipleTracks={handleUpdateMultipleTracks}
@@ -4470,6 +4636,7 @@ export default function App() {
           vstLoadStates={vstLoadStates}
           onOpenVstWindow={(trackId) => void handleOpenVstWindow(trackId)}
           onOpenDompicWave={(trackId) => setDompicWaveTrackId(trackId)}
+          onOpenPluginWindow={(trackId) => setPluginModalTrackId(trackId)}
           onOpenTrackEffects={handleOpenTrackEffects}
           activeEffectsTrackId={
             state.bottomTab === 'effects' && showDockBody ? effectiveEffectsTrack?.id ?? null : null
@@ -4509,6 +4676,8 @@ export default function App() {
                   ? `Pop out ${selectedTrack.vstPluginName || selectedTrack.name} window`
                   : selectedTrack?.kind === 'dompicwave'
                   ? 'Pop out DompicWAVE synth window'
+                  : selectedTrack?.kind === 'plugin'
+                  ? `Pop out ${selectedTrack.name} plugin window`
                   : 'Open instrument panel'
               }
               className={`h-7 px-3 rounded text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
@@ -4516,6 +4685,8 @@ export default function App() {
                   ? 'text-[#7FD1B0] hover:bg-[#1E2A26] hover:text-[#A3E5CB]'
                   : selectedTrack?.kind === 'dompicwave'
                   ? 'text-[#FCA5A5] hover:bg-[#2A151B] hover:text-white'
+                  : selectedTrack?.kind === 'plugin'
+                  ? 'text-[#FDE68A] hover:bg-[#262319] hover:text-white'
                   : state.bottomTab === 'instrument' && showDockBody
                   ? 'bg-[#262B36] text-[#ECEEF2]'
                   : 'text-[#8E96A4] hover:text-[#ECEEF2]'
@@ -4531,6 +4702,8 @@ export default function App() {
                 <LayoutGrid className="w-3.5 h-3.5 text-[#A76FF0]" />
               ) : selectedTrack?.kind === 'audio' ? (
                 <AudioWaveform className="w-3.5 h-3.5 text-[#4FA686]" />
+              ) : selectedTrack?.kind === 'plugin' ? (
+                <Plug className="w-3.5 h-3.5" style={{ color: selectedTrack.color }} />
               ) : (
                 <Piano className="w-3.5 h-3.5 text-[#E88D3F]" />
               )}
@@ -4781,6 +4954,26 @@ export default function App() {
       </section>
 
       {/* Modals */}
+      <MiniPluginModal
+        isOpen={Boolean(pluginModalTrackId)}
+        track={state.tracks.find((t) => t.id === pluginModalTrackId) ?? null}
+        onClose={() => setPluginModalTrackId(null)}
+        onUpdatePluginParams={handleUpdateMiniPluginParams}
+        onNoteOn={handleNoteOn}
+        onNoteOff={handleNoteOff}
+      />
+
+      <MorePluginsModal
+        isOpen={morePluginsOpen}
+        onClose={() => setMorePluginsOpen(false)}
+        catalog={pluginCatalog}
+        starredIds={starredPluginIds}
+        onToggleStar={handleToggleStarPlugin}
+        onSelectPlugin={handleSelectCatalogPlugin}
+        onOpenAddVstModal={() => setAddVstOpen(true)}
+        onRemoveVst={handleRemoveVstFromLibrary}
+      />
+
       <AddVstModal
         isOpen={addVstOpen}
         onClose={() => setAddVstOpen(false)}

@@ -17,12 +17,14 @@ import {
   evaluateAutomationCurve,
 } from './automation';
 import type { ScaleId } from '../utils/music';
+import type { MiniPluginId, MiniPluginParams } from './miniPlugins';
 
 export * from './dompicWave';
 export * from './trackFx';
 export * from './automation';
+export * from './miniPlugins';
 
-export type TrackKind = 'instrument' | 'vst' | 'audio' | 'sampler' | 'dompicwave' | 'dompicdrums';
+export type TrackKind = 'instrument' | 'vst' | 'audio' | 'sampler' | 'dompicwave' | 'dompicdrums' | 'plugin';
 
 export type DompicDrumsKitId =
   | 'dubstep'
@@ -655,6 +657,8 @@ export interface Track {
   vstParams: VstPreviewParams;
   dompicWaveParams?: DompicWaveParams;
   dompicDrumsParams?: DompicDrumsParams;
+  pluginId?: MiniPluginId;
+  pluginParams?: MiniPluginParams;
   fx?: TrackFxParams;
   automation?: TrackAutomationState;
   sidechain?: TrackSidechainConfig;

@@ -56,6 +56,7 @@ import {
 } from '../utils/midiImport';
 import { AddTrackMenu } from './AddTrackMenu';
 import { DOMPIC_AUDIO_MIME } from './FileExplorerSidebar';
+import { CatalogPluginItem } from '../utils/pluginCatalog';
 import { AutomationLane } from './AutomationLane';
 
 interface TrackTimelineSceneProps {
@@ -85,6 +86,11 @@ interface TrackTimelineSceneProps {
   onOpenAddVstModal: () => void;
   onAddExistingVstTrack: (plugin: VstPluginRef) => void;
   onRemoveVstFromLibrary: (pluginId: string) => void;
+  pluginCatalog: CatalogPluginItem[];
+  starredPluginIds: string[];
+  onToggleStarPlugin: (id: string) => void;
+  onSelectCatalogPlugin: (item: CatalogPluginItem) => void;
+  onOpenMorePlugins: () => void;
   onRenameTrack: (trackId: string, name: string) => void;
   onUpdateTrack: (
     trackId: string,
@@ -145,6 +151,7 @@ interface TrackTimelineSceneProps {
   vstLoadStates?: Record<string, { status: 'loading' | 'loaded' | 'error'; error?: string }>;
   onOpenVstWindow?: (trackId: string) => void;
   onOpenDompicWave?: (trackId: string) => void;
+  onOpenPluginWindow?: (trackId: string) => void;
   onOpenTrackEffects: (trackId: string) => void;
   activeEffectsTrackId?: string | null;
   draggingFxSource?: { sourceTrackId: string; fxId?: TrackFxId; label: string } | null;
@@ -493,6 +500,11 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   onOpenAddVstModal,
   onAddExistingVstTrack,
   onRemoveVstFromLibrary,
+  pluginCatalog,
+  starredPluginIds,
+  onToggleStarPlugin,
+  onSelectCatalogPlugin,
+  onOpenMorePlugins,
   onRenameTrack,
   onUpdateTrack,
   onUpdateMultipleTracks,
@@ -523,6 +535,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
   vstLoadStates,
   onOpenVstWindow,
   onOpenDompicWave,
+  onOpenPluginWindow,
   onOpenTrackEffects,
   activeEffectsTrackId = null,
   draggingFxSource = null,
@@ -1838,14 +1851,12 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
           <AddTrackMenu
             isOpen={addMenuOpen}
             onClose={() => setAddMenuOpen(false)}
-            vstLibrary={vstLibrary}
-            onAddInstrument={onAddInstrumentTrack}
-            onAddDompicWave={onAddDompicWaveTrack}
-            onAddDompicDrums={onAddDompicDrumsTrack}
-            onAddSamplerTrack={onAddSamplerTrack}
-            onAddSoundTrack={onAddSoundTrack}
+            catalog={pluginCatalog}
+            starredIds={starredPluginIds}
+            onToggleStar={onToggleStarPlugin}
+            onSelectCatalogItem={onSelectCatalogPlugin}
+            onOpenMorePlugins={onOpenMorePlugins}
             onOpenAddVstModal={onOpenAddVstModal}
-            onAddExistingVst={onAddExistingVstTrack}
             onRemoveVst={onRemoveVstFromLibrary}
           />
         </div>
@@ -2099,6 +2110,20 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                       <div className="w-5 h-5 flex items-center justify-center">
                         <AudioWaveform className="w-3.5 h-3.5 text-[#4FA686]" />
                       </div>
+                    ) : track.kind === 'plugin' ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectTrack(track.id);
+                          onOpenPluginWindow?.(track.id);
+                        }}
+                        className="relative flex items-center justify-center w-5 h-5 rounded hover:bg-[#111317] shrink-0 transition-colors"
+                        title={`Open ${track.name} plugin window`}
+                        aria-label={`Open ${track.name} plugin window`}
+                      >
+                        <Plug className="w-3.5 h-3.5" style={{ color: track.color }} />
+                      </button>
                     ) : (
                       <button
                         type="button"

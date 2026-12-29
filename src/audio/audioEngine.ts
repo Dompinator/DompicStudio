@@ -21,6 +21,7 @@ import { getTimeStretchedBuffer } from './timeStretch';
 import { dompicModRuntime } from './dompicModRuntime';
 import { DompicWaveFxBus, spawnDompicWaveVoice } from './dompicWaveEngine';
 import { spawnInstrumentVoice } from './instruments';
+import { spawnMiniPluginVoice } from './miniPlugins';
 import { preloadInstrumentSamples } from './realSamples';
 import {
   findLoadedDrumSample,
@@ -28,7 +29,7 @@ import {
   preloadDrumKitSamples,
   triggerSynthesizedDrumFallback,
 } from './drumKits';
-import { getTrackDompicDrumsParams } from '../types/daw';
+import { getTrackDompicDrumsParams, normalizeMiniPluginParams } from '../types/daw';
 import { TrackFxBus } from './trackFxEngine';
 import { vstBridge, webMidiManager } from './vstBridge';
 
@@ -53,6 +54,7 @@ class StudioAudioEngine {
   private reverbFilter: BiquadFilterNode | null = null;
   private reverbMasterGain: GainNode | null = null;
   private activeVoices = new Map<string, ActiveVoice>();
+  private pluginLastPitch = new Map<string, number>();
   private arpLiveStates = new Map<
     string,
     { notes: Set<number>; voice: ActiveVoice | null; velocity: number; fxInput: AudioNode; params: PianoParams }
@@ -696,6 +698,28 @@ class StudioAudioEngine {
       return;
     }
 
+    if (track.kind === 'plugin') {
+      if (track.muted) return;
+      const ctx = this.ensureContext();
+      const fxBus = this.getOrUpdateTrackFxBus(track);
+      const pluginParams = normalizeMiniPluginParams(track.pluginParams, track.pluginId);
+      const prevPitch = this.pluginLastPitch.get(track.id);
+      this.pluginLastPitch.set(track.id, pitch);
+      const voice = spawnMiniPluginVoice(
+        ctx,
+        fxBus.input,
+        pluginParams,
+        pitch,
+        velocity,
+        1,
+        undefined,
+        undefined,
+        prevPitch
+      );
+      this.activeVoices.set(voiceKey, voice);
+      return;
+    }
+
     if (track.muted) return;
     if (track.pianoParams.dompicWaveParams) {
       const ctx = this.ensureContext();
@@ -892,6 +916,26 @@ class StudioAudioEngine {
         1,
         safeStart,
         safeDur
+      );
+      this.trackScheduledVoice(voice, track.id, safeStart);
+      return;
+    }
+
+    if (track.kind === 'plugin') {
+      const fxBus = this.getOrUpdateTrackFxBus(track);
+      const pluginParams = normalizeMiniPluginParams(track.pluginParams, track.pluginId);
+      const prevPitch = this.pluginLastPitch.get(track.id);
+      this.pluginLastPitch.set(track.id, pitch);
+      const voice = spawnMiniPluginVoice(
+        ctx,
+        fxBus.input,
+        pluginParams,
+        pitch,
+        velocity,
+        1,
+        safeStart,
+        safeDur,
+        prevPitch
       );
       this.trackScheduledVoice(voice, track.id, safeStart);
       return;
@@ -1197,6 +1241,7 @@ class StudioAudioEngine {
     });
     this.activeAudioSources.clear();
     this.activeDrumHatChokes.clear();
+    this.pluginLastPitch.clear();
 
     if (includeNativeVst && this.desktopHostConnected) {
       void vstBridge.panicAll();
