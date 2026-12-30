@@ -706,6 +706,7 @@ export const EffectsRack: React.FC<EffectsRackProps> = ({
                         value={activeDot.freqHz}
                         min={20}
                         max={20000}
+                        defaultValue={[80, 260, 1200, 4800][selectedEqDot] ?? 1000}
                         logarithmic
                         size={32}
                         accentColor={accent}

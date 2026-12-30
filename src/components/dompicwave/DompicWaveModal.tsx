@@ -132,10 +132,31 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
   const [keyboardOctave, setKeyboardOctave] = useState(3);
   const [newModSource, setNewModSource] = useState<DompicModSourceId>('lfo1');
   const [newModTarget, setNewModTarget] = useState<DompicModTargetId>('filter1.cutoff');
+  const [scopeMode, setScopeMode] = useState<'wave' | 'meter' | 'spectrum'>(() => {
+    try {
+      const saved = window.localStorage.getItem('dompicwave_scope_mode_v1');
+      if (saved === 'meter' || saved === 'spectrum' || saved === 'wave') return saved;
+    } catch {
+      // Ignore
+    }
+    return 'wave';
+  });
   const scopeCanvasRef = useRef<HTMLCanvasElement>(null);
   const meterLRef = useRef<HTMLDivElement>(null);
   const meterRRef = useRef<HTMLDivElement>(null);
   const audioSampleInputRef = useRef<HTMLInputElement>(null);
+
+  const cycleScopeMode = () => {
+    setScopeMode((prev) => {
+      const next = prev === 'wave' ? 'meter' : prev === 'meter' ? 'spectrum' : 'wave';
+      try {
+        window.localStorage.setItem('dompicwave_scope_mode_v1', next);
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+  };
 
   // Theme, Presets, Wavetables, Standalone & Desktop DompicStudio Folder State
   const [theme, setTheme] = useState<DompicWaveTheme>(DEFAULT_DOMPIC_THEME);
@@ -238,7 +259,10 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
 
     let rafId = 0;
     let floatBuf: Float32Array<ArrayBuffer> | null = null;
+    let freqBuf: Uint8Array<ArrayBuffer> | null = null;
     let smoothedMeter = 0;
+    let peakHold = 0;
+    let peakHoldFrames = 0;
 
     const draw = () => {
       const analyser = audioEngine.getDompicWaveAnalyser(track.id);
@@ -257,29 +281,46 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
           ctx.fillStyle = theme.bgDeep;
           ctx.fillRect(0, 0, w, h);
 
-          // Center baseline grid
-          ctx.strokeStyle = theme.borderColor;
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.moveTo(0, h / 2);
-          ctx.lineTo(w, h / 2);
-          ctx.stroke();
-
+          let peak = 0;
+          let rms = 0;
           if (analyser) {
             const fftSize = analyser.fftSize || 2048;
             if (!floatBuf || floatBuf.length !== fftSize) {
               floatBuf = new Float32Array(new ArrayBuffer(fftSize * 4));
             }
             analyser.getFloatTimeDomainData(floatBuf);
-
-            let peak = 0;
+            let sumSq = 0;
             for (let i = 0; i < floatBuf.length; i++) {
-              const abs = Math.abs(floatBuf[i]);
+              const s = floatBuf[i];
+              const abs = Math.abs(s);
               if (abs > peak) peak = abs;
+              sumSq += s * s;
             }
+            rms = Math.sqrt(sumSq / floatBuf.length);
+            smoothedMeter = Math.max(peak, smoothedMeter * 0.86);
+            if (peak >= peakHold) {
+              peakHold = peak;
+              peakHoldFrames = 45;
+            } else if (peakHoldFrames > 0) {
+              peakHoldFrames -= 1;
+            } else {
+              peakHold *= 0.94;
+            }
+          } else {
+            smoothedMeter = smoothedMeter > 0.005 ? smoothedMeter * 0.82 : 0;
+            peakHold = peakHold > 0.005 ? peakHold * 0.88 : 0;
+          }
 
-            if (peak > 0.0012) {
-              // Rising zero-crossing trigger in first half for rock-steady waveform lock
+          if (scopeMode === 'wave') {
+            // Center baseline grid
+            ctx.strokeStyle = theme.borderColor;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(0, h / 2);
+            ctx.lineTo(w, h / 2);
+            ctx.stroke();
+
+            if (floatBuf && peak > 0.0012) {
               const searchLimit = Math.floor(floatBuf.length * 0.5);
               let triggerIdx = 0;
               for (let i = 1; i < searchLimit; i++) {
@@ -292,7 +333,6 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
               const windowSamples = Math.min(340, floatBuf.length - triggerIdx);
               const autoGain = Math.min(9, 0.84 / Math.max(peak, 0.095));
 
-              // Subtle fill under waveform
               ctx.beginPath();
               ctx.moveTo(0, h / 2);
               for (let i = 0; i < windowSamples; i++) {
@@ -306,7 +346,6 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
               ctx.fillStyle = `${theme.envLfoColor}2A`;
               ctx.fill();
 
-              // Crisp themed waveform trace
               ctx.strokeStyle = theme.envLfoColor;
               ctx.lineWidth = 1.65;
               ctx.beginPath();
@@ -319,7 +358,6 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
               }
               ctx.stroke();
             } else {
-              // Quiet rest line
               ctx.strokeStyle = theme.envLfoColor;
               ctx.lineWidth = 1.25;
               ctx.globalAlpha = 0.6;
@@ -329,10 +367,69 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
               ctx.stroke();
               ctx.globalAlpha = 1;
             }
+          } else if (scopeMode === 'meter') {
+            // Stereo-style Volume / Peak LED Visualizer with live dB readout
+            const db = smoothedMeter > 0.0005 ? 20 * Math.log10(smoothedMeter) : -60;
+            const rmsNorm = Math.max(0, Math.min(1, rms * 2.1));
+            const peakNorm = Math.max(0, Math.min(1, smoothedMeter * 1.15));
+            const holdNorm = Math.max(0, Math.min(1, peakHold * 1.15));
+            const barPad = 4;
+            const barW = w - 42;
+            const barH = 7;
 
-            smoothedMeter = Math.max(peak, smoothedMeter * 0.85);
+            // Segmented tracks (Peak L & RMS R)
+            const drawBar = (y: number, val: number, hold: number) => {
+              ctx.fillStyle = '#0F1522';
+              ctx.fillRect(barPad, y, barW, barH);
+              const segs = 20;
+              const segW = (barW - (segs - 1)) / segs;
+              const lit = Math.round(val * segs);
+              for (let s = 0; s < segs; s++) {
+                if (s >= lit) continue;
+                const ratio = s / (segs - 1);
+                ctx.fillStyle = ratio > 0.85 ? '#EF4444' : ratio > 0.62 ? '#FBBF24' : '#34D399';
+                ctx.fillRect(barPad + s * (segW + 1), y, segW, barH);
+              }
+              if (hold > 0.02) {
+                const hx = barPad + Math.min(barW - 2, Math.round(hold * barW));
+                ctx.fillStyle = hold > 0.92 ? '#FCA5A5' : '#FFFFFF';
+                ctx.fillRect(hx, y - 0.5, 2, barH + 1);
+              }
+            };
+
+            drawBar(5, peakNorm, holdNorm);
+            drawBar(16, rmsNorm, Math.min(1, peakHold * 0.92));
+
+            ctx.font = 'bold 8.5px ui-monospace, SFMono-Regular, monospace';
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'middle';
+            ctx.fillStyle = db > -1 ? '#FCA5A5' : db > -6 ? '#FDE68A' : '#CBD5E1';
+            ctx.fillText(db <= -55 ? '-∞' : `${db >= 0 ? '+' : ''}${db.toFixed(0)}dB`, w - 4, h / 2);
           } else {
-            smoothedMeter = smoothedMeter > 0.005 ? smoothedMeter * 0.82 : 0;
+            // Compact Real-Time Spectrum Analyzer Bars
+            const bars = 24;
+            if (analyser) {
+              const binCount = analyser.frequencyBinCount;
+              if (!freqBuf || freqBuf.length !== binCount) {
+                freqBuf = new Uint8Array(new ArrayBuffer(binCount));
+              }
+              analyser.getByteFrequencyData(freqBuf);
+              const bw = (w - 6) / bars;
+              for (let i = 0; i < bars; i++) {
+                const startBin = Math.floor(Math.pow(i / bars, 1.9) * (binCount * 0.55));
+                const endBin = Math.max(startBin + 1, Math.floor(Math.pow((i + 1) / bars, 1.9) * (binCount * 0.55)));
+                let maxV = 0;
+                for (let b = startBin; b < endBin && b < binCount; b++) {
+                  if (freqBuf[b] > maxV) maxV = freqBuf[b];
+                }
+                const norm = maxV / 255;
+                const bh = Math.max(1.5, norm * (h - 4));
+                ctx.fillStyle = norm > 0.78 ? '#FBBF24' : theme.modColor;
+                ctx.globalAlpha = 0.35 + norm * 0.65;
+                ctx.fillRect(3 + i * bw, h - 2 - bh, Math.max(2, bw - 1.5), bh);
+              }
+              ctx.globalAlpha = 1;
+            }
           }
 
           const pctL = Math.min(100, Math.round(smoothedMeter * 165));
@@ -346,7 +443,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
 
     rafId = window.requestAnimationFrame(draw);
     return () => window.cancelAnimationFrame(rafId);
-  }, [isOpen, track, theme]);
+  }, [isOpen, track, theme, scopeMode]);
 
   const params = useMemo(
     () => (track ? getTrackDompicWaveParams(track) : null),
@@ -564,6 +661,14 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
     }));
   };
 
+  const handleUpdateModAmount = (modId: string, amount: number) => {
+    const clamped = Math.max(-1, Math.min(1, Number(amount.toFixed(2))));
+    commit((cur) => ({
+      ...cur,
+      mods: cur.mods.map((m) => (m.id === modId ? { ...m, amount: clamped } : m)),
+    }));
+  };
+
   const cyclePreset = (dir: -1 | 1) => {
     const idx = allPresets.findIndex((p) => p.name === params.presetName);
     const nextIdx =
@@ -726,7 +831,16 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
   const isCurrentUserPreset = userPresets.some((p) => p.name === params.presetName);
 
   return (
-    <DompicWaveUiProvider value={{ trackId: track.id, params, bpm, theme }}>
+    <DompicWaveUiProvider
+      value={{
+        trackId: track.id,
+        params,
+        bpm,
+        theme,
+        onUpdateModAmount: handleUpdateModAmount,
+        onRemoveMod: handleRemoveMod,
+      }}
+    >
       <div
         className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2.5"
         role="dialog"
@@ -976,14 +1090,30 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                 />
               </div>
 
-              <canvas
-                ref={scopeCanvasRef}
-                width={148}
-                height={28}
-                className="rounded border"
+              <button
+                type="button"
+                onClick={cycleScopeMode}
+                className="relative group rounded border overflow-hidden cursor-pointer focus:outline-none hover:brightness-110 transition-all"
                 style={{ borderColor: theme.borderColor, backgroundColor: theme.bgDeep }}
-                title="Live output oscilloscope (notes & song MIDI · Spacebar to Play/Stop)"
-              />
+                title={`Click to switch visualizer (Current: ${
+                  scopeMode === 'wave'
+                    ? 'Oscilloscope'
+                    : scopeMode === 'meter'
+                    ? 'Volume Meter'
+                    : 'Spectrum'
+                })`}
+                aria-label="Toggle visualizer mode"
+              >
+                <canvas
+                  ref={scopeCanvasRef}
+                  width={148}
+                  height={28}
+                  className="block"
+                />
+                <span className="pointer-events-none absolute top-0.5 left-1 text-[7.5px] font-bold uppercase tracking-wider px-1 rounded bg-black/60 text-[#CBD5E1] opacity-0 group-hover:opacity-100 transition-opacity">
+                  {scopeMode === 'wave' ? 'WAVE' : scopeMode === 'meter' ? 'METER' : 'SPEC'}
+                </span>
+              </button>
 
               <button
                 type="button"
@@ -1357,9 +1487,16 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                               subOsc: { ...cur.subOsc!, level: Number(e.target.value) },
                             }))
                           }
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            commit((cur) => ({
+                              ...cur,
+                              subOsc: { ...cur.subOsc!, level: 0.5 },
+                            }));
+                          }}
                           className="studio-slider w-12"
                           style={{ accentColor: theme.buttonAccent }}
-                          title={`Sub level: ${Math.round(params.subOsc.level * 100)}%`}
+                          title={`Sub level: ${Math.round(params.subOsc.level * 100)}% (Double-click to reset)`}
                         />
                       </>
                     )}
@@ -1467,7 +1604,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                         }
                         className="bg-transparent text-xs font-mono font-bold text-[#F1F5F9] focus:outline-none cursor-pointer"
                       >
-                        {[1, 2, 4, 6, 8, 12, 16].map((v) => (
+                        {[1, 2, 4, 6, 8, 12, 16, 24, 32].map((v) => (
                           <option key={v} value={v} className="bg-[#0B1220]">
                             {v}
                           </option>
@@ -1487,7 +1624,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                         }
                         className="bg-transparent text-xs font-mono font-bold text-[#F1F5F9] focus:outline-none cursor-pointer"
                       >
-                        {[2, 5, 7, 12, 24].map((b) => (
+                        {[2, 5, 7, 12, 24, 36, 48].map((b) => (
                           <option key={b} value={b} className="bg-[#0B1220]">
                             {b}
                           </option>
@@ -1610,10 +1747,12 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                       ]),
                       'filter1.cutoff',
                       'filter1.resonance',
+                      'filter1.blend',
                       'filter1.drive',
                       'filter1.mix',
                       'filter2.cutoff',
                       'filter2.resonance',
+                      'filter2.blend',
                       'filter2.drive',
                       'filter2.mix',
                       'fx.distortionDrive',
@@ -1692,6 +1831,16 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                               ),
                             }));
                           }}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            commit((cur) => ({
+                              ...cur,
+                              mods: cur.mods.map((m) =>
+                                m.id === mod.id ? { ...m, amount: 0 } : m
+                              ),
+                            }));
+                          }}
+                          title="Modulation Amount (Double-click to reset to 0%)"
                           className="studio-slider flex-1"
                           style={{ accentColor: theme.modColor }}
                         />
@@ -1699,6 +1848,15 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                           {mod.amount >= 0 ? '+' : ''}
                           {Math.round(mod.amount * 100)}%
                         </span>
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateModAmount(mod.id, -mod.amount)}
+                          className="h-5 px-1.5 rounded border text-[9.5px] font-bold text-[#94A3B8] hover:text-white transition-colors"
+                          style={{ borderColor: theme.borderColor, backgroundColor: theme.bgDeep }}
+                          title="Invert modulation polarity (±)"
+                        >
+                          ±
+                        </button>
                       </div>
 
                       <button

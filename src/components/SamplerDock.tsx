@@ -296,7 +296,11 @@ export const SamplerDock: React.FC<SamplerDockProps> = ({
                 </p>
               </div>
 
-              <label className="flex items-center justify-between gap-2 text-[11px] text-[#8E96A4]">
+              <label
+                className="flex items-center justify-between gap-2 text-[11px] text-[#8E96A4]"
+                onDoubleClick={() => onUpdatePad(track.id, selectedPadIndex, { gain: 1 })}
+                title="Pad Level (Double-click to reset to 100%)"
+              >
                 <span className="flex items-center gap-1 shrink-0">
                   <Volume2 className="w-3 h-3" />
                   <span>Level</span>
@@ -310,6 +314,10 @@ export const SamplerDock: React.FC<SamplerDockProps> = ({
                   onChange={(e) =>
                     onUpdatePad(track.id, selectedPadIndex, { gain: Number(e.target.value) })
                   }
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    onUpdatePad(track.id, selectedPadIndex, { gain: 1 });
+                  }}
                   className="studio-slider w-24"
                 />
                 <span className="font-mono text-[10px] text-[#C5CBD6] w-8 text-right tabular-nums">

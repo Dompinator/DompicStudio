@@ -10,6 +10,8 @@ export interface DompicWaveUiContextValue {
   params: DompicWaveParams | null;
   bpm: number;
   theme: DompicWaveTheme;
+  onUpdateModAmount?: (modId: string, amount: number) => void;
+  onRemoveMod?: (modId: string) => void;
 }
 
 const DompicWaveUiContext = createContext<DompicWaveUiContextValue>({

@@ -1,5 +1,7 @@
 import React, { useEffect } from 'react';
 import {
+  ChevronLeft,
+  ChevronRight,
   Dices,
   Gamepad2,
   Guitar,
@@ -11,9 +13,11 @@ import {
 } from 'lucide-react';
 import { Track } from '../types/daw';
 import {
+  AUTOGUN_MAX_SEED,
   MiniOscWave,
   MiniPluginParams,
   createDefaultMiniPluginParams,
+  describeAutogunSeed,
   getMiniPluginDef,
   normalizeMiniPluginParams,
 } from '../types/miniPlugins';
@@ -99,6 +103,11 @@ export const MiniPluginModal: React.FC<MiniPluginModalProps> = ({
         glideMs: Math.round(25 + Math.random() * 190),
         seed,
       });
+    } else if (def.id === 'autogun') {
+      const safeBigSeed = 1 + Math.floor(Math.random() * AUTOGUN_MAX_SEED);
+      update({
+        seed: safeBigSeed,
+      });
     } else {
       update({
         mode: Math.floor(Math.random() * def.modes.length),
@@ -138,6 +147,8 @@ export const MiniPluginModal: React.FC<MiniPluginModalProps> = ({
                 <Layers className="w-4 h-4" style={{ color: def.accent }} />
               ) : def.id === 'retro' ? (
                 <Gamepad2 className="w-4 h-4" style={{ color: def.accent }} />
+              ) : def.id === 'autogun' ? (
+                <Dices className="w-4 h-4" style={{ color: def.accent }} />
               ) : (
                 <Guitar className="w-4 h-4" style={{ color: def.accent }} />
               )}
@@ -229,7 +240,9 @@ export const MiniPluginModal: React.FC<MiniPluginModalProps> = ({
               })}
             </div>
           </div>
-          <span className="text-[10px] font-mono text-[#64748B]">Preset #{params.seed}</span>
+          <span className="text-[10px] font-mono text-[#64748B]">
+            Preset #{params.seed.toLocaleString()}
+          </span>
         </div>
 
         {/* Plugin Specific Faceplate */}
@@ -304,7 +317,11 @@ export const MiniPluginModal: React.FC<MiniPluginModalProps> = ({
 
                     <div className="space-y-1.5">
                       {osc.onSemi && (
-                        <label className="block space-y-0.5">
+                        <label
+                          className="block space-y-0.5"
+                          onDoubleClick={() => osc.onSemi!(0)}
+                          title="Pitch (Double-click to reset to 0 st)"
+                        >
                           <div className="flex justify-between text-[10.5px]">
                             <span className="text-[#8E96A4]">Pitch (Semi)</span>
                             <span className="font-mono text-[#ECEEF2]">
@@ -318,12 +335,20 @@ export const MiniPluginModal: React.FC<MiniPluginModalProps> = ({
                             step={1}
                             value={osc.semi}
                             onChange={(e) => osc.onSemi!(Number(e.target.value))}
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              osc.onSemi!(0);
+                            }}
                             className="w-full h-1.5 accent-[#F59E0B] cursor-pointer"
                           />
                         </label>
                       )}
 
-                      <label className="block space-y-0.5">
+                      <label
+                        className="block space-y-0.5"
+                        onDoubleClick={() => osc.onDetune(0)}
+                        title="Detune (Double-click to reset to 0 ct)"
+                      >
                         <div className="flex justify-between text-[10.5px]">
                           <span className="text-[#8E96A4]">Detune</span>
                           <span className="font-mono text-[#ECEEF2]">
@@ -337,11 +362,27 @@ export const MiniPluginModal: React.FC<MiniPluginModalProps> = ({
                           step={1}
                           value={osc.detune}
                           onChange={(e) => osc.onDetune(Number(e.target.value))}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            osc.onDetune(0);
+                          }}
                           className="w-full h-1.5 accent-[#F59E0B] cursor-pointer"
                         />
                       </label>
 
-                      <label className="block space-y-0.5">
+                      <label
+                        className="block space-y-0.5"
+                        onDoubleClick={() => {
+                          const defLvl =
+                            osc.idx === 1
+                              ? def.defaults.osc1Level ?? 0.8
+                              : osc.idx === 2
+                              ? def.defaults.osc2Level ?? 0.6
+                              : def.defaults.osc3Level ?? 0.5;
+                          osc.onLevel(defLvl);
+                        }}
+                        title="Mix Level (Double-click to reset)"
+                      >
                         <div className="flex justify-between text-[10.5px]">
                           <span className="text-[#8E96A4]">Mix Level</span>
                           <span className="font-mono text-[#ECEEF2]">
@@ -355,6 +396,16 @@ export const MiniPluginModal: React.FC<MiniPluginModalProps> = ({
                           step={0.01}
                           value={osc.level}
                           onChange={(e) => osc.onLevel(Number(e.target.value))}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            const defLvl =
+                              osc.idx === 1
+                                ? def.defaults.osc1Level ?? 0.8
+                                : osc.idx === 2
+                                ? def.defaults.osc2Level ?? 0.6
+                                : def.defaults.osc3Level ?? 0.5;
+                            osc.onLevel(defLvl);
+                          }}
                           className="w-full h-1.5 accent-[#F59E0B] cursor-pointer"
                         />
                       </label>
@@ -371,7 +422,12 @@ export const MiniPluginModal: React.FC<MiniPluginModalProps> = ({
                   { key: 'k3' as const, label: 'Attack', val: params.k3 },
                   { key: 'k4' as const, label: 'Release', val: params.k4 },
                 ].map((s) => (
-                  <label key={s.key} className="block space-y-1 cursor-pointer">
+                  <label
+                    key={s.key}
+                    className="block space-y-1 cursor-pointer"
+                    onDoubleClick={() => update({ [s.key]: def.defaults[s.key] })}
+                    title={`${s.label} (Double-click to reset)`}
+                  >
                     <div className="flex justify-between text-[11px]">
                       <span className="text-[#C5CBD6] font-medium">{s.label}</span>
                       <span className="font-mono text-[10px] text-[#8E96A4]">
@@ -385,6 +441,10 @@ export const MiniPluginModal: React.FC<MiniPluginModalProps> = ({
                       step={0.01}
                       value={s.val}
                       onChange={(e) => update({ [s.key]: Number(e.target.value) })}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        update({ [s.key]: def.defaults[s.key] });
+                      }}
                       className="w-full h-1.5 accent-[#F59E0B] cursor-pointer"
                     />
                   </label>
@@ -414,7 +474,11 @@ export const MiniPluginModal: React.FC<MiniPluginModalProps> = ({
                   </span>
                 </div>
 
-                <label className="flex items-center gap-3 min-w-[220px] flex-1 max-w-xs cursor-pointer">
+                <label
+                  className="flex items-center gap-3 min-w-[220px] flex-1 max-w-xs cursor-pointer"
+                  onDoubleClick={() => update({ glideMs: def.defaults.glideMs ?? 75 })}
+                  title="Glide Time (Double-click to reset)"
+                >
                   <span className="text-[11px] font-medium text-[#C5CBD6] whitespace-nowrap">
                     Glide Time
                   </span>
@@ -426,6 +490,10 @@ export const MiniPluginModal: React.FC<MiniPluginModalProps> = ({
                     disabled={!params.glideEnabled}
                     value={params.glideMs ?? 75}
                     onChange={(e) => update({ glideMs: Number(e.target.value) })}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      update({ glideMs: def.defaults.glideMs ?? 75 });
+                    }}
                     className="flex-1 h-1.5 accent-[#34D399] cursor-pointer disabled:opacity-40"
                   />
                   <span className="font-mono text-[11px] text-[#6EE7B7] w-12 text-right tabular-nums">
@@ -442,7 +510,12 @@ export const MiniPluginModal: React.FC<MiniPluginModalProps> = ({
                   { key: 'k3' as const, label: 'Pitch Snap', val: params.k3 },
                   { key: 'k4' as const, label: 'Chip Noise Mix', val: params.k4 },
                 ].map((s) => (
-                  <label key={s.key} className="block space-y-1 cursor-pointer">
+                  <label
+                    key={s.key}
+                    className="block space-y-1 cursor-pointer"
+                    onDoubleClick={() => update({ [s.key]: def.defaults[s.key] })}
+                    title={`${s.label} (Double-click to reset)`}
+                  >
                     <div className="flex justify-between text-[11px]">
                       <span className="text-[#C5CBD6] font-medium">{s.label}</span>
                       <span className="font-mono text-[10px] text-[#8E96A4]">
@@ -456,6 +529,10 @@ export const MiniPluginModal: React.FC<MiniPluginModalProps> = ({
                       step={0.01}
                       value={s.val}
                       onChange={(e) => update({ [s.key]: Number(e.target.value) })}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        update({ [s.key]: def.defaults[s.key] });
+                      }}
                       className="w-full h-1.5 accent-[#34D399] cursor-pointer"
                     />
                   </label>
@@ -519,7 +596,12 @@ export const MiniPluginModal: React.FC<MiniPluginModalProps> = ({
                   { key: 'k3' as const, label: 'String Damping', val: params.k3 },
                   { key: 'k4' as const, label: 'Body Resonance', val: params.k4 },
                 ].map((s) => (
-                  <label key={s.key} className="block space-y-1 cursor-pointer">
+                  <label
+                    key={s.key}
+                    className="block space-y-1 cursor-pointer"
+                    onDoubleClick={() => update({ [s.key]: def.defaults[s.key] })}
+                    title={`${s.label} (Double-click to reset)`}
+                  >
                     <div className="flex justify-between text-[11px]">
                       <span className="text-[#C5CBD6] font-medium">{s.label}</span>
                       <span className="font-mono text-[10px] text-[#8E96A4]">
@@ -533,6 +615,10 @@ export const MiniPluginModal: React.FC<MiniPluginModalProps> = ({
                       step={0.01}
                       value={s.val}
                       onChange={(e) => update({ [s.key]: Number(e.target.value) })}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        update({ [s.key]: def.defaults[s.key] });
+                      }}
                       className="w-full h-1.5 accent-[#38BDF8] cursor-pointer"
                     />
                   </label>
@@ -540,18 +626,146 @@ export const MiniPluginModal: React.FC<MiniPluginModalProps> = ({
               </div>
             </>
           )}
+
+          {def.id === 'autogun' && (() => {
+            const meta = describeAutogunSeed(params.seed, params.mode);
+            const stepSeed = (delta: number) => {
+              const next = Math.max(1, Math.min(AUTOGUN_MAX_SEED, params.seed + delta));
+              update({ seed: next });
+            };
+            return (
+              <>
+                {/* Central Autogun Preset Browser & Harmonic DNA */}
+                <div className="rounded-lg bg-[#111317] border border-[#262B36] p-4 flex flex-col gap-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-base font-bold text-[#ECEEF2] tracking-tight">
+                          {meta.name}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#E86BB8]/15 border border-[#E86BB8]/45 text-[#F4A6D6]">
+                          {meta.engineLabel}
+                        </span>
+                        <span className="text-[11px] text-[#8E96A4]">· {meta.character}</span>
+                      </div>
+                      <p className="text-[11px] text-[#6B7382] mt-0.5">
+                        Preset #{meta.seed.toLocaleString()} of 4,294,967,295 — same number always recalls the exact same sound
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => stepSeed(-1)}
+                        className="w-8 h-8 rounded bg-[#1A1F28] hover:bg-[#252C3B] border border-[#2F3747] text-[#C5CBD6] hover:text-[#ECEEF2] flex items-center justify-center transition-colors"
+                        title="Previous preset seed"
+                        aria-label="Previous preset"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+
+                      <input
+                        type="number"
+                        min={1}
+                        max={AUTOGUN_MAX_SEED}
+                        value={params.seed}
+                        onChange={(e) => {
+                          const raw = Math.round(Number(e.target.value));
+                          if (!Number.isFinite(raw)) return;
+                          update({ seed: Math.max(1, Math.min(AUTOGUN_MAX_SEED, raw)) });
+                        }}
+                        className="w-32 h-8 px-2 rounded bg-[#0C0E13] border border-[#323A4A] focus:border-[#E86BB8] text-xs font-mono tabular-nums text-center text-[#ECEEF2] focus:outline-none"
+                        aria-label="Preset seed number"
+                      />
+
+                      <button
+                        type="button"
+                        onClick={() => stepSeed(1)}
+                        className="w-8 h-8 rounded bg-[#1A1F28] hover:bg-[#252C3B] border border-[#2F3747] text-[#C5CBD6] hover:text-[#ECEEF2] flex items-center justify-center transition-colors"
+                        title="Next preset seed"
+                        aria-label="Next preset"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleRandomize}
+                        className="h-8 px-3 rounded bg-[#E86BB8]/20 hover:bg-[#E86BB8]/30 border border-[#E86BB8]/70 text-xs font-bold text-[#F9C6E5] flex items-center gap-1.5 transition-colors"
+                        title="Roll a brand new random sound from 4.29 billion seeds"
+                      >
+                        <Dices className="w-3.5 h-3.5" />
+                        <span>Randomize</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Deterministic Harmonic DNA Fingerprint */}
+                  <div className="h-14 rounded bg-[#0C0E13] border border-[#212632] px-3 py-2 flex items-end gap-1.5">
+                    {meta.bars.map((h, i) => (
+                      <div
+                        key={i}
+                        className="flex-1 rounded-t transition-all duration-150"
+                        style={{
+                          height: `${Math.round(h * 100)}%`,
+                          backgroundColor: i % 2 === 0 ? '#E86BB8' : '#A78BFA',
+                          opacity: 0.45 + h * 0.55,
+                        }}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                {/* 4 Minimal Autogun Macro Controls */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 rounded-lg bg-[#111317] border border-[#262B36] p-3">
+                  {[
+                    { key: 'k1' as const, label: 'Level', val: params.k1 },
+                    { key: 'k2' as const, label: 'Body / Presence', val: params.k2 },
+                    { key: 'k3' as const, label: 'Space / Shimmer', val: params.k3 },
+                    { key: 'k4' as const, label: 'Tone', val: params.k4 },
+                  ].map((s) => (
+                    <label
+                      key={s.key}
+                      className="block space-y-1 cursor-pointer"
+                      onDoubleClick={() => update({ [s.key]: def.defaults[s.key] })}
+                      title={`${s.label} (Double-click to reset)`}
+                    >
+                      <div className="flex justify-between text-[11px]">
+                        <span className="text-[#C5CBD6] font-medium">{s.label}</span>
+                        <span className="font-mono text-[10px] text-[#8E96A4]">
+                          {Math.round(s.val * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.01}
+                        value={s.val}
+                        onChange={(e) => update({ [s.key]: Number(e.target.value) })}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          update({ [s.key]: def.defaults[s.key] });
+                        }}
+                        className="w-full h-1.5 accent-[#E86BB8] cursor-pointer"
+                      />
+                    </label>
+                  ))}
+                </div>
+              </>
+            );
+          })()}
         </div>
 
         {/* Built-in Popout Playable Keyboard */}
         <div className="shrink-0 px-4 pb-3 pt-2 bg-[#12151C] border-t border-[#262B36]">
-          <div className="h-[88px]">
-            <PlayablePiano
-              baseOctave={params.octave}
-              onChangeOctave={(oct) => update({ octave: oct })}
-              onNoteOn={(pitch, vel) => onNoteOn(track, pitch, vel)}
-              onNoteOff={(pitch) => onNoteOff(track, pitch)}
-            />
-          </div>
+          <PlayablePiano
+            baseOctave={params.octave}
+            size="compact"
+            onChangeOctave={(oct) => update({ octave: oct })}
+            onNoteOn={(pitch, vel) => onNoteOn(track, pitch, vel)}
+            onNoteOff={(pitch) => onNoteOff(track, pitch)}
+          />
           <div className="mt-1.5 flex items-center justify-between text-[10px] text-[#64748B]">
             <span className="flex items-center gap-1">
               <Sparkles className="w-3 h-3 text-[#E88D3F]" />

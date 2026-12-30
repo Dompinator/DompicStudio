@@ -323,7 +323,7 @@ export function buildDompicWaveStandaloneHtml(
       for (const o of P.oscillators || []) {
         if (!o.enabled || o.level <= 0.005) continue;
         const wave = buildWave(o);
-        const uv = Math.max(1, Math.min(5, o.unisonVoices || 1));
+        const uv = Math.max(1, Math.min(16, o.unisonVoices || 1));
         for (let u = 0; u < uv; u++) {
           const osc = ctx.createOscillator();
           osc.setPeriodicWave(wave);

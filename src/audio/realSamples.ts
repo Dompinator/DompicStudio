@@ -89,7 +89,7 @@ function buildRangeGrid(minMidi: number, maxMidi: number, step: number): string[
  * Verified multi-sample internet banks per acoustic/electro-acoustic preset.
  * Synthesizers (pad-warm, pad-glass, pad-dark, synth-*, bass-reese/organ/808/acid) remain pure synth.
  */
-const TARGET_SAMPLE_ACTIVE_RMS = 0.145;
+const TARGET_SAMPLE_ACTIVE_RMS = 0.205;
 
 const SAMPLE_BANKS: Partial<Record<PianoPresetId, InstrumentSampleBankSpec>> = {
   // Real Salamander Concert Grand Piano (Reference loudness)
@@ -774,8 +774,8 @@ function computeSampleAutoNormGain(buffer: AudioBuffer): number {
   }
 
   const rawNorm = TARGET_SAMPLE_ACTIVE_RMS / maxWindowRms;
-  const peakCeiling = 1.95 / Math.max(0.08, peakAmp);
-  const norm = Math.max(0.45, Math.min(3.8, Math.min(rawNorm, peakCeiling)));
+  const peakCeiling = 1.45 / Math.max(0.08, peakAmp);
+  const norm = Math.max(0.32, Math.min(3.6, Math.min(rawNorm, peakCeiling)));
   autoNormCache.set(buffer, norm);
   return norm;
 }

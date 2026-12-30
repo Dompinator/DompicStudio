@@ -8,6 +8,7 @@ import {
   getTrackDompicWaveParams,
   getTrackFxParams,
   applyPianoShapeToDompicWaveParams,
+  clampTrackVolume,
   evaluateAudioFadeGain,
 } from '../types/daw';
 import {
@@ -55,6 +56,7 @@ class StudioAudioEngine {
   private reverbMasterGain: GainNode | null = null;
   private activeVoices = new Map<string, ActiveVoice>();
   private pluginLastPitch = new Map<string, number>();
+  private instrumentLastPitch = new Map<string, number>();
   private arpLiveStates = new Map<
     string,
     { notes: Set<number>; voice: ActiveVoice | null; velocity: number; fxInput: AudioNode; params: PianoParams }
@@ -107,7 +109,7 @@ class StudioAudioEngine {
     let panner = this.trackOutputPanners.get(trackId);
     if (!gain) {
       gain = ctx.createGain();
-      gain.gain.value = Math.max(0, Math.min(1, initialVolume));
+      gain.gain.value = clampTrackVolume(initialVolume);
       const target = this.compressor ?? ctx.destination;
       if (typeof ctx.createStereoPanner === 'function') {
         panner = ctx.createStereoPanner();
@@ -166,7 +168,7 @@ class StudioAudioEngine {
     const hasVolAuto = (track.automation?.lanes?.['volume']?.length ?? 0) > 0;
     const hasSidechain = Boolean(track.sidechain?.sourceTrackId);
     if (!hasVolAuto && !hasSidechain) {
-      trackOut.gain.setTargetAtTime(track.muted ? 0 : Math.max(0, Math.min(1, track.volume)), ctx.currentTime, 0.015);
+      trackOut.gain.setTargetAtTime(track.muted ? 0 : clampTrackVolume(track.volume), ctx.currentTime, 0.015);
     }
     const fxParams = getTrackFxParams(track);
     let bus = this.trackFxBuses.get(track.id);
@@ -203,7 +205,7 @@ class StudioAudioEngine {
         entry = { gain, panner, parentId: target.id };
         this.mergedChildPreNodes.set(track.id, entry);
       }
-      entry.gain.gain.setTargetAtTime(track.muted ? 0 : Math.max(0, Math.min(1, track.volume)), ctx.currentTime, 0.012);
+      entry.gain.gain.setTargetAtTime(track.muted ? 0 : clampTrackVolume(track.volume), ctx.currentTime, 0.012);
       entry.panner.pan.setTargetAtTime(Math.max(-1, Math.min(1, track.pan ?? 0)), ctx.currentTime, 0.012);
       return {
         input: entry.gain,
@@ -378,7 +380,7 @@ class StudioAudioEngine {
         this.sidechainSmoothGain.delete(track.id);
       }
 
-      const clampedMod = Math.max(0, Math.min(1, modVolume));
+      const clampedMod = clampTrackVolume(modVolume);
       this.trackDuckFactor.set(track.id, duck);
       this.trackModVolume.set(track.id, clampedMod);
 
@@ -770,7 +772,19 @@ class StudioAudioEngine {
       return;
     }
 
-    const voice = this.spawnPianoVoice(track.pianoParams, pitch, velocity, 1, fxBus.input);
+    const prevInstPitch = this.instrumentLastPitch.get(track.id);
+    this.instrumentLastPitch.set(track.id, pitch);
+    const voice = this.spawnPianoVoice(
+      track.pianoParams,
+      pitch,
+      velocity,
+      1,
+      fxBus.input,
+      undefined,
+      undefined,
+      undefined,
+      prevInstPitch
+    );
     this.activeVoices.set(voiceKey, voice);
   }
 
@@ -961,6 +975,8 @@ class StudioAudioEngine {
 
     void preloadInstrumentSamples(track.pianoParams.preset, ctx);
     const fxBus = this.getOrUpdateTrackFxBus(track);
+    const prevInstPitch = this.instrumentLastPitch.get(track.id);
+    this.instrumentLastPitch.set(track.id, pitch);
     const voice = this.spawnPianoVoice(
       track.pianoParams,
       pitch,
@@ -969,7 +985,8 @@ class StudioAudioEngine {
       fxBus.input,
       safeStart,
       safeDur,
-      chordPitches
+      chordPitches,
+      prevInstPitch
     );
     this.trackScheduledVoice(voice, track.id, safeStart);
   }
@@ -1242,6 +1259,7 @@ class StudioAudioEngine {
     this.activeAudioSources.clear();
     this.activeDrumHatChokes.clear();
     this.pluginLastPitch.clear();
+    this.instrumentLastPitch.clear();
 
     if (includeNativeVst && this.desktopHostConnected) {
       void vstBridge.panicAll();
@@ -1412,7 +1430,8 @@ class StudioAudioEngine {
     destNode?: AudioNode,
     scheduledStart?: number,
     scheduledDuration?: number,
-    chordPitches?: number[]
+    chordPitches?: number[],
+    glideFromPitch?: number
   ): ActiveVoice {
     const ctx = this.ensureContext();
     const target = destNode ?? this.compressor ?? ctx.destination;
@@ -1427,7 +1446,8 @@ class StudioAudioEngine {
       scheduledStart,
       scheduledDuration,
       this.currentBpm,
-      chordPitches
+      chordPitches,
+      glideFromPitch
     );
   }
 

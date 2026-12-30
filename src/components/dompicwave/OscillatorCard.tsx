@@ -652,10 +652,11 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
           >
             <span
               onPointerDown={(e) =>
-                handleDragInt(e, osc.unisonVoices, 1, 8, 12, (v) => onChange({ unisonVoices: v }))
+                handleDragInt(e, osc.unisonVoices, 1, 16, 10, (v) => onChange({ unisonVoices: v }))
               }
+              onDoubleClick={() => onChange({ unisonVoices: 1 })}
               className="cursor-ns-resize text-[#F1F5F9]"
-              title="Unison voices (1v..8v, drag up/down)"
+              title="Unison voices (1v..16v, drag up/down · Double-click to reset)"
             >
               {osc.unisonVoices}v
             </span>
@@ -741,8 +742,13 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
             </button>
           </div>
           <div
-            className="h-5 border rounded flex items-center justify-center text-[9px] font-mono text-[#94A3B8]"
+            onPointerDown={(e) =>
+              handleDragInt(e, osc.unisonVoices, 1, 16, 10, (v) => onChange({ unisonVoices: v }))
+            }
+            onDoubleClick={() => onChange({ unisonVoices: 1 })}
+            className="h-5 border rounded flex items-center justify-center text-[9px] font-mono text-[#94A3B8] cursor-ns-resize select-none hover:text-[#F1F5F9]"
             style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
+            title="Unison voices (1v..16v, drag up/down · Double-click to reset)"
           >
             {osc.unisonVoices > 1 ? `${osc.unisonVoices} Voices` : 'Mono'}
           </div>

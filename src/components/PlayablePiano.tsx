@@ -307,7 +307,7 @@ export const PlayablePiano: React.FC<PlayablePianoProps> = ({
                 onPointerEnter={(e) => handleKeyPointerEnter(e, midi)}
                 onPointerUp={(e) => handleKeyPointerUp(e, midi)}
                 style={{ left: `${leftPct}%`, width: `${blackWidthPct}%` }}
-                className={`absolute top-0.5 h-[56%] z-10 rounded-b-[3px] border border-[#070B14] transition-colors focus-visible:outline-none ${
+                className={`absolute top-0.5 h-[50%] z-10 rounded-b-[3px] border border-[#070B14] transition-colors focus-visible:outline-none ${
                   isActive
                     ? activeBlackClass
                     : 'bg-[#121D33] hover:bg-[#1D2C4A]'
@@ -426,7 +426,7 @@ export const PlayablePiano: React.FC<PlayablePianoProps> = ({
               onPointerEnter={(e) => handleKeyPointerEnter(e, midi)}
               onPointerUp={(e) => handleKeyPointerUp(e, midi)}
               style={{ left: `${leftPct}%`, width: `${blackWidthPct}%` }}
-              className={`absolute top-1 h-[58%] z-10 rounded-b-[4px] border border-[#0B0D10] flex flex-col justify-end items-center pb-1.5 transition-colors focus-visible:outline-none ${
+              className={`absolute top-1 h-[50%] z-10 rounded-b-[4px] border border-[#0B0D10] flex flex-col justify-end items-center pb-1.5 transition-colors focus-visible:outline-none ${
                 isActive
                   ? activeBlackClass
                   : isRed

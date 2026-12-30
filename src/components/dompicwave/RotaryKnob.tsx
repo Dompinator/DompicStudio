@@ -7,6 +7,7 @@ import {
   MOD_SOURCE_META,
 } from '../../types/dompicWave';
 import { useDompicWaveUi } from './DompicWaveContext';
+import { ModAmountPopover } from './ModAmountPopover';
 
 interface RotaryKnobProps {
   label: string;
@@ -46,17 +47,55 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
   activeMods = [],
   draggingModSource = null,
   onDropModSource,
+  onUpdateModAmount,
   onRemoveMod,
 }) => {
-  const { trackId, params, bpm, theme } = useDompicWaveUi();
+  const {
+    trackId,
+    params,
+    bpm,
+    theme,
+    onUpdateModAmount: ctxUpdateModAmount,
+    onRemoveMod: ctxRemoveMod,
+  } = useDompicWaveUi();
+  const effectiveUpdateMod = onUpdateModAmount ?? ctxUpdateModAmount;
+  const effectiveRemoveMod = onRemoveMod ?? ctxRemoveMod;
   const effectiveAccent = accentColor ?? theme.buttonAccent;
   const modColor = theme.modColor;
 
   const [isDragging, setIsDragging] = useState(false);
   const [isModOver, setIsModOver] = useState(false);
+  const [isHoverOpen, setIsHoverOpen] = useState(false);
+  const [isPopoverDragging, setIsPopoverDragging] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const hideTimerRef = useRef<number | null>(null);
   const dragStartRef = useRef<{ y: number; norm: number } | null>(null);
   const liveModArcRef = useRef<SVGPathElement>(null);
   const liveModDotRef = useRef<SVGCircleElement>(null);
+
+  const openPopover = () => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+    setIsHoverOpen(true);
+  };
+
+  const scheduleClosePopover = () => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+    }
+    hideTimerRef.current = window.setTimeout(() => {
+      setIsHoverOpen(false);
+      hideTimerRef.current = null;
+    }, 150);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
+    };
+  }, []);
 
   const toNorm = (v: number): number => {
     const clamped = Math.max(min, Math.min(max, v));
@@ -157,9 +196,9 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
 
   const handlePointerDown = (e: React.PointerEvent) => {
     if (disabled) return;
-    if (e.button === 2 && targetMods.length > 0 && onRemoveMod) {
+    if (e.button === 2 && targetMods.length > 0 && effectiveRemoveMod) {
       e.preventDefault();
-      onRemoveMod(targetMods[targetMods.length - 1].id);
+      effectiveRemoveMod(targetMods[targetMods.length - 1].id);
       return;
     }
     if (e.button !== 0) return;
@@ -189,12 +228,15 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
     window.addEventListener('pointercancel', onUp);
   };
 
-  const handleDoubleClick = () => {
+  const handleDoubleClick = (e: React.MouseEvent) => {
     if (disabled) return;
+    e.stopPropagation();
     if (defaultValue !== undefined) {
       onChange(defaultValue);
     } else if (min < 0 && max > 0) {
       onChange(0);
+    } else {
+      onChange(min);
     }
   };
 
@@ -208,10 +250,18 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
 
   return (
     <div
+      ref={rootRef}
       className={`flex flex-col items-center select-none relative group ${
         disabled ? 'opacity-45' : ''
       }`}
       data-mod-target={modTargetId}
+      onDoubleClick={handleDoubleClick}
+      onPointerEnter={() => {
+        if (targetMods.length > 0) openPopover();
+      }}
+      onPointerLeave={() => {
+        if (!isPopoverDragging) scheduleClosePopover();
+      }}
       onDragOver={(e) => {
         if (!modTargetId) return;
         if (!draggingModSource && !e.dataTransfer.types.includes('text/dompic-mod')) return;
@@ -230,22 +280,21 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
         }
       }}
       onContextMenu={(e) => {
-        if (targetMods.length > 0 && onRemoveMod) {
+        if (targetMods.length > 0 && effectiveRemoveMod) {
           e.preventDefault();
-          onRemoveMod(targetMods[targetMods.length - 1].id);
+          effectiveRemoveMod(targetMods[targetMods.length - 1].id);
         }
       }}
       title={
         targetMods.length > 0
           ? `${label}: ${displayText} · Modulated by ${targetMods
               .map((m) => MOD_SOURCE_META[m.source].short)
-              .join(', ')} (Right-click to clear)`
+              .join(', ')} (Hover to adjust amount · Right-click to clear)`
           : `${label}: ${displayText} (Drag up/down, Shift for fine, double-click reset)`
       }
     >
       <div
         onPointerDown={handlePointerDown}
-        onDoubleClick={handleDoubleClick}
         className="relative cursor-ns-resize rounded-full transition-shadow"
         style={{
           width: size,
@@ -356,6 +405,20 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
       <span className="mt-0.5 text-[9px] font-semibold tracking-wider text-[#94A3B8] uppercase leading-tight whitespace-nowrap tabular-nums">
         {isDragging ? <span className="text-[#F1F5F9]">{displayText}</span> : label}
       </span>
+
+      {(isHoverOpen || isPopoverDragging) && targetMods.length > 0 && effectiveUpdateMod && (
+        <ModAmountPopover
+          anchorEl={rootRef.current}
+          mods={targetMods}
+          onUpdateModAmount={effectiveUpdateMod}
+          onRemoveMod={effectiveRemoveMod}
+          onPointerEnter={openPopover}
+          onPointerLeave={() => {
+            if (!isPopoverDragging) scheduleClosePopover();
+          }}
+          onDragActiveChange={setIsPopoverDragging}
+        />
+      )}
     </div>
   );
 };

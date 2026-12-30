@@ -451,7 +451,10 @@ export const SoundTrackDock: React.FC<SoundTrackDockProps> = ({
                 ))}
               </select>
 
-              <div className="flex items-center gap-1.5 pl-1">
+              <div
+                className="flex items-center gap-1.5 pl-1"
+                onDoubleClick={() => onUpdateAutoTune?.(track.id, { retuneSpeed: 0.5 })}
+              >
                 <span className="text-[10.5px] text-[#8E96A4] whitespace-nowrap">Retune</span>
                 <input
                   type="range"
@@ -462,9 +465,13 @@ export const SoundTrackDock: React.FC<SoundTrackDockProps> = ({
                   onChange={(e) =>
                     onUpdateAutoTune?.(track.id, { retuneSpeed: Number(e.target.value) })
                   }
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    onUpdateAutoTune?.(track.id, { retuneSpeed: 0.5 });
+                  }}
                   className="studio-slider w-20"
                   aria-label="AutoTune retune speed"
-                  title={`Retune Speed: ${Math.round(at.retuneSpeed * 100)}% (Natural ↔ Hard)`}
+                  title={`Retune Speed: ${Math.round(at.retuneSpeed * 100)}% (Double-click to reset)`}
                 />
                 <span className="text-[10.5px] font-mono text-[#C5CBD6] tabular-nums w-8 text-right">
                   {Math.round(at.retuneSpeed * 100)}%

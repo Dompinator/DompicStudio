@@ -13,6 +13,9 @@ import {
   Loader2,
   AlertCircle,
   Trash2,
+  Search,
+  Star,
+  X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
@@ -20,6 +23,8 @@ import {
   ArpModeId,
   ArpRateId,
   DEFAULT_ARP_CONTROLS,
+  DEFAULT_PIANO_PARAMS,
+  DEFAULT_VST_PARAMS,
   INSTRUMENT_CATEGORIES,
   InstrumentPresetMeta,
   PianoParams,
@@ -28,6 +33,7 @@ import {
   VstPreviewParams,
   cloneDompicWaveParams,
   getTrackInstrumentDisplay,
+  isInstrumentGlideSupported,
 } from '../types/daw';
 import {
   HostHealthStatus,
@@ -90,7 +96,18 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
   const [midiOutputs, setMidiOutputs] = useState<MidiOutputInfo[]>([]);
   const [midiChecked, setMidiChecked] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(false);
-  const [hoveredCategory, setHoveredCategory] = useState<string>('piano');
+  const [hoveredCategory, setHoveredCategory] = useState<string>('arps');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [favoriteKeys, setFavoriteKeys] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('dompic_instrument_favorites_v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
   const [popupPos, setPopupPos] = useState<{ left: number; bottom: number } | null>(null);
   const [sampleState, setSampleState] = useState<PresetSampleLoadState | null>(null);
   const [publicInstruments, setPublicInstruments] = useState<PublicInstrumentItem[]>(() =>
@@ -100,6 +117,19 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
   const browserRef = useRef<HTMLDivElement>(null);
   const triggerBtnRef = useRef<HTMLButtonElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const toggleFavoriteKey = (key: string) => {
+    setFavoriteKeys((prev) => {
+      const next = prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key];
+      try {
+        window.localStorage.setItem('dompic_instrument_favorites_v1', JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  };
 
   const refreshMidiOutputs = async () => {
     const outputs = await webMidiManager.init();
@@ -144,9 +174,13 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
 
 
 
-  // Close instrument browser popup on outside click or Escape
+  // Close instrument browser popup on outside click or Escape, focus search bar on open
   useEffect(() => {
-    if (!browserOpen) return;
+    if (!browserOpen) {
+      setSearchQuery('');
+      return;
+    }
+    const focusTimer = window.setTimeout(() => searchInputRef.current?.focus(), 20);
     const onMouseDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (
@@ -165,6 +199,7 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('resize', onResize);
     return () => {
+      window.clearTimeout(focusTimer);
       window.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('resize', onResize);
@@ -183,7 +218,7 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
         </div>
         <button
           type="button"
-          onClick={onQuickAddInstrument}
+          onClick={() => onQuickAddInstrument()}
           className="h-8 px-3.5 rounded-md bg-[#E88D3F] text-[#111317] text-xs font-semibold hover:bg-[#F09B52] transition-colors"
         >
           Add Instrument Track
@@ -242,6 +277,29 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
       }
     }
 
+    const favoriteSet = new Set(favoriteKeys);
+    const favBuiltins: InstrumentPresetMeta[] = [];
+    for (const cat of INSTRUMENT_CATEGORIES) {
+      for (const item of cat.items) {
+        if (favoriteSet.has(`preset:${item.id}`)) {
+          favBuiltins.push(item);
+        }
+      }
+    }
+    const favCommunity: PublicInstrumentItem[] = publicInstruments.filter((pub) =>
+      favoriteSet.has(`pub:${pub.id}`)
+    );
+
+    const favoritesCategory: MergedCategory = {
+      id: 'favorites',
+      label: 'Favorites',
+      isCustomSection: false,
+      builtins: favBuiltins,
+      community: favCommunity,
+    };
+
+    const categoriesWithFavorites: MergedCategory[] = [favoritesCategory, ...mergedCategories];
+
     const activeCatKey = display.isPublicDompic
       ? mergedCategories.find(
           (c) =>
@@ -252,7 +310,11 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
       : display.categoryKey;
 
     const activeCategoryObj =
-      mergedCategories.find((c) => c.id === hoveredCategory) ?? mergedCategories[0];
+      categoriesWithFavorites.find((c) => c.id === hoveredCategory) ??
+      categoriesWithFavorites[0];
+
+    const glideSupported = isInstrumentGlideSupported(p);
+    const glideEnabled = glideSupported && Boolean(p.glide);
 
     const handlePickPreset = (presetId: PianoPresetId) => {
       onUpdatePianoParams(track.id, {
@@ -286,7 +348,7 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
               ref={triggerBtnRef}
               type="button"
               onClick={() => {
-                setHoveredCategory(activeCatKey);
+                setHoveredCategory(favBuiltins.length + favCommunity.length > 0 ? 'favorites' : activeCatKey);
                 if (!browserOpen && triggerBtnRef.current) {
                   const rect = triggerBtnRef.current.getBoundingClientRect();
                   const left = Math.max(12, Math.min(rect.left, window.innerWidth - 416));
@@ -320,128 +382,399 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
               <ChevronDown className="w-3.5 h-3.5 text-[#8E96A4] shrink-0" />
             </button>
 
-            {/* Hover-Expanding Two-Column Instrument Folder Popup (supports built-in + public sections) */}
-            {browserOpen && popupPos && (
-              <div
-                ref={popupRef}
-                className="fixed z-50 flex items-stretch h-[356px] rounded-lg bg-[#1E222A] border border-[#343A47] shadow-2xl overflow-hidden"
-                style={{ left: popupPos.left, bottom: popupPos.bottom }}
-              >
-                {/* Categories column — scrollable when creators add custom sections */}
-                <div className="w-44 h-full py-1.5 border-r border-[#2B303A] bg-[#181B21] flex flex-col overflow-y-auto daw-scroll">
-                  {mergedCategories.map((cat) => {
-                    const isHovered = cat.id === hoveredCategory;
-                    const containsActive = cat.id === activeCatKey;
-                    const count = cat.builtins.length + cat.community.length;
-                    return (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        onMouseEnter={() => setHoveredCategory(cat.id)}
-                        onFocus={() => setHoveredCategory(cat.id)}
-                        onClick={() => setHoveredCategory(cat.id)}
-                        className={`w-full px-3 py-1.5 flex items-center justify-between gap-1.5 text-xs font-medium transition-colors shrink-0 ${
-                          isHovered
-                            ? 'bg-[#282D38] text-[#ECEEF2]'
-                            : containsActive
-                            ? 'text-[#ECEEF2]'
-                            : 'text-[#9AA2B1] hover:text-[#ECEEF2]'
-                        }`}
-                      >
-                        <span className="truncate">{cat.label}</span>
-                        <span className="flex items-center gap-1 shrink-0">
-                          <span className="text-[10px] tabular-nums text-[#6B7382]">{count}</span>
-                          <ChevronRight className={`w-3.5 h-3.5 ${isHovered ? 'text-[#D96BC9]' : 'text-[#6B7382]'}`} />
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+            {/* Hover-Expanding Two-Column Instrument Folder Popup with Search Bar */}
+            {browserOpen && popupPos && (() => {
+              const q = searchQuery.trim().toLowerCase();
+              const searchBuiltins = q
+                ? mergedCategories.flatMap((cat) =>
+                    cat.builtins
+                      .filter(
+                        (item) =>
+                          item.label.toLowerCase().includes(q) ||
+                          item.detail.toLowerCase().includes(q) ||
+                          cat.label.toLowerCase().includes(q)
+                      )
+                      .map((item) => ({ item, categoryLabel: cat.label }))
+                  )
+                : [];
+              const searchCommunity = q
+                ? mergedCategories.flatMap((cat) =>
+                    cat.community
+                      .filter(
+                        (pub) =>
+                          pub.name.toLowerCase().includes(q) ||
+                          pub.detail.toLowerCase().includes(q) ||
+                          cat.label.toLowerCase().includes(q)
+                      )
+                      .map((pub) => ({ pub, categoryLabel: cat.label }))
+                  )
+                : [];
+              const totalMatches = searchBuiltins.length + searchCommunity.length;
 
-                {/* Hovered category instruments submenu */}
-                <div className="w-60 h-full py-1.5 bg-[#1E222A] overflow-y-auto daw-scroll flex flex-col">
-                  <div className="px-3 pb-1 pt-0.5 text-[11px] font-medium text-[#8E96A4] shrink-0 flex items-center justify-between">
-                    <span className="truncate">{activeCategoryObj.label}</span>
+              return (
+                <div
+                  ref={popupRef}
+                  className="fixed z-50 flex flex-col w-[416px] max-w-[calc(100vw-24px)] h-[396px] rounded-lg bg-[#1E222A] border border-[#343A47] shadow-2xl overflow-hidden"
+                  style={{ left: popupPos.left, bottom: popupPos.bottom }}
+                >
+                  {/* Instrument Search Bar */}
+                  <div className="shrink-0 p-2 bg-[#161920] border-b border-[#2B303A]">
+                    <div className="relative flex items-center">
+                      <Search className="w-3.5 h-3.5 text-[#8E96A4] absolute left-2.5 pointer-events-none" />
+                      <input
+                        ref={searchInputRef}
+                        type="text"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.stopPropagation();
+                            if (searchQuery) setSearchQuery('');
+                            else setBrowserOpen(false);
+                          }
+                        }}
+                        placeholder="Search instruments (e.g. G-Funk, Arp, Juno, Piano)..."
+                        className="w-full h-7 pl-8 pr-7 rounded bg-[#111317] border border-[#2B303A] focus:border-[#D96BC9] text-[11px] text-[#ECEEF2] placeholder-[#64748B] focus:outline-none"
+                        aria-label="Search instruments"
+                      />
+                      {searchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSearchQuery('');
+                            searchInputRef.current?.focus();
+                          }}
+                          className="absolute right-2 text-[#8E96A4] hover:text-[#ECEEF2]"
+                          title="Clear search"
+                          aria-label="Clear search"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  {activeCategoryObj.builtins.map((item) => {
-                    const isSelected = !p.dompicWaveParams && p.preset === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => handlePickPreset(item.id)}
-                        className={`w-full px-3 py-2 flex items-center justify-between gap-2 text-left transition-colors shrink-0 ${
-                          isSelected
-                            ? 'bg-[#D96BC9]/15 text-[#ECEEF2]'
-                            : 'text-[#C5CBD6] hover:bg-[#282D38] hover:text-[#ECEEF2]'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-medium truncate">{item.label}</div>
-                          <div className="text-[11px] text-[#8E96A4] truncate">{item.detail}</div>
-                        </div>
-                        {isSelected && <Check className="w-3.5 h-3.5 text-[#D96BC9] shrink-0" />}
-                      </button>
-                    );
-                  })}
 
-                  {activeCategoryObj.community.length > 0 && (
-                    <>
-                      {activeCategoryObj.community.map((pub) => {
-                        const isSelected =
-                          Boolean(p.dompicWaveParams) && p.publishedInstrumentId === pub.id;
-                        const canManage = isStudioOwner(authUser);
-                        return (
-                          <div
-                            key={pub.id}
-                            className={`w-full px-3 py-2 flex items-center justify-between gap-1.5 transition-colors shrink-0 ${
-                              isSelected
-                                ? 'bg-[#D96BC9]/15 text-[#ECEEF2]'
-                                : 'text-[#C5CBD6] hover:bg-[#282D38] hover:text-[#ECEEF2]'
-                            }`}
-                          >
+                  {q ? (
+                    <div className="flex-1 min-h-0 overflow-y-auto daw-scroll py-1">
+                      <div className="px-3 py-1 text-[10px] font-medium text-[#8E96A4] flex items-center justify-between">
+                        <span>Search results</span>
+                        <span className="font-mono tabular-nums">{totalMatches}</span>
+                      </div>
+                      {totalMatches === 0 ? (
+                        <div className="px-4 py-10 text-center text-xs text-[#6B7382]">
+                          No instruments match &ldquo;{searchQuery}&rdquo;.
+                        </div>
+                      ) : (
+                        <>
+                          {searchBuiltins.map(({ item, categoryLabel }) => {
+                            const isSelected = !p.dompicWaveParams && p.preset === item.id;
+                            const favKey = `preset:${item.id}`;
+                            const isFav = favoriteSet.has(favKey);
+                            return (
+                              <div
+                                key={item.id}
+                                className={`w-full px-3 py-2 flex items-center justify-between gap-2 transition-colors ${
+                                  isSelected
+                                    ? 'bg-[#D96BC9]/15 text-[#ECEEF2]'
+                                    : 'text-[#C5CBD6] hover:bg-[#282D38] hover:text-[#ECEEF2]'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => handlePickPreset(item.id)}
+                                  className="min-w-0 flex-1 text-left"
+                                >
+                                  <div className="flex items-center gap-2">
+                                    <span className="text-xs font-medium truncate">{item.label}</span>
+                                    <span className="text-[9.5px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-[#14171E] text-[#8E96A4] border border-[#2B303A] shrink-0">
+                                      {categoryLabel}
+                                    </span>
+                                  </div>
+                                  <div className="text-[11px] text-[#8E96A4] truncate">{item.detail}</div>
+                                </button>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {isSelected && <Check className="w-3.5 h-3.5 text-[#D96BC9]" />}
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      toggleFavoriteKey(favKey);
+                                    }}
+                                    className={`p-1 rounded transition-colors ${
+                                      isFav
+                                        ? 'text-[#FBBF24] hover:text-[#FCD34D]'
+                                        : 'text-[#6B7382] hover:text-[#FBBF24]'
+                                    }`}
+                                    title={isFav ? 'Remove from Favorites' : 'Add to Favorites'}
+                                    aria-label={isFav ? `Unfavorite ${item.label}` : `Favorite ${item.label}`}
+                                  >
+                                    <Star className={`w-3.5 h-3.5 ${isFav ? 'fill-current' : ''}`} />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                          {searchCommunity.map(({ pub, categoryLabel }) => {
+                            const isSelected =
+                              Boolean(p.dompicWaveParams) && p.publishedInstrumentId === pub.id;
+                            const favKey = `pub:${pub.id}`;
+                            const isFav = favoriteSet.has(favKey);
+                            return (
+                              <div
+                                key={pub.id}
+                                className={`w-full px-3 py-2 flex items-center justify-between gap-2 transition-colors ${
+                                  isSelected
+                                    ? 'bg-[#D96BC9]/15 text-[#ECEEF2]'
+                                    : 'text-[#C5CBD6] hover:bg-[#282D38] hover:text-[#ECEEF2]'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => handlePickPublicInstrument(pub)}
+                                  className="min-w-0 flex-1 text-left"
+                                >
+                                  <div className="flex items-center gap-2">
+                                    <span className="text-xs font-medium truncate">{pub.name}</span>
+                                    <span className="text-[9.5px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-[#14171E] text-[#D96BC9] border border-[#D96BC9]/35 shrink-0">
+                                      {categoryLabel}
+                                    </span>
+                                  </div>
+                                  <div className="text-[11px] text-[#8E96A4] truncate">{pub.detail}</div>
+                                </button>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {isSelected && <Check className="w-3.5 h-3.5 text-[#D96BC9]" />}
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      toggleFavoriteKey(favKey);
+                                    }}
+                                    className={`p-1 rounded transition-colors ${
+                                      isFav
+                                        ? 'text-[#FBBF24] hover:text-[#FCD34D]'
+                                        : 'text-[#6B7382] hover:text-[#FBBF24]'
+                                    }`}
+                                    title={isFav ? 'Remove from Favorites' : 'Add to Favorites'}
+                                    aria-label={isFav ? `Unfavorite ${pub.name}` : `Favorite ${pub.name}`}
+                                  >
+                                    <Star className={`w-3.5 h-3.5 ${isFav ? 'fill-current' : ''}`} />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex-1 min-h-0 flex items-stretch overflow-hidden">
+                      {/* Categories column — Favorites & Arps on top, scrollable when creators add custom sections */}
+                      <div className="w-44 h-full py-1.5 border-r border-[#2B303A] bg-[#181B21] flex flex-col overflow-y-auto daw-scroll">
+                        {categoriesWithFavorites.map((cat) => {
+                          const isHovered = cat.id === hoveredCategory;
+                          const isFavCat = cat.id === 'favorites';
+                          const containsActive = cat.id === activeCatKey;
+                          const count = cat.builtins.length + cat.community.length;
+                          return (
                             <button
+                              key={cat.id}
                               type="button"
-                              onClick={() => handlePickPublicInstrument(pub)}
-                              className="min-w-0 flex-1 text-left"
+                              onMouseEnter={() => setHoveredCategory(cat.id)}
+                              onFocus={() => setHoveredCategory(cat.id)}
+                              onClick={() => setHoveredCategory(cat.id)}
+                              className={`w-full px-3 py-1.5 flex items-center justify-between gap-1.5 text-xs font-medium transition-colors shrink-0 ${
+                                isHovered
+                                  ? 'bg-[#282D38] text-[#ECEEF2]'
+                                  : isFavCat && count > 0
+                                  ? 'text-[#FCD34D]'
+                                  : containsActive
+                                  ? 'text-[#ECEEF2]'
+                                  : 'text-[#9AA2B1] hover:text-[#ECEEF2]'
+                              } ${isFavCat ? 'border-b border-[#2B303A]/80 mb-0.5' : ''}`}
                             >
-                              <div className="text-xs font-medium truncate">
-                                {pub.name}
-                              </div>
-                              <div className="text-[11px] text-[#8E96A4] truncate">
-                                {pub.detail}
-                              </div>
+                              <span className="truncate flex items-center gap-1.5">
+                                {isFavCat && (
+                                  <Star
+                                    className={`w-3 h-3 shrink-0 ${
+                                      count > 0 ? 'text-[#FBBF24] fill-[#FBBF24]' : 'text-[#6B7382]'
+                                    }`}
+                                  />
+                                )}
+                                <span className="truncate">{cat.label}</span>
+                              </span>
+                              <span className="flex items-center gap-1 shrink-0">
+                                <span className="text-[10px] tabular-nums text-[#6B7382]">{count}</span>
+                                <ChevronRight className={`w-3.5 h-3.5 ${isHovered ? 'text-[#D96BC9]' : 'text-[#6B7382]'}`} />
+                              </span>
                             </button>
-                            <div className="flex items-center gap-1 shrink-0">
-                              {isSelected && <Check className="w-3.5 h-3.5 text-[#D96BC9]" />}
-                              {canManage && (
+                          );
+                        })}
+                      </div>
+
+                      {/* Hovered category instruments submenu */}
+                      <div className="flex-1 min-w-0 h-full py-1.5 bg-[#1E222A] overflow-y-auto daw-scroll flex flex-col">
+                        <div className="px-3 pb-1 pt-0.5 text-[11px] font-medium text-[#8E96A4] shrink-0 flex items-center justify-between">
+                          <span className="truncate">{activeCategoryObj.label}</span>
+                        </div>
+                        {activeCategoryObj.id === 'favorites' &&
+                          activeCategoryObj.builtins.length === 0 &&
+                          activeCategoryObj.community.length === 0 && (
+                            <div className="px-4 py-8 text-center text-[11px] text-[#6B7382]">
+                              Click the <Star className="w-3 h-3 inline text-[#FBBF24] -mt-0.5" /> icon on any instrument to pin it here.
+                            </div>
+                          )}
+                        {activeCategoryObj.builtins.map((item) => {
+                          const isSelected = !p.dompicWaveParams && p.preset === item.id;
+                          const favKey = `preset:${item.id}`;
+                          const isFav = favoriteSet.has(favKey);
+                          return (
+                            <div
+                              key={item.id}
+                              className={`w-full px-3 py-2 flex items-center justify-between gap-1.5 transition-colors shrink-0 ${
+                                isSelected
+                                  ? 'bg-[#D96BC9]/15 text-[#ECEEF2]'
+                                  : 'text-[#C5CBD6] hover:bg-[#282D38] hover:text-[#ECEEF2]'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => handlePickPreset(item.id)}
+                                className="min-w-0 flex-1 text-left"
+                              >
+                                <div className="text-xs font-medium truncate">{item.label}</div>
+                                <div className="text-[11px] text-[#8E96A4] truncate">{item.detail}</div>
+                              </button>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {isSelected && <Check className="w-3.5 h-3.5 text-[#D96BC9]" />}
                                 <button
                                   type="button"
                                   onClick={(e) => {
                                     e.preventDefault();
                                     e.stopPropagation();
-                                    void deletePublicInstrument(pub.id);
+                                    toggleFavoriteKey(favKey);
                                   }}
-                                  className="p-1 rounded text-[#8E96A4] hover:text-[#FCA5A5] hover:bg-[#2E2025] transition-colors"
-                                  title={`Delete "${pub.name}"`}
-                                  aria-label={`Delete ${pub.name}`}
+                                  className={`p-1 rounded transition-colors ${
+                                    isFav
+                                      ? 'text-[#FBBF24] hover:text-[#FCD34D]'
+                                      : 'text-[#6B7382] hover:text-[#FBBF24]'
+                                  }`}
+                                  title={isFav ? 'Remove from Favorites' : 'Add to Favorites'}
+                                  aria-label={isFav ? `Unfavorite ${item.label}` : `Favorite ${item.label}`}
                                 >
-                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <Star className={`w-3.5 h-3.5 ${isFav ? 'fill-current' : ''}`} />
                                 </button>
-                              )}
+                              </div>
                             </div>
-                          </div>
-                        );
-                      })}
-                    </>
+                          );
+                        })}
+
+                        {activeCategoryObj.community.length > 0 && (
+                          <>
+                            {activeCategoryObj.community.map((pub) => {
+                              const isSelected =
+                                Boolean(p.dompicWaveParams) && p.publishedInstrumentId === pub.id;
+                              const canManage = isStudioOwner(authUser);
+                              const favKey = `pub:${pub.id}`;
+                              const isFav = favoriteSet.has(favKey);
+                              return (
+                                <div
+                                  key={pub.id}
+                                  className={`w-full px-3 py-2 flex items-center justify-between gap-1.5 transition-colors shrink-0 ${
+                                    isSelected
+                                      ? 'bg-[#D96BC9]/15 text-[#ECEEF2]'
+                                      : 'text-[#C5CBD6] hover:bg-[#282D38] hover:text-[#ECEEF2]'
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => handlePickPublicInstrument(pub)}
+                                    className="min-w-0 flex-1 text-left"
+                                  >
+                                    <div className="text-xs font-medium truncate">
+                                      {pub.name}
+                                    </div>
+                                    <div className="text-[11px] text-[#8E96A4] truncate">
+                                      {pub.detail}
+                                    </div>
+                                  </button>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    {isSelected && <Check className="w-3.5 h-3.5 text-[#D96BC9]" />}
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        toggleFavoriteKey(favKey);
+                                      }}
+                                      className={`p-1 rounded transition-colors ${
+                                        isFav
+                                          ? 'text-[#FBBF24] hover:text-[#FCD34D]'
+                                          : 'text-[#6B7382] hover:text-[#FBBF24]'
+                                      }`}
+                                      title={isFav ? 'Remove from Favorites' : 'Add to Favorites'}
+                                      aria-label={isFav ? `Unfavorite ${pub.name}` : `Favorite ${pub.name}`}
+                                    >
+                                      <Star className={`w-3.5 h-3.5 ${isFav ? 'fill-current' : ''}`} />
+                                    </button>
+                                    {canManage && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.preventDefault();
+                                          e.stopPropagation();
+                                          void deletePublicInstrument(pub.id);
+                                        }}
+                                        className="p-1 rounded text-[#8E96A4] hover:text-[#FCA5A5] hover:bg-[#2E2025] transition-colors"
+                                        title={`Delete "${pub.name}"`}
+                                        aria-label={`Delete ${pub.name}`}
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </>
+                        )}
+                      </div>
+                    </div>
                   )}
                 </div>
-              </div>
-            )}
+              );
+            })()}
           </div>
 
-          <div className="flex flex-wrap items-center gap-5 text-xs">
-            <label className="flex items-center gap-2 text-[#8E96A4]">
+          <div className="flex flex-wrap items-center gap-4 text-xs">
+            <button
+              type="button"
+              disabled={!glideSupported}
+              onClick={() => onUpdatePianoParams(track.id, { glide: !p.glide })}
+              onDoubleClick={() => {
+                if (glideSupported) onUpdatePianoParams(track.id, { glide: false });
+              }}
+              className={`h-7 px-2.5 rounded border text-[10.5px] font-bold uppercase tracking-wider transition-colors ${
+                !glideSupported
+                  ? 'bg-[#14171D] border-[#232833] text-[#4E5563] cursor-not-allowed'
+                  : glideEnabled
+                  ? 'bg-[#D96BC9]/20 border-[#D96BC9] text-[#F5B7EC]'
+                  : 'bg-[#111317] border-[#2B303A] text-[#8E96A4] hover:text-[#ECEEF2] hover:border-[#41495A]'
+              }`}
+              title={
+                glideSupported
+                  ? `Glide: ${glideEnabled ? 'ON' : 'OFF'} · Smoothly slide pitch between notes (Double-click to reset)`
+                  : 'Glide is only supported on Lead, Synth, Bass, and Synth Pluck instruments'
+              }
+            >
+              Glide
+            </button>
+            <label
+              className="flex items-center gap-2 text-[#8E96A4]"
+              onDoubleClick={() => onUpdatePianoParams(track.id, { brightness: DEFAULT_PIANO_PARAMS.brightness })}
+              title="Tone (Double-click to reset)"
+            >
               <span>Tone</span>
               <input
                 type="range"
@@ -450,10 +783,18 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                 step={0.01}
                 value={p.brightness}
                 onChange={(e) => onUpdatePianoParams(track.id, { brightness: Number(e.target.value) })}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  onUpdatePianoParams(track.id, { brightness: DEFAULT_PIANO_PARAMS.brightness });
+                }}
                 className="studio-slider w-20"
               />
             </label>
-            <label className="flex items-center gap-2 text-[#8E96A4]">
+            <label
+              className="flex items-center gap-2 text-[#8E96A4]"
+              onDoubleClick={() => onUpdatePianoParams(track.id, { attack: DEFAULT_PIANO_PARAMS.attack })}
+              title="Attack (Double-click to reset)"
+            >
               <span>Attack</span>
               <input
                 type="range"
@@ -462,10 +803,18 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                 step={0.004}
                 value={p.attack}
                 onChange={(e) => onUpdatePianoParams(track.id, { attack: Number(e.target.value) })}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  onUpdatePianoParams(track.id, { attack: DEFAULT_PIANO_PARAMS.attack });
+                }}
                 className="studio-slider w-20"
               />
             </label>
-            <label className="flex items-center gap-2 text-[#8E96A4]">
+            <label
+              className="flex items-center gap-2 text-[#8E96A4]"
+              onDoubleClick={() => onUpdatePianoParams(track.id, { release: DEFAULT_PIANO_PARAMS.release })}
+              title="Release (Double-click to reset)"
+            >
               <span>Release</span>
               <input
                 type="range"
@@ -474,10 +823,18 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                 step={0.02}
                 value={p.release}
                 onChange={(e) => onUpdatePianoParams(track.id, { release: Number(e.target.value) })}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  onUpdatePianoParams(track.id, { release: DEFAULT_PIANO_PARAMS.release });
+                }}
                 className="studio-slider w-20"
               />
             </label>
-            <label className="flex items-center gap-2 text-[#8E96A4]">
+            <label
+              className="flex items-center gap-2 text-[#8E96A4]"
+              onDoubleClick={() => onUpdatePianoParams(track.id, { reverb: DEFAULT_PIANO_PARAMS.reverb })}
+              title="Reverb (Double-click to reset)"
+            >
               <span>Reverb</span>
               <input
                 type="range"
@@ -486,6 +843,10 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                 step={0.01}
                 value={p.reverb}
                 onChange={(e) => onUpdatePianoParams(track.id, { reverb: Number(e.target.value) })}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  onUpdatePianoParams(track.id, { reverb: DEFAULT_PIANO_PARAMS.reverb });
+                }}
                 className="studio-slider w-20"
               />
             </label>
@@ -493,7 +854,7 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
         </div>
 
         {/* Arp Controls Strip */}
-        {!p.dompicWaveParams && p.preset.startsWith('arp-') && (() => {
+        {!p.dompicWaveParams && typeof p.preset === 'string' && p.preset.startsWith('arp-') && (() => {
           const arpCtrl: ArpControls = { ...DEFAULT_ARP_CONTROLS, ...p.arpControls };
           const updateArp = (patch: Partial<ArpControls>) =>
             onUpdatePianoParams(track.id, { arpControls: { ...arpCtrl, ...patch } });
@@ -503,7 +864,11 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                 Arp Controls
               </span>
 
-              <label className="flex items-center gap-1.5 text-[#8E96A4]">
+              <label
+                className="flex items-center gap-1.5 text-[#8E96A4]"
+                onDoubleClick={() => updateArp({ rate: DEFAULT_ARP_CONTROLS.rate })}
+                title="Arp Rate (Double-click to reset)"
+              >
                 <span>Rate</span>
                 <select
                   value={arpCtrl.rate}
@@ -519,7 +884,11 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                 </select>
               </label>
 
-              <label className="flex items-center gap-1.5 text-[#8E96A4]">
+              <label
+                className="flex items-center gap-1.5 text-[#8E96A4]"
+                onDoubleClick={() => updateArp({ mode: DEFAULT_ARP_CONTROLS.mode })}
+                title="Arp Mode (Double-click to reset)"
+              >
                 <span>Mode</span>
                 <select
                   value={arpCtrl.mode}
@@ -534,7 +903,11 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                 </select>
               </label>
 
-              <label className="flex items-center gap-2 text-[#8E96A4]">
+              <label
+                className="flex items-center gap-2 text-[#8E96A4]"
+                onDoubleClick={() => updateArp({ gate: DEFAULT_ARP_CONTROLS.gate })}
+                title="Arp Gate (Double-click to reset)"
+              >
                 <span>Gate</span>
                 <input
                   type="range"
@@ -543,6 +916,10 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                   step={0.05}
                   value={arpCtrl.gate}
                   onChange={(e) => updateArp({ gate: Number(e.target.value) })}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    updateArp({ gate: DEFAULT_ARP_CONTROLS.gate });
+                  }}
                   className="studio-slider w-16"
                 />
                 <span className="w-8 text-[10px] font-mono tabular-nums text-[#C5CBD6]">
@@ -550,7 +927,11 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                 </span>
               </label>
 
-              <label className="flex items-center gap-2 text-[#8E96A4]">
+              <label
+                className="flex items-center gap-2 text-[#8E96A4]"
+                onDoubleClick={() => updateArp({ swing: DEFAULT_ARP_CONTROLS.swing })}
+                title="Arp Swing (Double-click to reset)"
+              >
                 <span>Swing</span>
                 <input
                   type="range"
@@ -559,6 +940,10 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                   step={0.01}
                   value={arpCtrl.swing}
                   onChange={(e) => updateArp({ swing: Number(e.target.value) })}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    updateArp({ swing: DEFAULT_ARP_CONTROLS.swing });
+                  }}
                   className="studio-slider w-16"
                 />
                 <span className="w-7 text-[10px] font-mono tabular-nums text-[#C5CBD6]">
@@ -566,7 +951,11 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                 </span>
               </label>
 
-              <label className="flex items-center gap-2 text-[#8E96A4]">
+              <label
+                className="flex items-center gap-2 text-[#8E96A4]"
+                onDoubleClick={() => updateArp({ delay: DEFAULT_ARP_CONTROLS.delay })}
+                title="Arp Delay (Double-click to reset)"
+              >
                 <span>Delay</span>
                 <input
                   type="range"
@@ -575,6 +964,10 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
                   step={0.01}
                   value={arpCtrl.delay}
                   onChange={(e) => updateArp({ delay: Number(e.target.value) })}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    updateArp({ delay: DEFAULT_ARP_CONTROLS.delay });
+                  }}
                   className="studio-slider w-16"
                 />
                 <span className="w-8 text-[10px] font-mono tabular-nums text-[#C5CBD6]">
@@ -784,7 +1177,11 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
             </select>
           </label>
 
-          <label className="flex items-center gap-2 text-[#8E96A4]">
+          <label
+            className="flex items-center gap-2 text-[#8E96A4]"
+            onDoubleClick={() => onUpdateVstParams(track.id, { detune: DEFAULT_VST_PARAMS.detune })}
+            title="Detune (Double-click to reset)"
+          >
             <span>Detune</span>
             <input
               type="range"
@@ -793,11 +1190,19 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
               step={1}
               value={vp.detune}
               onChange={(e) => onUpdateVstParams(track.id, { detune: Number(e.target.value) })}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                onUpdateVstParams(track.id, { detune: DEFAULT_VST_PARAMS.detune });
+              }}
               className="studio-slider w-16"
             />
           </label>
 
-          <label className="flex items-center gap-2 text-[#8E96A4]">
+          <label
+            className="flex items-center gap-2 text-[#8E96A4]"
+            onDoubleClick={() => onUpdateVstParams(track.id, { cutoff: DEFAULT_VST_PARAMS.cutoff })}
+            title="Cutoff (Double-click to reset)"
+          >
             <span>Cutoff</span>
             <input
               type="range"
@@ -806,6 +1211,10 @@ export const InstrumentDock: React.FC<InstrumentDockProps> = ({
               step={20}
               value={vp.cutoff}
               onChange={(e) => onUpdateVstParams(track.id, { cutoff: Number(e.target.value) })}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                onUpdateVstParams(track.id, { cutoff: DEFAULT_VST_PARAMS.cutoff });
+              }}
               className="studio-slider w-20"
             />
           </label>

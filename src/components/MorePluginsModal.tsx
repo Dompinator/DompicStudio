@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AudioWaveform,
+  Dices,
   Drum,
   Gamepad2,
   Guitar,
@@ -55,6 +56,8 @@ export function renderCatalogPluginIcon(item: CatalogPluginItem, className = 'w-
         return <Gamepad2 className={className} style={{ color: item.accent }} />;
       case 'pluck':
         return <Guitar className={className} style={{ color: item.accent }} />;
+      case 'autogun':
+        return <Dices className={className} style={{ color: item.accent }} />;
     }
   }
   return <Plug className={className} style={{ color: item.accent }} />;

@@ -11,10 +11,13 @@ import {
   DompicRandParams,
   DompicWaveParams,
   applyWarpToPhase,
+  computeFilterBlendWeights,
   createDefaultMultibandBands,
   evaluateBuiltinWavetableSample,
   evaluateCustomWaveSample,
   evaluateLfoCurve,
+  getDefaultFilterBlend,
+  isBlendableFilterType,
   resolveCompressorMode,
   tempoToSeconds,
 } from '../types/dompicWave';
@@ -1011,6 +1014,33 @@ function applyBiquadFilterType(node: BiquadFilterNode, type: DompicFilterParams[
   }
 }
 
+const CUTOFF_MOD_MAX_OCTAVES = 0.65 * Math.log2(20000 / 20);
+const CUTOFF_MOD_MAX_CENTS = CUTOFF_MOD_MAX_OCTAVES * 1200;
+
+let cachedBlendCurves: {
+  lp: Float32Array<ArrayBuffer>;
+  mid: Float32Array<ArrayBuffer>;
+  hp: Float32Array<ArrayBuffer>;
+} | null = null;
+
+function getFilterBlendCurves() {
+  if (cachedBlendCurves) return cachedBlendCurves;
+  const n = 257;
+  const lp = new Float32Array(new ArrayBuffer(n * 4));
+  const mid = new Float32Array(new ArrayBuffer(n * 4));
+  const hp = new Float32Array(new ArrayBuffer(n * 4));
+  for (let i = 0; i < n; i++) {
+    const x = i / 128 - 1; // -1..+1 -> blend 0..1
+    const b = Math.max(0, Math.min(1, (x + 1) * 0.5));
+    const w = computeFilterBlendWeights(b);
+    lp[i] = w.lp;
+    mid[i] = w.mid;
+    hp[i] = w.hp;
+  }
+  cachedBlendCurves = { lp, mid, hp };
+  return cachedBlendCurves;
+}
+
 function buildFilterStage(
   ctx: BaseAudioContext,
   f: DompicFilterParams,
@@ -1023,33 +1053,53 @@ function buildFilterStage(
   input: AudioNode;
   output: AudioNode;
   cutoffTargets: AudioParam[];
+  cutoffDetuneTargets: AudioParam[];
   resTargets: AudioParam[];
+  blendParam?: AudioParam;
+  constStoppers: ConstantSourceNode[];
   nodes: AudioNode[];
 } {
   const input = ctx.createGain();
   const output = ctx.createGain();
   const nodes: AudioNode[] = [input, output];
   const cutoffTargets: AudioParam[] = [];
+  const cutoffDetuneTargets: AudioParam[] = [];
   const resTargets: AudioParam[] = [];
+  const constStoppers: ConstantSourceNode[] = [];
+  let blendParam: AudioParam | undefined;
 
   if (!f.enabled) {
     input.connect(output);
-    return { input, output, cutoffTargets, resTargets, nodes };
+    return { input, output, cutoffTargets, cutoffDetuneTargets, resTargets, blendParam, constStoppers, nodes };
   }
 
   const targetPrefix = filterIdx === 0 ? 'filter1' : 'filter2';
+  const blendTargetId = `${targetPrefix}.blend` as DompicModTargetId;
   const cutoffMod = computeScalarMod(params, `${targetPrefix}.cutoff` as DompicModTargetId, velocityNorm);
   const resMod = computeScalarMod(params, `${targetPrefix}.resonance` as DompicModTargetId, velocityNorm);
+  const blendMod = computeScalarMod(params, blendTargetId, velocityNorm);
   const driveMod = computeScalarMod(params, `${targetPrefix}.drive` as DompicModTargetId, velocityNorm);
   const mixMod = computeScalarMod(params, `${targetPrefix}.mix` as DompicModTargetId, velocityNorm);
 
+  const hasDynamicBlendMod = params.mods.some(
+    (m) =>
+      m.target === blendTargetId &&
+      Math.abs(m.amount) >= 0.002 &&
+      (m.source.startsWith('env') || m.source.startsWith('lfo') || m.source.startsWith('rand'))
+  );
+
   const keyShift = Math.pow(2, ((pitch - 60) * f.keyTrack) / 12);
   const baseLog = Math.log2(Math.max(20, Math.min(20000, f.cutoffHz)));
-  const modLog = Math.max(Math.log2(20), Math.min(Math.log2(20000), baseLog + cutoffMod * 6));
+  const modLog = Math.max(
+    Math.log2(20),
+    Math.min(Math.log2(20000), baseLog + cutoffMod * CUTOFF_MOD_MAX_OCTAVES)
+  );
   const effCutoff = Math.max(20, Math.min(20000, Math.pow(2, modLog) * keyShift));
 
   const effRes = Math.max(0, Math.min(1, f.resonance + resMod));
   const qVal = 0.5 + effRes * 14;
+  const baseBlend = typeof f.blend === 'number' ? f.blend : getDefaultFilterBlend(f.type);
+  const effBlend = Math.max(0, Math.min(1, baseBlend + blendMod));
   const effDrive = Math.max(0, Math.min(1, f.drive + driveMod));
   const effMix = Math.max(0, Math.min(1, f.mix + mixMod));
 
@@ -1094,6 +1144,7 @@ function buildFilterStage(
       bp.type = 'bandpass';
       const fHz = vowels[i0][b] * (1 - t) + vowels[i1][b] * t;
       bp.frequency.setValueAtTime(fHz, startTime);
+      bp.detune.setValueAtTime(0, startTime);
       bp.Q.setValueAtTime(4.2 + effRes * 9.5, startTime);
       const bGain = ctx.createGain();
       bGain.gain.value = b === 0 ? 1.0 : b === 1 ? 0.85 : 0.45;
@@ -1101,6 +1152,7 @@ function buildFilterStage(
       bp.connect(bGain);
       bGain.connect(fSum);
       cutoffTargets.push(bp.frequency);
+      cutoffDetuneTargets.push(bp.detune);
       resTargets.push(bp.Q);
       nodes.push(bp, bGain);
     }
@@ -1125,34 +1177,119 @@ function buildFilterStage(
     combDamp.connect(combOut);
     nodes.push(combDelay, combDamp, fb, combOut);
     chainNode = combOut;
+  } else if (isBlendableFilterType(f.type)) {
+    const isTwoPole = f.type === 'analog24';
+    const midType: BiquadFilterType = f.type === 'notchBlend' ? 'notch' : 'bandpass';
+
+    const createBranch = (bType: BiquadFilterType, cascade: boolean): AudioNode => {
+      const b1 = ctx.createBiquadFilter();
+      b1.type = bType;
+      b1.frequency.setValueAtTime(effCutoff, startTime);
+      b1.detune.setValueAtTime(0, startTime);
+      b1.Q.setValueAtTime(cascade ? qVal * 0.68 : qVal, startTime);
+      nodes.push(b1);
+      cutoffTargets.push(b1.frequency);
+      cutoffDetuneTargets.push(b1.detune);
+      resTargets.push(b1.Q);
+      chainNode.connect(b1);
+      if (!cascade) return b1;
+
+      const b2 = ctx.createBiquadFilter();
+      b2.type = bType;
+      b2.frequency.setValueAtTime(effCutoff, startTime);
+      b2.detune.setValueAtTime(0, startTime);
+      b2.Q.setValueAtTime(qVal * 0.68, startTime);
+      nodes.push(b2);
+      cutoffTargets.push(b2.frequency);
+      cutoffDetuneTargets.push(b2.detune);
+      resTargets.push(b2.Q);
+      b1.connect(b2);
+      return b2;
+    };
+
+    const atPureLp = !hasDynamicBlendMod && effBlend <= 0.004;
+    const atPureMid = !hasDynamicBlendMod && Math.abs(effBlend - 0.5) <= 0.004;
+    const atPureHp = !hasDynamicBlendMod && effBlend >= 0.996;
+
+    if (atPureLp) {
+      chainNode = createBranch('lowpass', isTwoPole);
+    } else if (atPureMid) {
+      chainNode = createBranch(midType, false);
+    } else if (atPureHp) {
+      chainNode = createBranch('highpass', isTwoPole);
+    } else {
+      const lpOut = createBranch('lowpass', isTwoPole);
+      const midOut = createBranch(midType, false);
+      const hpOut = createBranch('highpass', isTwoPole);
+
+      const lpGain = ctx.createGain();
+      const midGain = ctx.createGain();
+      const hpGain = ctx.createGain();
+      const morphSum = ctx.createGain();
+      morphSum.gain.value = 1;
+      nodes.push(lpGain, midGain, hpGain, morphSum);
+
+      lpOut.connect(lpGain);
+      midOut.connect(midGain);
+      hpOut.connect(hpGain);
+      lpGain.connect(morphSum);
+      midGain.connect(morphSum);
+      hpGain.connect(morphSum);
+
+      if (hasDynamicBlendMod) {
+        lpGain.gain.value = 0;
+        midGain.gain.value = 0;
+        hpGain.gain.value = 0;
+
+        const curves = getFilterBlendCurves();
+        const blendConst = ctx.createConstantSource();
+        blendConst.offset.setValueAtTime(effBlend * 2 - 1, startTime);
+
+        const lpShaper = ctx.createWaveShaper();
+        lpShaper.curve = curves.lp;
+        const midShaper = ctx.createWaveShaper();
+        midShaper.curve = curves.mid;
+        const hpShaper = ctx.createWaveShaper();
+        hpShaper.curve = curves.hp;
+
+        blendConst.connect(lpShaper);
+        blendConst.connect(midShaper);
+        blendConst.connect(hpShaper);
+        lpShaper.connect(lpGain.gain);
+        midShaper.connect(midGain.gain);
+        hpShaper.connect(hpGain.gain);
+        blendConst.start(startTime);
+
+        constStoppers.push(blendConst);
+        blendParam = blendConst.offset;
+        nodes.push(blendConst, lpShaper, midShaper, hpShaper);
+      } else {
+        const weights = computeFilterBlendWeights(effBlend);
+        lpGain.gain.value = weights.lp;
+        midGain.gain.value = weights.mid;
+        hpGain.gain.value = weights.hp;
+      }
+
+      chainNode = morphSum;
+    }
   } else {
     const biquad1 = ctx.createBiquadFilter();
     applyBiquadFilterType(biquad1, f.type);
     biquad1.frequency.setValueAtTime(effCutoff, startTime);
-    biquad1.Q.setValueAtTime(f.type === 'analog24' ? qVal * 0.68 : qVal, startTime);
+    biquad1.detune.setValueAtTime(0, startTime);
+    biquad1.Q.setValueAtTime(qVal, startTime);
     nodes.push(biquad1);
     cutoffTargets.push(biquad1.frequency);
+    cutoffDetuneTargets.push(biquad1.detune);
     resTargets.push(biquad1.Q);
     chainNode.connect(biquad1);
     chainNode = biquad1;
-
-    if (f.type === 'analog24') {
-      const biquad2 = ctx.createBiquadFilter();
-      biquad2.type = 'lowpass';
-      biquad2.frequency.setValueAtTime(effCutoff, startTime);
-      biquad2.Q.setValueAtTime(qVal * 0.68, startTime);
-      nodes.push(biquad2);
-      cutoffTargets.push(biquad2.frequency);
-      resTargets.push(biquad2.Q);
-      chainNode.connect(biquad2);
-      chainNode = biquad2;
-    }
   }
 
   chainNode.connect(wet);
   wet.connect(output);
 
-  return { input, output, cutoffTargets, resTargets, nodes };
+  return { input, output, cutoffTargets, cutoffDetuneTargets, resTargets, blendParam, constStoppers, nodes };
 }
 
 function getEnvelopeBySource(params: DompicWaveParams, source: string): DompicEnvelopeParams {
@@ -1243,6 +1380,10 @@ export function spawnDompicWaveVoice(
   ];
   const oscStoppers: OscillatorNode[] = [];
   const bufStoppers: AudioBufferSourceNode[] = [];
+  const constStoppers: ConstantSourceNode[] = [
+    ...f1Stage.constStoppers,
+    ...f2Stage.constStoppers,
+  ];
   const glideEntries: Array<{ param: AudioParam; baseDetune: number }> = [];
 
   const oscDetuneParams: AudioParam[][] = params.oscillators.map(() => []);
@@ -1293,7 +1434,7 @@ export function spawnDompicWaveVoice(
     const effDetune = Math.max(0, Math.min(1, oscCfg.unisonDetune + detuneMod));
     const effWarp = Math.max(0, Math.min(1, oscCfg.warpAmount + warpMod));
     const effSemis = oscCfg.pitchSemis + pitchMod * 12;
-    const voicesCount = Math.max(1, Math.min(8, Math.round(oscCfg.unisonVoices)));
+    const voicesCount = Math.max(1, Math.min(16, Math.round(oscCfg.unisonVoices)));
 
     const oscBus = ctx.createGain();
     const voiceGainVal = effLevel / Math.sqrt(voicesCount);
@@ -1498,27 +1639,56 @@ export function spawnDompicWaveVoice(
 
       const oscMatch = mod.target.match(/^osc(\d+)\.(\w+)$/);
       if (mod.target === 'filter1.cutoff' || mod.target === 'filter2.cutoff') {
-        const targets = mod.target === 'filter1.cutoff' ? f1Stage.cutoffTargets : f2Stage.cutoffTargets;
+        const targets =
+          mod.target === 'filter1.cutoff' ? f1Stage.cutoffDetuneTargets : f2Stage.cutoffDetuneTargets;
         for (const p of targets) {
-          const baseHz = p.value;
-          const peakHz = Math.max(25, Math.min(20000, baseHz * Math.pow(2, mod.amount * 4.2)));
-          const susHz = Math.max(25, Math.min(20000, baseHz * Math.pow(2, mod.amount * 4.2 * eSus)));
-          p.setValueAtTime(baseHz, startTime);
-          if (eDel > 0.001) p.setValueAtTime(baseHz, tA);
-          p.linearRampToValueAtTime(peakHz, tP);
-          if (eHold > 0.001) p.setValueAtTime(peakHz, tH);
-          p.exponentialRampToValueAtTime(Math.max(25, susHz), tD);
+          const baseCents = p.value;
+          const peakCents = baseCents + mod.amount * CUTOFF_MOD_MAX_CENTS;
+          const susCents = baseCents + mod.amount * CUTOFF_MOD_MAX_CENTS * eSus;
+          p.setValueAtTime(baseCents, startTime);
+          if (eDel > 0.001) p.setValueAtTime(baseCents, tA);
+          p.linearRampToValueAtTime(peakCents, tP);
+          if (eHold > 0.001) p.setValueAtTime(peakCents, tH);
+          p.linearRampToValueAtTime(susCents, tD);
           if (scheduledDuration !== undefined) {
             const offT = Math.max(tP + 0.01, startTime + scheduledDuration);
-            p.setValueAtTime(Math.max(25, susHz), offT);
-            p.exponentialRampToValueAtTime(Math.max(25, baseHz), offT + eRel);
+            p.setValueAtTime(susCents, offT);
+            p.linearRampToValueAtTime(baseCents, offT + eRel);
           } else {
             envModNotesRelease.push(() => {
               const nNow = ctx.currentTime;
               try {
                 p.cancelScheduledValues(nNow);
-                p.setValueAtTime(Math.max(25, p.value), nNow);
-                p.exponentialRampToValueAtTime(Math.max(25, baseHz), nNow + eRel);
+                p.setValueAtTime(p.value, nNow);
+                p.linearRampToValueAtTime(baseCents, nNow + eRel);
+              } catch {
+                // Ignore
+              }
+            });
+          }
+        }
+      } else if (mod.target === 'filter1.blend' || mod.target === 'filter2.blend') {
+        const bp = mod.target === 'filter1.blend' ? f1Stage.blendParam : f2Stage.blendParam;
+        if (bp) {
+          const baseX = bp.value;
+          const peakX = Math.max(-1, Math.min(1, baseX + mod.amount * 2));
+          const susX = Math.max(-1, Math.min(1, baseX + mod.amount * 2 * eSus));
+          bp.setValueAtTime(baseX, startTime);
+          if (eDel > 0.001) bp.setValueAtTime(baseX, tA);
+          bp.linearRampToValueAtTime(peakX, tP);
+          if (eHold > 0.001) bp.setValueAtTime(peakX, tH);
+          bp.linearRampToValueAtTime(susX, tD);
+          if (scheduledDuration !== undefined) {
+            const offT = Math.max(tP + 0.01, startTime + scheduledDuration);
+            bp.setValueAtTime(susX, offT);
+            bp.linearRampToValueAtTime(baseX, offT + eRel);
+          } else {
+            envModNotesRelease.push(() => {
+              const nNow = ctx.currentTime;
+              try {
+                bp.cancelScheduledValues(nNow);
+                bp.setValueAtTime(bp.value, nNow);
+                bp.linearRampToValueAtTime(baseX, nNow + eRel);
               } catch {
                 // Ignore
               }
@@ -1604,9 +1774,13 @@ export function spawnDompicWaveVoice(
 
       const oscMatch = mod.target.match(/^osc(\d+)\.(\w+)$/);
       if (mod.target === 'filter1.cutoff') {
-        routeModToParams(f1Stage.cutoffTargets, mod.amount * 4200);
+        routeModToParams(f1Stage.cutoffDetuneTargets, mod.amount * CUTOFF_MOD_MAX_CENTS);
       } else if (mod.target === 'filter2.cutoff') {
-        routeModToParams(f2Stage.cutoffTargets, mod.amount * 4200);
+        routeModToParams(f2Stage.cutoffDetuneTargets, mod.amount * CUTOFF_MOD_MAX_CENTS);
+      } else if (mod.target === 'filter1.blend' && f1Stage.blendParam) {
+        routeModToParams([f1Stage.blendParam], mod.amount * 2);
+      } else if (mod.target === 'filter2.blend' && f2Stage.blendParam) {
+        routeModToParams([f2Stage.blendParam], mod.amount * 2);
       } else if (mod.target === 'filter1.resonance') {
         routeModToParams(f1Stage.resTargets, mod.amount * 8);
       } else if (mod.target === 'filter2.resonance') {
@@ -1649,6 +1823,7 @@ export function spawnDompicWaveVoice(
     endTime = relEnd + 0.05;
     oscStoppers.forEach((o) => o.stop(endTime));
     bufStoppers.forEach((b) => b.stop(endTime));
+    constStoppers.forEach((c) => c.stop(endTime));
   }
 
   let stopped = false;
@@ -1694,6 +1869,13 @@ export function spawnDompicWaveVoice(
       bufStoppers.forEach((b) => {
         try {
           b.stop(stopAt);
+        } catch {
+          // Already stopped
+        }
+      });
+      constStoppers.forEach((c) => {
+        try {
+          c.stop(stopAt);
         } catch {
           // Already stopped
         }

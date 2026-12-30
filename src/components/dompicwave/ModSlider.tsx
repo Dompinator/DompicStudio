@@ -7,6 +7,7 @@ import {
   MOD_SOURCE_META,
 } from '../../types/dompicWave';
 import { useDompicWaveUi } from './DompicWaveContext';
+import { ModAmountPopover } from './ModAmountPopover';
 
 interface ModSliderProps {
   orientation: 'horizontal' | 'vertical';
@@ -26,6 +27,7 @@ interface ModSliderProps {
   activeMods?: DompicModRoute[];
   draggingModSource?: DompicModSourceId | null;
   onDropModSource?: (source: DompicModSourceId, target: DompicModTargetId) => void;
+  onUpdateModAmount?: (modId: string, amount: number) => void;
   onRemoveMod?: (modId: string) => void;
 }
 
@@ -47,12 +49,50 @@ export const ModSlider: React.FC<ModSliderProps> = ({
   activeMods = [],
   draggingModSource = null,
   onDropModSource,
+  onUpdateModAmount,
   onRemoveMod,
 }) => {
-  const { trackId, params, bpm, theme } = useDompicWaveUi();
+  const {
+    trackId,
+    params,
+    bpm,
+    theme,
+    onUpdateModAmount: ctxUpdateModAmount,
+    onRemoveMod: ctxRemoveMod,
+  } = useDompicWaveUi();
+  const effectiveUpdateMod = onUpdateModAmount ?? ctxUpdateModAmount;
+  const effectiveRemoveMod = onRemoveMod ?? ctxRemoveMod;
   const effectiveAccent = accentColor ?? theme.buttonAccent;
   const modColor = theme.modColor;
   const [isModOver, setIsModOver] = useState(false);
+  const [isHoverOpen, setIsHoverOpen] = useState(false);
+  const [isPopoverDragging, setIsPopoverDragging] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const hideTimerRef = useRef<number | null>(null);
+
+  const openPopover = () => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+    setIsHoverOpen(true);
+  };
+
+  const scheduleClosePopover = () => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+    }
+    hideTimerRef.current = window.setTimeout(() => {
+      setIsHoverOpen(false);
+      hideTimerRef.current = null;
+    }, 150);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
+    };
+  }, []);
 
   const liveRangeRef = useRef<HTMLDivElement>(null);
   const liveMarkerRef = useRef<HTMLDivElement>(null);
@@ -135,9 +175,9 @@ export const ModSlider: React.FC<ModSliderProps> = ({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (disabled) return;
-    if (e.button === 2 && targetMods.length > 0 && onRemoveMod) {
+    if (e.button === 2 && targetMods.length > 0 && effectiveRemoveMod) {
       e.preventDefault();
-      onRemoveMod(targetMods[targetMods.length - 1].id);
+      effectiveRemoveMod(targetMods[targetMods.length - 1].id);
       return;
     }
     if (e.button !== 0) return;
@@ -188,9 +228,16 @@ export const ModSlider: React.FC<ModSliderProps> = ({
     window.addEventListener('pointercancel', onUp);
   };
 
-  const handleDoubleClick = () => {
-    if (disabled || defaultValue === undefined) return;
-    onChange(defaultValue);
+  const handleDoubleClick = (e: React.MouseEvent) => {
+    if (disabled) return;
+    e.stopPropagation();
+    if (defaultValue !== undefined) {
+      onChange(defaultValue);
+    } else if (min < 0 && max > 0) {
+      onChange(0);
+    } else {
+      onChange(min);
+    }
   };
 
   const displayText = formatValue
@@ -201,9 +248,16 @@ export const ModSlider: React.FC<ModSliderProps> = ({
 
   return (
     <div
+      ref={rootRef}
       data-mod-target={modTargetId}
       onPointerDown={handlePointerDown}
       onDoubleClick={handleDoubleClick}
+      onPointerEnter={() => {
+        if (targetMods.length > 0) openPopover();
+      }}
+      onPointerLeave={() => {
+        if (!isPopoverDragging) scheduleClosePopover();
+      }}
       onDragOver={(e) => {
         if (!modTargetId) return;
         if (!draggingModSource && !e.dataTransfer.types.includes('text/dompic-mod')) return;
@@ -224,9 +278,9 @@ export const ModSlider: React.FC<ModSliderProps> = ({
         }
       }}
       onContextMenu={(e) => {
-        if (targetMods.length > 0 && onRemoveMod) {
+        if (targetMods.length > 0 && effectiveRemoveMod) {
           e.preventDefault();
-          onRemoveMod(targetMods[targetMods.length - 1].id);
+          effectiveRemoveMod(targetMods[targetMods.length - 1].id);
         }
       }}
       className={`relative border overflow-hidden select-none transition-shadow ${
@@ -251,8 +305,8 @@ export const ModSlider: React.FC<ModSliderProps> = ({
         targetMods.length > 0
           ? `${label}: ${displayText} · Modulated by ${targetMods
               .map((m) => MOD_SOURCE_META[m.source].short)
-              .join(', ')} (Right-click to clear)`
-          : `${label}: ${displayText} · Drag any modulator here`
+              .join(', ')} (Hover to adjust amount · Right-click to clear)`
+          : `${label}: ${displayText} · Double-click to reset · Drag any modulator here`
       }
     >
       {/* Static max mod range guides */}
@@ -357,6 +411,20 @@ export const ModSlider: React.FC<ModSliderProps> = ({
               }
         }
       />
+
+      {(isHoverOpen || isPopoverDragging) && targetMods.length > 0 && effectiveUpdateMod && (
+        <ModAmountPopover
+          anchorEl={rootRef.current}
+          mods={targetMods}
+          onUpdateModAmount={effectiveUpdateMod}
+          onRemoveMod={effectiveRemoveMod}
+          onPointerEnter={openPopover}
+          onPointerLeave={() => {
+            if (!isPopoverDragging) scheduleClosePopover();
+          }}
+          onDragActiveChange={setIsPopoverDragging}
+        />
+      )}
     </div>
   );
 };

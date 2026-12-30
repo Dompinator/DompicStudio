@@ -1,4 +1,10 @@
-import { ArpModeId, ArpRateId, DEFAULT_ARP_CONTROLS, PianoParams } from '../types/daw';
+import {
+  ArpModeId,
+  ArpRateId,
+  DEFAULT_ARP_CONTROLS,
+  PianoParams,
+  isInstrumentGlideSupported,
+} from '../types/daw';
 import { midiToFrequency } from '../utils/music';
 import {
   BodyIrKind,
@@ -226,7 +232,8 @@ export function spawnInstrumentVoice(
   scheduledStart?: number,
   scheduledDuration?: number,
   bpm = 124,
-  chordPitches?: number[]
+  chordPitches?: number[],
+  glideFromPitch?: number
 ): InstrumentVoiceHandle {
   const startTime = scheduledStart ?? ctx.currentTime;
   const freq = midiToFrequency(pitch);
@@ -238,7 +245,11 @@ export function spawnInstrumentVoice(
   const pianoDecayScale = Math.pow(0.28, keyNorm);
 
   const isPiano = preset === 'grand' || preset === 'studio' || preset === 'bright';
-  const isEPiano = preset === 'rhodes' || preset === 'electric' || preset === 'key-dark';
+  const isEPiano =
+    preset === 'rhodes' ||
+    preset === 'electric' ||
+    preset === 'key-dark' ||
+    preset === 'key-clav';
   const isHarpsichord = preset === 'key-harpsichord';
   const isAccordion = preset === 'key-accordion';
   const isOrgan = preset.startsWith('organ-');
@@ -285,130 +296,138 @@ export function spawnInstrumentVoice(
   const isBufferPluck = isPluck || isUprightBass;
 
   const SYNTH_PRESET_GAIN: Partial<Record<PianoParams['preset'], number>> = {
-    grand: 0.40,
-    studio: 0.41,
-    bright: 0.39,
-    rhodes: 0.35,
-    electric: 0.33,
-    'key-accordion': 0.32,
-    'key-harpsichord': 0.38,
-    'key-dark': 0.34,
-    'organ-house': 0.31,
-    'organ-rock': 0.30,
-    'organ-classical': 0.32,
-    'str-pluck': 0.40,
-    'gtr-nylon': 0.39,
-    'gtr-clean': 0.38,
-    'gtr-jazz': 0.37,
-    'gtr-muted': 0.38,
-    'gtr-overdrive': 0.32,
-    'gtr-lead': 0.31,
-    'ebass-slap': 0.40,
-    'ebass-pop': 0.39,
-    'ebass-finger': 0.42,
-    'ebass-pick': 0.40,
-    'ebass-fretless': 0.40,
-    'pad-warm': 0.35,
-    'pad-shimmer': 0.35,
-    'pad-glass': 0.32,
-    'pad-dark': 0.37,
-    'voice-oohs': 0.35,
-    'voice-halo': 0.35,
-    'voice-synth': 0.34,
-    'voice-solo': 0.34,
-    'wind-flute': 0.32,
-    'wind-pan': 0.32,
-    'wind-clarinet': 0.31,
-    'wind-sax': 0.30,
-    'wind-trumpet': 0.29,
-    'brass-section': 0.27,
-    'brass-french-horn': 0.33,
-    'brass-trombone': 0.31,
-    'brass-tuba': 0.35,
-    'brass-muted-trumpet': 0.31,
-    'brass-synth': 0.29,
-    'brass-stab': 0.29,
+    grand: 0.31,
+    studio: 0.31,
+    bright: 0.31,
+    rhodes: 0.22,
+    electric: 0.21,
+    'key-accordion': 0.27,
+    'key-harpsichord': 0.34,
+    'key-dark': 0.27,
+    'key-clav': 0.22,
+    'organ-house': 0.16,
+    'organ-rock': 0.17,
+    'organ-classical': 0.20,
+    'str-pluck': 0.33,
+    'gtr-nylon': 0.33,
+    'gtr-clean': 0.33,
+    'gtr-jazz': 0.34,
+    'gtr-muted': 0.37,
+    'gtr-overdrive': 0.18,
+    'gtr-lead': 0.16,
+    'ebass-slap': 0.31,
+    'ebass-pop': 0.31,
+    'ebass-finger': 0.32,
+    'ebass-pick': 0.32,
+    'ebass-fretless': 0.32,
+    'pad-warm': 0.36,
+    'pad-shimmer': 0.36,
+    'pad-glass': 0.29,
+    'pad-dark': 0.31,
+    'voice-oohs': 0.38,
+    'voice-halo': 0.36,
+    'voice-synth': 0.35,
+    'voice-solo': 0.36,
+    'wind-flute': 0.21,
+    'wind-pan': 0.22,
+    'wind-clarinet': 0.24,
+    'wind-sax': 0.23,
+    'wind-trumpet': 0.22,
+    'brass-section': 0.21,
+    'brass-french-horn': 0.25,
+    'brass-trombone': 0.24,
+    'brass-tuba': 0.23,
+    'brass-muted-trumpet': 0.26,
+    'brass-synth': 0.27,
+    'brass-stab': 0.18,
     'str-ensemble': 0.32,
-    'str-violin': 0.33,
-    'str-harp': 0.40,
-    'str-bell': 0.38,
-    'pluck-koto': 0.39,
-    'pluck-pizz': 0.39,
-    'pluck-kalimba': 0.38,
-    'pluck-future': 0.32,
-    'pluck-fm': 0.34,
-    'perc-timpani': 0.46,
-    'perc-marimba': 0.42,
-    'perc-vibraphone': 0.36,
-    'perc-xylophone': 0.36,
-    'perc-steel-drum': 0.36,
-    'perc-handpan': 0.40,
-    'perc-toms': 0.44,
-    'synth-supersaw': 0.27,
-    'synth-square': 0.25,
-    'synth-sine': 0.22,
-    'synth-saw': 0.28,
-    'synth-triangle': 0.26,
-    'lead-supersaw': 0.26,
-    'lead-hyper': 0.25,
-    'lead-sync': 0.26,
-    'lead-square': 0.25,
-    'lead-mono': 0.29,
-    'lead-fm': 0.28,
-    'lead-vocal': 0.34,
-    'lead-whistle': 0.31,
-    'lead-trance': 0.25,
-    'lead-acid': 0.30,
+    'str-violin': 0.26,
+    'str-harp': 0.33,
+    'str-bell': 0.30,
+    'pluck-koto': 0.33,
+    'pluck-pizz': 0.34,
+    'pluck-kalimba': 0.32,
+    'pluck-future': 0.29,
+    'pluck-fm': 0.22,
+    'perc-timpani': 0.18,
+    'perc-marimba': 0.19,
+    'perc-vibraphone': 0.21,
+    'perc-xylophone': 0.22,
+    'perc-steel-drum': 0.19,
+    'perc-handpan': 0.19,
+    'perc-toms': 0.18,
+    'synth-supersaw': 0.26,
+    'synth-square': 0.23,
+    'synth-sine': 0.15,
+    'synth-saw': 0.34,
+    'synth-triangle': 0.21,
+    'synth-pwm': 0.25,
+    'synth-juno': 0.24,
+    'synth-keys': 0.29,
+    'synth-sub': 0.17,
+    'lead-supersaw': 0.25,
+    'lead-hyper': 0.18,
+    'lead-sync': 0.19,
+    'lead-square': 0.19,
+    'lead-mono': 0.18,
+    'lead-fm': 0.20,
+    'lead-vocal': 0.27,
+    'lead-whistle': 0.18,
+    'lead-trance': 0.24,
+    'lead-acid': 0.19,
+    'lead-gfunk': 0.19,
+    'lead-pluck': 0.26,
     'arp-synthwave': 0.29,
-    'arp-trance': 0.28,
-    'arp-crystal': 0.32,
-    'arp-dark': 0.30,
-    'arp-pluck': 0.31,
-    'arp-acid': 0.33,
-    'arp-galactic': 0.34,
-    'arp-cyber': 0.29,
-    'arp-kalimba': 0.38,
-    'arp-choir': 0.36,
-    'hit-orchestra': 0.28,
-    'hit-house': 0.28,
-    'hit-future': 0.26,
-    'hit-brass': 0.28,
-    'hit-sub-boom': 0.42,
-    'hit-rave': 0.26,
-    'bass-upright': 0.44,
-    'bass-reese': 0.33,
-    'bass-organ': 0.28,
-    'bass-808': 0.28,
-    'bass-acid': 0.38,
-    'bass-drive': 0.33,
+    'arp-trance': 0.33,
+    'arp-crystal': 0.39,
+    'arp-dark': 0.28,
+    'arp-pluck': 0.33,
+    'arp-acid': 0.20,
+    'arp-galactic': 0.40,
+    'arp-cyber': 0.22,
+    'arp-kalimba': 0.26,
+    'arp-choir': 0.31,
+    'hit-orchestra': 0.21,
+    'hit-house': 0.29,
+    'hit-future': 0.27,
+    'hit-brass': 0.17,
+    'hit-sub-boom': 0.16,
+    'hit-rave': 0.19,
+    'bass-upright': 0.31,
+    'bass-reese': 0.21,
+    'bass-organ': 0.16,
+    'bass-808': 0.16,
+    'bass-acid': 0.22,
+    'bass-drive': 0.13,
+    'bass-sub': 0.16,
   };
 
   const familyGain = usingRealSample
-    ? 0.44 * sampledHit.gainScale * sampledHit.autoNormGain
+    ? 0.41 * sampledHit.gainScale * sampledHit.autoNormGain
     : SYNTH_PRESET_GAIN[preset] ??
       (isPad || isVoice
         ? 0.34
         : isOrgan || isAccordion
-        ? 0.31
+        ? 0.18
         : isDrivenGuitar
-        ? 0.31
+        ? 0.17
         : isGuitar
-        ? 0.38
+        ? 0.33
         : isStrings
-        ? 0.32
+        ? 0.29
         : isWind
-        ? 0.31
+        ? 0.22
         : isBass
-        ? 0.36
+        ? 0.20
         : isPiano
-        ? 0.40
+        ? 0.31
         : isEPiano
-        ? 0.34
+        ? 0.23
         : isPluck
-        ? 0.40
+        ? 0.33
         : isSynth
-        ? 0.27
-        : 0.34);
+        ? 0.24
+        : 0.25);
   const amp = velNorm * Math.max(0, Math.min(1, trackVolume)) * familyGain;
 
   const stoppableSources: AudioScheduledSourceNode[] = [];
@@ -808,7 +827,7 @@ export function spawnInstrumentVoice(
               return pre;
             })()
           : voiceSum;
-      const voiceGain = preset === 'hit-future' ? 0.36 : 0.4;
+      const voiceGain = preset === 'hit-future' ? 0.44 : 0.46;
       chordSemis.forEach((semi, idx) => {
         const src = ctx.createBufferSource();
         src.buffer = sampledHit.buffer;
@@ -1015,6 +1034,28 @@ export function spawnInstrumentVoice(
       voiceFilter.frequency.setValueAtTime(darkStart, startTime);
       voiceFilter.frequency.exponentialRampToValueAtTime(darkSettle, startTime + 0.55);
       voiceFilter.Q.value = 1.35;
+      break;
+    }
+
+    case 'key-clav': {
+      // Classic 70s Hohner Funk Clavinet: narrow biting pulse/saw mix + tight percussive filter snap
+      addOsc('sawtooth', freq, 0.45, { detune: -2, decaySec: 0.55 });
+      addOsc('square', freq, 0.28, { detune: 3, decaySec: 0.42 });
+      addNoiseBurst('bandpass', 2200, 1.9, 0.14 * velNorm, 0.001, 0.015);
+
+      bodyEq = trackNode(ctx.createBiquadFilter());
+      bodyEq.type = 'peaking';
+      bodyEq.frequency.value = 1650;
+      bodyEq.Q.value = 1.7;
+      bodyEq.gain.value = 3.2;
+
+      const clavPeak = Math.min(9200, 2400 + params.brightness * 5400 + velNorm * 1400);
+      voiceFilter.frequency.setValueAtTime(clavPeak, startTime);
+      voiceFilter.frequency.exponentialRampToValueAtTime(
+        Math.max(420, 480 + params.brightness * 1200),
+        startTime + 0.18
+      );
+      voiceFilter.Q.value = 2.0;
       break;
     }
 
@@ -1544,22 +1585,22 @@ export function spawnInstrumentVoice(
       // Parallel F1 + F2 vocal formants
       const f1 = trackNode(ctx.createBiquadFilter());
       f1.type = 'bandpass';
-      f1.Q.value = 3.8;
+      f1.Q.value = 3.0;
       f1.frequency.setValueAtTime(f1Start, startTime);
       f1.frequency.linearRampToValueAtTime(f1End, startTime + attack + 0.65);
 
       const f2 = trackNode(ctx.createBiquadFilter());
       f2.type = 'bandpass';
-      f2.Q.value = 4.2;
+      f2.Q.value = 3.4;
       f2.frequency.setValueAtTime(f2Start, startTime);
       f2.frequency.linearRampToValueAtTime(f2End, startTime + attack + 0.65);
 
       const f1Gain = trackNode(ctx.createGain());
       f1Gain.gain.value = 1.45;
       const f2Gain = trackNode(ctx.createGain());
-      f2Gain.gain.value = 0.85;
+      f2Gain.gain.value = 0.88;
       const warmDry = trackNode(ctx.createGain());
-      warmDry.gain.value = 0.28;
+      warmDry.gain.value = 0.36;
 
       choirMix.connect(f1);
       f1.connect(f1Gain);
@@ -1648,6 +1689,54 @@ export function spawnInstrumentVoice(
       addOsc('triangle', freq, 0.32, { detune: 2, pan: 0.15 });
       voiceFilter.frequency.setValueAtTime(Math.min(9000, 620 + params.brightness * 5200), startTime);
       voiceFilter.Q.value = 0.6;
+      break;
+    }
+
+    case 'synth-pwm': {
+      // Animated sweeping Pulse-Width Modulation chorus wave
+      const sA = addOsc('sawtooth', freq, 0.32, { detune: -6, pan: -0.35 });
+      const sB = addOsc('sawtooth', freq, 0.32, { detune: 6, pan: 0.35 });
+      const sC = addOsc('square', freq, 0.22, { detune: 0, pan: 0 });
+      addVibrato([sA, sB], 2.1, 14, 0.02);
+      void sC;
+      voiceFilter.frequency.setValueAtTime(Math.min(10500, 780 + params.brightness * 6800), startTime);
+      voiceFilter.Q.value = 1.05;
+      break;
+    }
+
+    case 'synth-juno': {
+      // Lush 80s Roland Juno-style chorus poly-synth with sub-oscillator
+      addOsc('sawtooth', freq, 0.3, { detune: -11, pan: -0.62 });
+      addOsc('sawtooth', freq, 0.3, { detune: 11, pan: 0.62 });
+      addOsc('square', freq * 0.5, 0.24, { detune: -1, pan: 0 });
+      addOsc('triangle', freq, 0.18, { detune: 3, pan: 0.18 });
+      const jCut = 520 + params.brightness * 4200;
+      voiceFilter.frequency.setValueAtTime(Math.min(11000, jCut * 1.9 + velNorm * 900), startTime);
+      voiceFilter.frequency.exponentialRampToValueAtTime(Math.max(280, jCut * 0.72), startTime + 0.38);
+      voiceFilter.Q.value = 1.45;
+      break;
+    }
+
+    case 'synth-keys': {
+      // Punchy warm resonant analog chord keys (ideal for pop, house, lo-fi)
+      addOsc('sawtooth', freq, 0.26, { detune: -8, pan: -0.38, decaySec: 1.5 });
+      addOsc('sawtooth', freq, 0.26, { detune: 8, pan: 0.38, decaySec: 1.5 });
+      addOsc('triangle', freq, 0.34, { detune: 0, pan: 0, decaySec: 1.8 });
+      const kBase = Math.max(280, 360 + params.brightness * 2200);
+      const kPeak = Math.min(9800, 1900 + params.brightness * 5600 + velNorm * 1400);
+      voiceFilter.frequency.setValueAtTime(kPeak, startTime);
+      voiceFilter.frequency.exponentialRampToValueAtTime(kBase, startTime + 0.28);
+      voiceFilter.Q.value = 1.65;
+      break;
+    }
+
+    case 'synth-sub': {
+      // Thick foundational sub sine + warm triangle root + fifth shimmer
+      addOsc('sine', Math.max(28, freq * 0.5), 0.68, { pan: 0 });
+      addOsc('triangle', freq, 0.28, { detune: -2, pan: -0.15 });
+      addOsc('sine', freq * 1.4983, 0.22, { detune: 2, pan: 0.15 });
+      voiceFilter.frequency.setValueAtTime(Math.min(4800, 420 + params.brightness * 3200), startTime);
+      voiceFilter.Q.value = 0.7;
       break;
     }
 
@@ -1756,6 +1845,16 @@ export function spawnInstrumentVoice(
       voiceFilter.frequency.setValueAtTime(drvPeak, startTime);
       voiceFilter.frequency.exponentialRampToValueAtTime(Math.max(220, drvBase), startTime + 0.19);
       voiceFilter.Q.value = 2.4;
+      break;
+    }
+
+    case 'bass-sub': {
+      // Rock-solid pure mono sub bass with subtle analog warmth
+      const subHz = Math.max(28, freq * 0.5);
+      addOsc('sine', subHz, 0.82, { pan: 0 });
+      addOsc('triangle', subHz, 0.16, { pan: 0 });
+      voiceFilter.frequency.setValueAtTime(Math.min(1200, 180 + params.brightness * 680), startTime);
+      voiceFilter.Q.value = 0.65;
       break;
     }
 
@@ -1873,13 +1972,13 @@ export function spawnInstrumentVoice(
 
       bodyEq = trackNode(ctx.createBiquadFilter());
       bodyEq.type = 'highpass';
-      bodyEq.frequency.value = 540;
-      bodyEq.Q.value = 0.8;
+      bodyEq.frequency.value = 320;
+      bodyEq.Q.value = 0.7;
       bodyEq2 = trackNode(ctx.createBiquadFilter());
       bodyEq2.type = 'peaking';
       bodyEq2.frequency.value = 2150;
-      bodyEq2.Q.value = 3.1;
-      bodyEq2.gain.value = 8.5;
+      bodyEq2.Q.value = 1.9;
+      bodyEq2.gain.value = 4.5;
 
       voiceFilter.frequency.setValueAtTime(Math.min(6800, 1800 + params.brightness * 3800 + velNorm * 1400), startTime);
       voiceFilter.Q.value = 1.4;
@@ -2071,9 +2170,9 @@ export function spawnInstrumentVoice(
       addVibrato([o1, o2], 5.6, 13, 0.22);
 
       const formants: Array<[number, number, number]> = [
-        [720, 6.2, 0.85],
-        [1240, 7.0, 0.68],
-        [2620, 8.2, 0.36],
+        [720, 3.6, 0.95],
+        [1240, 4.2, 0.76],
+        [2620, 4.8, 0.42],
       ];
       formants.forEach(([hz, q, gAmt]) => {
         const bp = trackNode(ctx.createBiquadFilter());
@@ -2087,6 +2186,14 @@ export function spawnInstrumentVoice(
         bp.connect(g);
         g.connect(voiceSum);
       });
+      const dryVocal = trackNode(ctx.createGain());
+      dryVocal.gain.value = 0.28;
+      const dryVocalLp = trackNode(ctx.createBiquadFilter());
+      dryVocalLp.type = 'lowpass';
+      dryVocalLp.frequency.value = 1100;
+      srcBus.connect(dryVocalLp);
+      dryVocalLp.connect(dryVocal);
+      dryVocal.connect(voiceSum);
 
       voiceFilter.frequency.setValueAtTime(Math.min(10000, 2200 + params.brightness * 5600), startTime);
       voiceFilter.Q.value = 0.8;
@@ -2145,6 +2252,46 @@ export function spawnInstrumentVoice(
       voiceFilter.frequency.linearRampToValueAtTime(peak, startTime + 0.012);
       voiceFilter.frequency.exponentialRampToValueAtTime(Math.max(260, base * 1.15), startTime + 0.26);
       voiceFilter.Q.value = 7.8;
+      break;
+    }
+
+    case 'lead-gfunk': {
+      // Iconic 90s West Coast G-Funk whining sine-saw lead with glide scoop & silky vibrato
+      const gSine = addOsc('sine', freq, 0.58);
+      const gSaw = addOsc('sawtooth', freq, 0.24, { detune: -3, pan: -0.08 });
+      const gTri = addOsc('triangle', freq, 0.18, { detune: 3, pan: 0.08 });
+      applyPitchScoop(
+        [
+          { osc: gSine },
+          { osc: gSaw, base: -3 },
+          { osc: gTri, base: 3 },
+        ],
+        -75,
+        0.068
+      );
+      addVibrato([gSine, gSaw, gTri], 5.6, 17, 0.16);
+      const gfCut = Math.min(7200, 1500 + params.brightness * 4200 + velNorm * 900);
+      voiceFilter.frequency.setValueAtTime(gfCut, startTime);
+      voiceFilter.Q.value = 1.75;
+      break;
+    }
+
+    case 'lead-pluck': {
+      // Snappy bright festival / progressive house pluck lead
+      addOsc('sawtooth', freq, 0.22, { detune: -16, pan: -0.68, decaySec: 0.45 });
+      addOsc('sawtooth', freq, 0.24, { detune: -6, pan: -0.28, decaySec: 0.48 });
+      addOsc('sawtooth', freq, 0.28, { detune: 0, pan: 0, decaySec: 0.52 });
+      addOsc('sawtooth', freq, 0.24, { detune: 6, pan: 0.28, decaySec: 0.48 });
+      addOsc('sawtooth', freq, 0.22, { detune: 16, pan: 0.68, decaySec: 0.45 });
+      addOsc('triangle', freq, 0.22, { pan: 0, decaySec: 0.42 });
+      addNoiseBurst('highpass', 3200, 0.8, 0.06 * velNorm, 0.001, 0.014);
+      const plPeak = Math.min(14800, 3800 + params.brightness * 8800 + velNorm * 2000);
+      voiceFilter.frequency.setValueAtTime(plPeak, startTime);
+      voiceFilter.frequency.exponentialRampToValueAtTime(
+        Math.max(320, 420 + params.brightness * 1400),
+        startTime + 0.19
+      );
+      voiceFilter.Q.value = 2.0;
       break;
     }
 
@@ -3053,11 +3200,11 @@ export function spawnInstrumentVoice(
         return { osc, ratio: def.ratio };
       });
 
-      // Parallel singing vowel formant bank (Ah -> Oh sweep)
+      // Parallel singing vowel formant bank (Ah -> Oh sweep) + warm dry core for even loudness across notes
       const formants: Array<[number, number, number]> = [
-        [650, 5.2, 0.95],
-        [1180, 6.4, 0.76],
-        [2500, 7.6, 0.42],
+        [650, 3.2, 0.95],
+        [1180, 3.8, 0.78],
+        [2500, 4.6, 0.44],
       ];
       const formantNodes = formants.map(([hz, q, gAmt]) => {
         const bp = trackNode(ctx.createBiquadFilter());
@@ -3071,6 +3218,14 @@ export function spawnInstrumentVoice(
         g.connect(stepEnv);
         return { bp, baseHz: hz };
       });
+      const dryChoirLp = trackNode(ctx.createBiquadFilter());
+      dryChoirLp.type = 'lowpass';
+      dryChoirLp.frequency.value = 950;
+      const dryChoirGain = trackNode(ctx.createGain());
+      dryChoirGain.gain.value = 0.24;
+      srcBus.connect(dryChoirLp);
+      dryChoirLp.connect(dryChoirGain);
+      dryChoirGain.connect(stepEnv);
 
       stepEnv.connect(dryBus);
       bodyConvolverKind = 'brass-hall';
@@ -3252,6 +3407,27 @@ export function spawnInstrumentVoice(
 
   let stopped = false;
   let currentGlideCents = 0;
+
+  if (
+    params.glide &&
+    glideFromPitch !== undefined &&
+    glideFromPitch !== pitch &&
+    isInstrumentGlideSupported(params) &&
+    glideEntries.length > 0
+  ) {
+    const startCents = Math.max(-2400, Math.min(2400, (glideFromPitch - pitch) * 100));
+    const glideDur = Math.max(0.04, Math.min(0.18, 0.085));
+    for (const entry of glideEntries) {
+      try {
+        entry.param.cancelScheduledValues(startTime);
+        entry.param.setValueAtTime(entry.baseDetune + startCents, startTime);
+        entry.param.linearRampToValueAtTime(entry.baseDetune, startTime + glideDur);
+      } catch {
+        // Ignore AudioParam edge cases
+      }
+    }
+  }
+
   return {
     endTime,
     glideToPitch: (targetPitch: number, slideStartTime: number, slideEndTime: number) => {

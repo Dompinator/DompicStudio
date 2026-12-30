@@ -32,12 +32,18 @@ import {
   TRACK_COLORS,
   TRACK_FX_MIME_CHAIN,
   TRACK_FX_MIME_SINGLE,
+  TRACK_VOLUME_DEFAULT,
+  TRACK_VOLUME_FADER_ZERO_POS,
   Track,
   TrackFxId,
   VstPluginRef,
+  clampTrackVolume,
   evaluateAudioFadeGain,
+  formatTrackVolumeDb,
   getClipTotalBeats,
   isClipLooped,
+  sliderToVolumeGain,
+  volumeGainToSlider,
 } from '../types/daw';
 import { AutomationPoint, evaluateAutomationCurve } from '../types/automation';
 import { floorToGrid, formatBarLength, snapBeat } from '../utils/music';
@@ -559,7 +565,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
     patch: Partial<
       Pick<Track, 'volume' | 'pan' | 'muted' | 'solo' | 'color' | 'groupParentId' | 'groupCollapsed'>
     >,
-    options?: { absolutePan?: boolean }
+    options?: { absolutePan?: boolean; absoluteVolume?: boolean }
   ) => {
     if (
       (patch.muted !== undefined || patch.solo !== undefined || patch.volume !== undefined || patch.pan !== undefined) &&
@@ -573,7 +579,10 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
           Pick<Track, 'volume' | 'pan' | 'muted' | 'solo' | 'color' | 'groupParentId' | 'groupCollapsed'>
         >;
       }> = [];
-      const volDelta = patch.volume !== undefined ? patch.volume - track.volume : 0;
+      const volSliderDelta =
+        patch.volume !== undefined
+          ? volumeGainToSlider(patch.volume) - volumeGainToSlider(track.volume)
+          : 0;
       const panDelta = patch.pan !== undefined ? patch.pan - (track.pan ?? 0) : 0;
       for (const tr of tracks) {
         if (!effectiveSelectedTrackIds.has(tr.id)) continue;
@@ -583,7 +592,11 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
         if (patch.muted !== undefined) p.muted = patch.muted;
         if (patch.solo !== undefined) p.solo = patch.solo;
         if (patch.volume !== undefined) {
-          p.volume = Math.max(0, Math.min(1, Number((tr.volume + volDelta).toFixed(3))));
+          p.volume = options?.absoluteVolume
+            ? clampTrackVolume(patch.volume)
+            : Number(
+                sliderToVolumeGain(volumeGainToSlider(tr.volume) + volSliderDelta).toFixed(4)
+              );
         }
         if (patch.pan !== undefined) {
           p.pan = options?.absolutePan
@@ -904,27 +917,29 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
         const hasVolAuto = Boolean(volCurve && volCurve.length > 0);
         if (!hasSidechain && !hasVolAuto) continue;
 
-        const baseVol = Math.max(0, Math.min(1, track.volume));
+        const baseVol = clampTrackVolume(track.volume);
         const liveMod = audioEngine.getTrackModulatedVolume(track.id);
         const fallbackAuto = hasVolAuto ? evaluateAutomationCurve(volCurve, beat, baseVol) : baseVol;
-        const modVol = Math.max(0, Math.min(1, liveMod ?? fallbackAuto));
+        const modVol = clampTrackVolume(liveMod ?? fallbackAuto);
+        const basePos = volumeGainToSlider(baseVol);
+        const modPos = volumeGainToSlider(modVol);
         const duckDepth = Math.max(0, Math.min(1, 1 - audioEngine.getTrackDuckFactor(track.id)));
 
         const fillEl = volFillRefs.current[track.id];
         if (fillEl) {
-          fillEl.style.width = `calc(6px + (100% - 12px) * ${modVol})`;
+          fillEl.style.width = `calc(6px + (100% - 12px) * ${modPos})`;
         }
 
         const markerEl = volMarkerRefs.current[track.id];
         if (markerEl) {
-          markerEl.style.left = `calc(6px + (100% - 12px) * ${modVol})`;
-          markerEl.style.opacity = Math.abs(modVol - baseVol) > 0.015 || hasVolAuto || duckDepth > 0.02 ? '1' : '0.88';
+          markerEl.style.left = `calc(6px + (100% - 12px) * ${modPos})`;
+          markerEl.style.opacity = Math.abs(modPos - basePos) > 0.015 || hasVolAuto || duckDepth > 0.02 ? '1' : '0.88';
         }
 
         const bandEl = volBandRefs.current[track.id];
         if (bandEl) {
-          const lo = Math.min(baseVol, modVol);
-          const hi = Math.max(baseVol, modVol);
+          const lo = Math.min(basePos, modPos);
+          const hi = Math.max(basePos, modPos);
           const span = hi - lo;
           bandEl.style.left = `calc(6px + (100% - 12px) * ${lo})`;
           bandEl.style.width = `calc((100% - 12px) * ${span})`;
@@ -2450,14 +2465,32 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                           <Volume2 className="w-3 h-3 text-[#8E96A4] shrink-0" />
                         )}
                         <div className="relative flex items-center w-14 h-5 shrink-0">
+                          {/* Subtle 0.0 dB starting volume notch */}
+                          <span
+                            className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-[1px] h-[8px] bg-[#64748B]/70 pointer-events-none z-0"
+                            style={{ left: `calc(6px + (100% - 12px) * ${TRACK_VOLUME_FADER_ZERO_POS})` }}
+                          />
                           <input
                             type="range"
                             min={0}
                             max={1}
-                            step={0.01}
-                            value={track.volume}
-                            onChange={(e) => applyTrackUpdate(track, { volume: Number(e.target.value) })}
+                            step={0.005}
+                            value={volumeGainToSlider(track.volume)}
+                            onChange={(e) =>
+                              applyTrackUpdate(track, {
+                                volume: Number(sliderToVolumeGain(Number(e.target.value)).toFixed(4)),
+                              })
+                            }
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              applyTrackUpdate(
+                                track,
+                                { volume: TRACK_VOLUME_DEFAULT },
+                                { absoluteVolume: true }
+                              );
+                            }}
                             className="studio-slider w-14 relative z-10"
+                            title={`Volume: ${formatTrackVolumeDb(track.volume)} (Double-click to reset to 0.0 dB · Far right +8.0 dB)`}
                             aria-label={`${track.name} volume`}
                           />
                           {hasVolMod && (
@@ -2469,7 +2502,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                                 }}
                                 className="absolute top-1/2 -translate-y-1/2 h-[4px] rounded-full bg-[#38BDF8]/45 pointer-events-none z-20"
                                 style={{
-                                  left: `calc(6px + (100% - 12px) * ${track.volume})`,
+                                  left: `calc(6px + (100% - 12px) * ${volumeGainToSlider(track.volume)})`,
                                   width: '0px',
                                   opacity: 0,
                                 }}
@@ -2481,7 +2514,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                                 }}
                                 className="absolute left-0 top-1/2 -translate-y-1/2 h-[3px] rounded-full bg-[#38BDF8] shadow-[0_0_5px_rgba(56,189,248,0.65)] pointer-events-none z-20"
                                 style={{
-                                  width: `calc(6px + (100% - 12px) * ${track.volume})`,
+                                  width: `calc(6px + (100% - 12px) * ${volumeGainToSlider(track.volume)})`,
                                 }}
                               />
                               {/* Live vertical blue indicator marker tracking real-time volume/ducking */}
@@ -2491,7 +2524,7 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                                 }}
                                 className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-[3px] h-[12px] rounded-full bg-[#7DD3FC] border border-[#0B1220] shadow-[0_0_7px_rgba(56,189,248,0.95)] pointer-events-none z-30"
                                 style={{
-                                  left: `calc(6px + (100% - 12px) * ${track.volume})`,
+                                  left: `calc(6px + (100% - 12px) * ${volumeGainToSlider(track.volume)})`,
                                 }}
                               />
                             </>
@@ -3798,6 +3831,11 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                   step={0.01}
                   value={sc.amount}
                   onChange={(e) => onUpdateSidechain?.(duckedTrack.id, { amount: Number(e.target.value) })}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    onUpdateSidechain?.(duckedTrack.id, { amount: 0.75 });
+                  }}
+                  title="Sidechain Impact (Double-click to reset to 75%)"
                   className="studio-slider w-full"
                 />
               </div>
@@ -3814,6 +3852,11 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                   step={5}
                   value={sc.releaseMs}
                   onChange={(e) => onUpdateSidechain?.(duckedTrack.id, { releaseMs: Number(e.target.value) })}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    onUpdateSidechain?.(duckedTrack.id, { releaseMs: 180 });
+                  }}
+                  title="Sidechain Release (Double-click to reset to 180 ms)"
                   className="studio-slider w-full"
                 />
               </div>
@@ -3943,6 +3986,11 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                     const nextVal = Number(e.target.value);
                     applyAudioMenuUpdate(track.id, clip.id, () => ({ gainDb: nextVal }));
                   }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    applyAudioMenuUpdate(track.id, clip.id, () => ({ gainDb: 0 }));
+                  }}
+                  title="Clip Gain (Double-click to reset to 0.0 dB)"
                   className="studio-slider w-full"
                 />
               </div>
@@ -3972,6 +4020,11 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                     const nextVal = Number(e.target.value);
                     applyAudioMenuUpdate(track.id, clip.id, () => ({ transposeSemis: nextVal }));
                   }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    applyAudioMenuUpdate(track.id, clip.id, () => ({ transposeSemis: 0 }));
+                  }}
+                  title="Transpose (Double-click to reset to 0 st)"
                   className="studio-slider w-full"
                 />
               </div>
@@ -4159,6 +4212,18 @@ export const TrackTimelineScene: React.FC<TrackTimelineSceneProps> = ({
                       };
                     });
                   }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    applyAudioMenuUpdate(track.id, clip.id, (c) => {
+                      const cs = getAudioClipSpeed(c);
+                      return {
+                        bpmSync: false,
+                        playbackRate: 1,
+                        lengthBeats: Math.max(0.25, c.lengthBeats * cs),
+                      };
+                    });
+                  }}
+                  title="Speed (Double-click to reset to 1.00×)"
                   className="studio-slider w-full"
                 />
               </div>

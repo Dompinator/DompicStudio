@@ -28,7 +28,7 @@ export interface DompicOscParams {
   level: number; // 0..1
   pan: number; // -1..1
   wtPos: number; // 0..1
-  unisonVoices: number; // 1..8
+  unisonVoices: number; // 1..16
   unisonDetune: number; // 0..1 (0%..100% -> 0..50 cents spread)
   phase: number; // 0..1 (0..360 deg)
   phaseRand: number; // 0..1 (0..100%)
@@ -97,6 +97,7 @@ export interface DompicFilterParams {
   type: DompicFilterType;
   cutoffHz: number; // 20..20000
   resonance: number; // 0..1
+  blend?: number; // 0..1 (0 = LP, 0.5 = BP/Notch, 1 = HP)
   drive: number; // 0..1
   mix: number; // 0..1
   keyTrack: number; // 0..1
@@ -104,6 +105,35 @@ export interface DompicFilterParams {
   routeOsc2: boolean;
   routeOsc3: boolean;
   routeOtherFilter: boolean;
+}
+
+export function isBlendableFilterType(type: DompicFilterType): boolean {
+  return (
+    type === 'analog12' ||
+    type === 'analog24' ||
+    type === 'bandpass' ||
+    type === 'highpass' ||
+    type === 'notchBlend'
+  );
+}
+
+export function getDefaultFilterBlend(type: DompicFilterType): number {
+  if (type === 'highpass') return 1;
+  if (type === 'bandpass' || type === 'notchBlend') return 0.5;
+  return 0;
+}
+
+export function computeFilterBlendWeights(blend: number): {
+  lp: number;
+  mid: number;
+  hp: number;
+} {
+  const b = Math.max(0, Math.min(1, blend));
+  return {
+    lp: b <= 0.5 ? Math.cos(b * Math.PI) : 0,
+    mid: Math.sin(b * Math.PI),
+    hp: b >= 0.5 ? Math.sin((b - 0.5) * Math.PI) : 0,
+  };
 }
 
 export type DompicModSourceId =
@@ -144,10 +174,12 @@ export type DompicModTargetId =
   | 'osc3.pitchSemis'
   | 'filter1.cutoff'
   | 'filter1.resonance'
+  | 'filter1.blend'
   | 'filter1.drive'
   | 'filter1.mix'
   | 'filter2.cutoff'
   | 'filter2.resonance'
+  | 'filter2.blend'
   | 'filter2.drive'
   | 'filter2.mix'
   | 'fx.distortionDrive'
@@ -396,7 +428,7 @@ export interface DompicWaveParams {
   rands: [DompicRandParams, DompicRandParams];
   mods: DompicModRoute[];
   fx: DompicFxParams;
-  voices: number; // 1..16
+  voices: number; // 1..32
   bendRange: number; // 1..24
   velTrack: number; // 0..1
   spread: number; // 0..1
@@ -833,10 +865,12 @@ export const MOD_TARGET_LABELS: Record<string, string> = {
   'osc3.pitchSemis': 'Osc 3 Pitch',
   'filter1.cutoff': 'Filter 1 Cutoff',
   'filter1.resonance': 'Filter 1 Res',
+  'filter1.blend': 'Filter 1 Blend',
   'filter1.drive': 'Filter 1 Drive',
   'filter1.mix': 'Filter 1 Mix',
   'filter2.cutoff': 'Filter 2 Cutoff',
   'filter2.resonance': 'Filter 2 Res',
+  'filter2.blend': 'Filter 2 Blend',
   'filter2.drive': 'Filter 2 Drive',
   'filter2.mix': 'Filter 2 Mix',
   'fx.distortionDrive': 'Distortion Drive',
@@ -975,6 +1009,7 @@ function createInitBaseParams(): DompicWaveParams {
         type: 'analog12',
         cutoffHz: 12000,
         resonance: 0.12,
+        blend: 0,
         drive: 0,
         mix: 1,
         keyTrack: 0,
@@ -988,6 +1023,7 @@ function createInitBaseParams(): DompicWaveParams {
         type: 'analog24',
         cutoffHz: 1800,
         resonance: 0.25,
+        blend: 0,
         drive: 0,
         mix: 1,
         keyTrack: 0,
@@ -1239,10 +1275,14 @@ export function normalizeDompicWaveParams(partial?: Partial<DompicWaveParams>): 
   }));
 
   const rawOscs = Array.isArray(partial.oscillators) && partial.oscillators.length >= 1 ? partial.oscillators : base.oscillators;
-  const normalizedOscs: DompicOscParams[] = rawOscs.map((o, idx) => ({
-    ...(base.oscillators[idx] ?? createDefaultOsc(idx)),
-    ...o,
-  }));
+  const normalizedOscs: DompicOscParams[] = rawOscs.map((o, idx) => {
+    const def = base.oscillators[idx] ?? createDefaultOsc(idx);
+    const merged = { ...def, ...o };
+    return {
+      ...merged,
+      unisonVoices: Math.max(1, Math.min(16, Math.round(Number.isFinite(merged.unisonVoices) ? merged.unisonVoices : def.unisonVoices))),
+    };
+  });
 
   const rawLfos = Array.isArray(partial.lfos) && partial.lfos.length >= 1 ? partial.lfos : base.lfos;
   const normalizedLfos: DompicLfoParams[] = rawLfos.map((l, idx) => {
@@ -1258,6 +1298,7 @@ export function normalizeDompicWaveParams(partial?: Partial<DompicWaveParams>): 
   return {
     ...base,
     ...partial,
+    voices: Math.max(1, Math.min(32, Math.round(Number.isFinite(partial.voices) ? Number(partial.voices) : base.voices))),
     macros: normalizedMacros,
     oscillators: normalizedOscs,
     subOsc: {
@@ -1268,10 +1309,20 @@ export function normalizeDompicWaveParams(partial?: Partial<DompicWaveParams>): 
       directOut: partial.subOsc?.directOut ?? true,
     },
     serialFilterRouting: Boolean(partial.serialFilterRouting),
-    filters: (partial.filters?.length === 2 ? partial.filters : base.filters).map((f, idx) => ({
-      ...base.filters[idx],
-      ...f,
-    })) as DompicWaveParams['filters'],
+    filters: (partial.filters?.length === 2 ? partial.filters : base.filters).map((f, idx) => {
+      const merged = {
+        ...base.filters[idx],
+        ...f,
+      };
+      const rawBlend =
+        typeof f.blend === 'number' && Number.isFinite(f.blend)
+          ? Math.max(0, Math.min(1, f.blend))
+          : getDefaultFilterBlend(merged.type);
+      return {
+        ...merged,
+        blend: rawBlend,
+      };
+    }) as DompicWaveParams['filters'],
     env1: normalizedEnvelopes[0],
     envelopes: normalizedEnvelopes,
     lfos: normalizedLfos,

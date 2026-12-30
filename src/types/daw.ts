@@ -107,6 +107,7 @@ export type PianoPresetId =
   | 'key-accordion'
   | 'key-harpsichord'
   | 'key-dark'
+  | 'key-clav'
   | 'organ-house'
   | 'organ-rock'
   | 'organ-classical'
@@ -163,6 +164,10 @@ export type PianoPresetId =
   | 'synth-sine'
   | 'synth-saw'
   | 'synth-triangle'
+  | 'synth-pwm'
+  | 'synth-juno'
+  | 'synth-keys'
+  | 'synth-sub'
   | 'lead-supersaw'
   | 'lead-hyper'
   | 'lead-sync'
@@ -173,6 +178,8 @@ export type PianoPresetId =
   | 'lead-whistle'
   | 'lead-trance'
   | 'lead-acid'
+  | 'lead-gfunk'
+  | 'lead-pluck'
   | 'arp-synthwave'
   | 'arp-trance'
   | 'arp-crystal'
@@ -194,7 +201,8 @@ export type PianoPresetId =
   | 'bass-upright'
   | 'bass-808'
   | 'bass-acid'
-  | 'bass-drive';
+  | 'bass-drive'
+  | 'bass-sub';
 
 export interface InstrumentPresetMeta {
   id: PianoPresetId;
@@ -211,6 +219,22 @@ export interface InstrumentCategoryMeta {
 
 export const INSTRUMENT_CATEGORIES: InstrumentCategoryMeta[] = [
   {
+    id: 'arps',
+    label: 'Arps',
+    items: [
+      { id: 'arp-synthwave', label: 'Synthwave Arp', category: 'arps', detail: 'Retro 80s pulsing octave analog motion' },
+      { id: 'arp-trance', label: 'Trance Gate Arp', category: 'arps', detail: 'Euphoric gated supersaw 16th-note pulse' },
+      { id: 'arp-crystal', label: 'Crystal Bell Arp', category: 'arps', detail: 'Sparkling ascending glassy FM chimes' },
+      { id: 'arp-dark', label: 'Dark Tension Arp', category: 'arps', detail: 'Moody minor pulsing thriller sequence' },
+      { id: 'arp-pluck', label: 'Future Pluck Arp', category: 'arps', detail: 'Tight bright bouncy chord arpeggio pulse' },
+      { id: 'arp-acid', label: 'Acid Pulse Arp', category: 'arps', detail: 'Rhythmic resonant squelch sequence arp' },
+      { id: 'arp-galactic', label: 'Galactic Harp Arp', category: 'arps', detail: 'Dreamy 16th-triplet cascading shimmer' },
+      { id: 'arp-cyber', label: 'Cyber Glitch Arp', category: 'arps', detail: 'Syncopated FM neuro stutter & pitch snap' },
+      { id: 'arp-kalimba', label: 'Tropical Bounce Arp', category: 'arps', detail: '3-3-2 Afrobeat warm woody mallet groove' },
+      { id: 'arp-choir', label: 'Cathedral Pulse Arp', category: 'arps', detail: 'Epic 8th-note singing formant swell' },
+    ],
+  },
+  {
     id: 'piano',
     label: 'Piano',
     items: [
@@ -222,6 +246,7 @@ export const INSTRUMENT_CATEGORIES: InstrumentCategoryMeta[] = [
       { id: 'key-accordion', label: 'Accordion', category: 'piano', detail: 'Bellows musette free-reed keyboard' },
       { id: 'key-harpsichord', label: 'Harpsichord', category: 'piano', detail: 'Quill-plucked baroque steel strings' },
       { id: 'key-dark', label: 'Dark Keys', category: 'piano', detail: 'Moody felt-damped analog keys' },
+      { id: 'key-clav', label: 'Funk Clavinet', category: 'piano', detail: 'Snappy 70s percussive clav with bite' },
     ],
   },
   {
@@ -344,12 +369,17 @@ export const INSTRUMENT_CATEGORIES: InstrumentCategoryMeta[] = [
       { id: 'synth-sine', label: 'Sine Wave', category: 'synths', detail: 'Pure smooth tone' },
       { id: 'synth-saw', label: 'Saw Wave', category: 'synths', detail: 'Rich bright harmonics' },
       { id: 'synth-triangle', label: 'Triangle Wave', category: 'synths', detail: 'Warm mellow wave' },
+      { id: 'synth-pwm', label: 'PWM Pulse', category: 'synths', detail: 'Animated sweeping pulse width chorus' },
+      { id: 'synth-juno', label: 'Analog Juno Poly', category: 'synths', detail: 'Lush 80s chorus poly-synth with sub' },
+      { id: 'synth-keys', label: 'Detuned Synth Keys', category: 'synths', detail: 'Punchy warm analog chord keys' },
+      { id: 'synth-sub', label: 'Sub Fifth Stack', category: 'synths', detail: 'Thick sine sub layered with warm fifth' },
     ],
   },
   {
     id: 'leads',
     label: 'Leads',
     items: [
+      { id: 'lead-gfunk', label: 'G-Funk Saw Lead', category: 'leads', detail: '90s West Coast whining sine-saw lead' },
       { id: 'lead-supersaw', label: 'Festival Supersaw', category: 'leads', detail: 'Massive wide 7-voice detuned EDM lead' },
       { id: 'lead-hyper', label: 'Hyperpop Saw Lead', category: 'leads', detail: 'Razor-bright clipped pitch-snap lead' },
       { id: 'lead-sync', label: 'Hard Sync Lead', category: 'leads', detail: 'Screaming resonant harmonic sweep lead' },
@@ -360,22 +390,7 @@ export const INSTRUMENT_CATEGORIES: InstrumentCategoryMeta[] = [
       { id: 'lead-whistle', label: 'Airy Whistle Lead', category: 'leads', detail: 'Pure breathy sine with expressive vibrato' },
       { id: 'lead-trance', label: 'Anthem Trance Lead', category: 'leads', detail: 'Bright euphoric octave & fifth shimmer' },
       { id: 'lead-acid', label: 'Squelch Acid Lead', category: 'leads', detail: 'Resonant biting 303-style melodic lead' },
-    ],
-  },
-  {
-    id: 'arps',
-    label: 'Arps',
-    items: [
-      { id: 'arp-synthwave', label: 'Synthwave Arp', category: 'arps', detail: 'Retro 80s pulsing octave analog motion' },
-      { id: 'arp-trance', label: 'Trance Gate Arp', category: 'arps', detail: 'Euphoric gated supersaw 16th-note pulse' },
-      { id: 'arp-crystal', label: 'Crystal Bell Arp', category: 'arps', detail: 'Sparkling ascending glassy FM chimes' },
-      { id: 'arp-dark', label: 'Dark Tension Arp', category: 'arps', detail: 'Moody minor pulsing thriller sequence' },
-      { id: 'arp-pluck', label: 'Future Pluck Arp', category: 'arps', detail: 'Tight bright bouncy chord arpeggio pulse' },
-      { id: 'arp-acid', label: 'Acid Pulse Arp', category: 'arps', detail: 'Rhythmic resonant squelch sequence arp' },
-      { id: 'arp-galactic', label: 'Galactic Harp Arp', category: 'arps', detail: 'Dreamy 16th-triplet cascading shimmer' },
-      { id: 'arp-cyber', label: 'Cyber Glitch Arp', category: 'arps', detail: 'Syncopated FM neuro stutter & pitch snap' },
-      { id: 'arp-kalimba', label: 'Tropical Bounce Arp', category: 'arps', detail: '3-3-2 Afrobeat warm woody mallet groove' },
-      { id: 'arp-choir', label: 'Cathedral Pulse Arp', category: 'arps', detail: 'Epic 8th-note singing formant swell' },
+      { id: 'lead-pluck', label: 'EDM Pluck Lead', category: 'leads', detail: 'Snappy bright festival melody pluck' },
     ],
   },
   {
@@ -394,6 +409,7 @@ export const INSTRUMENT_CATEGORIES: InstrumentCategoryMeta[] = [
     id: 'basses',
     label: 'Basses',
     items: [
+      { id: 'bass-sub', label: 'Clean Sub Bass', category: 'basses', detail: 'Solid mono sine sub with gentle warmth' },
       { id: 'bass-upright', label: 'Acoustic Finger Bass', category: 'basses', detail: 'Deep plucked wood & finger warmth' },
       { id: 'bass-reese', label: 'DompicReese', category: 'basses', detail: 'Thick detuned sub bass' },
       { id: 'bass-organ', label: 'Organ Bass', category: 'basses', detail: 'Classic house drawbar organ' },
@@ -409,7 +425,8 @@ export function getInstrumentMeta(id: string): InstrumentPresetMeta {
     const found = cat.items.find((item) => item.id === id);
     if (found) return found;
   }
-  return INSTRUMENT_CATEGORIES[0].items[0];
+  const pianoCat = INSTRUMENT_CATEGORIES.find((c) => c.id === 'piano');
+  return pianoCat?.items[0] ?? INSTRUMENT_CATEGORIES[0].items[0];
 }
 
 export function getTrackInstrumentDisplay(params: PianoParams): {
@@ -620,12 +637,26 @@ export interface PianoParams {
   brightness: number; // 0..1 filter openness
   reverb: number; // 0..1 wet send
   octave: number; // base display octave for keyboard (default 3 => C3..C5)
+  glide?: boolean; // monophonic pitch slide for supported synth/lead/bass presets
   arpControls?: ArpControls;
   publishedInstrumentId?: string;
   publishedName?: string;
   publishedCategory?: string;
   publishedAuthor?: string;
   dompicWaveParams?: DompicWaveParams;
+}
+
+export function isInstrumentGlideSupported(params: PianoParams): boolean {
+  if (params.dompicWaveParams) return false;
+  const preset = typeof params.preset === 'string' ? params.preset : '';
+  return (
+    preset.startsWith('lead-') ||
+    preset.startsWith('synth-') ||
+    preset.startsWith('bass-') ||
+    preset.startsWith('ebass-') ||
+    preset === 'pluck-future' ||
+    preset === 'pluck-fm'
+  );
 }
 
 export interface VstPreviewParams {
@@ -646,7 +677,7 @@ export interface Track {
   name: string;
   kind: TrackKind;
   color: string;
-  volume: number; // 0..1
+  volume: number; // linear gain: 0 (silent) .. TRACK_VOLUME_DEFAULT (0.8, 0 dB) .. TRACK_VOLUME_MAX (+8 dB)
   pan?: number; // -1 (Left) .. 0 (Center) .. +1 (Right)
   muted: boolean;
   solo: boolean;
@@ -731,6 +762,40 @@ export const TRACK_COLORS = [
   '#C4A24E', // Warm ochre
 ];
 
+export const TRACK_VOLUME_DEFAULT = 0.8;
+export const TRACK_VOLUME_MAX_DB = 8;
+export const TRACK_VOLUME_MAX = Number(
+  (TRACK_VOLUME_DEFAULT * Math.pow(10, TRACK_VOLUME_MAX_DB / 20)).toFixed(4)
+); // ~2.0095 (+8 dB above starting volume 0.8)
+export const TRACK_VOLUME_FADER_ZERO_POS = 0.72;
+const TRACK_VOLUME_CURVE_EXP =
+  Math.log(TRACK_VOLUME_DEFAULT / TRACK_VOLUME_MAX) / Math.log(TRACK_VOLUME_FADER_ZERO_POS);
+
+export function clampTrackVolume(gain: number): number {
+  if (!Number.isFinite(gain)) return TRACK_VOLUME_DEFAULT;
+  return Math.max(0, Math.min(TRACK_VOLUME_MAX, gain));
+}
+
+export function volumeGainToSlider(gain: number): number {
+  const g = clampTrackVolume(gain);
+  if (g <= 0) return 0;
+  return Math.max(0, Math.min(1, Math.pow(g / TRACK_VOLUME_MAX, 1 / TRACK_VOLUME_CURVE_EXP)));
+}
+
+export function sliderToVolumeGain(pos: number): number {
+  const p = Math.max(0, Math.min(1, Number.isFinite(pos) ? pos : TRACK_VOLUME_FADER_ZERO_POS));
+  if (p <= 0.0001) return 0;
+  return clampTrackVolume(TRACK_VOLUME_MAX * Math.pow(p, TRACK_VOLUME_CURVE_EXP));
+}
+
+export function formatTrackVolumeDb(gain: number): string {
+  const g = clampTrackVolume(gain);
+  if (g <= 0.0005) return '-∞ dB';
+  const db = 20 * Math.log10(g / TRACK_VOLUME_DEFAULT);
+  if (Math.abs(db) < 0.05) return '0.0 dB';
+  return `${db > 0 ? '+' : ''}${db.toFixed(1)} dB`;
+}
+
 export const DEFAULT_PIANO_PARAMS: PianoParams = {
   preset: 'grand',
   attack: 0.008,
@@ -738,6 +803,7 @@ export const DEFAULT_PIANO_PARAMS: PianoParams = {
   brightness: 0.48,
   reverb: 0.12,
   octave: 3,
+  glide: false,
 };
 
 export const DEFAULT_VST_PARAMS: VstPreviewParams = {

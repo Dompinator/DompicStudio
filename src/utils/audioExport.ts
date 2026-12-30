@@ -26,6 +26,7 @@ import {
   getTrackDompicWaveParams,
   getTrackFxParams,
   applyPianoShapeToDompicWaveParams,
+  clampTrackVolume,
   evaluateAudioFadeGain,
   normalizeMiniPluginParams,
 } from '../types/daw';
@@ -385,7 +386,7 @@ export async function exportProjectToAudioFile(
 
     // Track output gain + stereo panner for volume/pan automation and sidechain ducking
     const trackOutputGain = offline.createGain();
-    trackOutputGain.gain.setValueAtTime(Math.max(0, Math.min(1, track.volume)), 0);
+    trackOutputGain.gain.setValueAtTime(clampTrackVolume(track.volume), 0);
     const trackPanner = offline.createStereoPanner();
     trackPanner.pan.setValueAtTime(Math.max(-1, Math.min(1, track.pan ?? 0)), 0);
     trackOutputGain.connect(trackPanner);
@@ -467,7 +468,7 @@ export async function exportProjectToAudioFile(
             const src = offline.createBufferSource();
             src.buffer = decoded;
             const gain = offline.createGain();
-            gain.gain.value = Math.max(0, Math.min(1, track.volume));
+            gain.gain.value = clampTrackVolume(track.volume);
             const vstFxInput: AudioNode = sharedGroupBus
               ? trackOutputGain
               : new TrackFxBus(offline, trackOutputGain, trackFxParams, state.bpm).input;
@@ -555,7 +556,7 @@ export async function exportProjectToAudioFile(
             const gain = offline.createGain();
             gain.gain.value =
               Math.max(0, Math.min(1.5, pad.gain ?? 1)) *
-              Math.max(0, Math.min(1, track.volume)) *
+              clampTrackVolume(track.volume) *
               velNorm;
             src.connect(gain);
             gain.connect(trackFxBus.input);
@@ -837,13 +838,18 @@ export async function exportProjectToAudioFile(
         voice: ReturnType<typeof spawnInstrumentVoice>;
       }> = [];
       const pendingSlides: Array<{ pitch: number; startTime: number; durSec: number }> = [];
-      const isArpTrack = !shapedDw && track.pianoParams.preset.startsWith('arp-');
+      const isArpTrack =
+        !shapedDw &&
+        typeof track.pianoParams.preset === 'string' &&
+        track.pianoParams.preset.startsWith('arp-');
       const arpPendingNotes: Array<{ pitch: number; velocity: number; startTime: number; durationSec: number }> = [];
+      let prevInstPitch: number | undefined;
       for (const clip of track.clips) {
         const totalClipBeats = getClipTotalBeats(clip);
         const patternLen = Math.max(0.25, clip.lengthBeats);
+        const sortedNotes = [...clip.notes].sort((a, b) => a.startBeat - b.startBeat || a.pitch - b.pitch);
         for (let repOffset = 0; repOffset < totalClipBeats - 0.001; repOffset += patternLen) {
-          for (const note of clip.notes) {
+          for (const note of sortedNotes) {
             const noteEnd = note.startBeat + note.durationBeats;
             if (noteEnd <= 0.001 || note.startBeat >= patternLen - 0.001) continue;
             const clippedStart = Math.max(0, note.startBeat);
@@ -862,6 +868,8 @@ export async function exportProjectToAudioFile(
               arpPendingNotes.push({ pitch: note.pitch, velocity: note.velocity, startTime, durationSec: durSec });
               continue;
             }
+            const glideFrom = prevInstPitch;
+            prevInstPitch = note.pitch;
             const voice =
               shapedDw && dwBus
                 ? spawnDompicWaveVoice(
@@ -885,7 +893,9 @@ export async function exportProjectToAudioFile(
                     track.volume,
                     startTime,
                     durSec,
-                    state.bpm
+                    state.bpm,
+                    undefined,
+                    glideFrom
                   );
             spawnedVoices.push({ startTime, endTime: voice.endTime, voice });
           }
@@ -967,7 +977,7 @@ export async function exportProjectToAudioFile(
       const gain = offline.createGain();
       const fadeInSec = Math.max(0, Math.min(totalClipDurSec, (aClip.fadeInBeats ?? 0) * secPerBeat));
       const fadeOutSec = Math.max(0, Math.min(totalClipDurSec - fadeInSec, (aClip.fadeOutBeats ?? 0) * secPerBeat));
-      const baseGain = Math.max(0, Math.min(1, track.volume)) * clipGainLin;
+      const baseGain = clampTrackVolume(track.volume) * clipGainLin;
       if (fadeInSec > 0.005 || fadeOutSec > 0.005) {
         const steps = 64;
         const curve = new Float32Array(steps);

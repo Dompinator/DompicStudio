@@ -1516,11 +1516,12 @@ export default function App() {
 
   // Track CRUD
   const handleAddInstrumentTrack = useCallback((presetId?: PianoPresetId) => {
+    const safePresetId = typeof presetId === 'string' && presetId.length > 0 ? presetId : undefined;
     setState((prev) => {
-      const meta = presetId ? getInstrumentMeta(presetId) : null;
+      const meta = safePresetId ? getInstrumentMeta(safePresetId) : null;
       const baseName = meta ? meta.label : 'Piano';
       const count = meta
-        ? prev.tracks.filter((t) => t.kind === 'instrument' && t.pianoParams.preset === presetId).length + 1
+        ? prev.tracks.filter((t) => t.kind === 'instrument' && t.pianoParams.preset === safePresetId).length + 1
         : prev.tracks.filter((t) => t.kind === 'instrument').length + 1;
       const color = TRACK_COLORS[prev.tracks.length % TRACK_COLORS.length];
       const newTrack: Track = {
@@ -1533,7 +1534,7 @@ export default function App() {
         solo: false,
         pianoParams: {
           ...DEFAULT_PIANO_PARAMS,
-          ...(presetId ? { preset: presetId } : {}),
+          ...(safePresetId ? { preset: safePresetId } : {}),
         },
         vstParams: { ...DEFAULT_VST_PARAMS },
         clips: [],
@@ -4888,7 +4889,7 @@ export default function App() {
                   onCloseVstWindow={handleCloseVstWindow}
                   onReloadVst={handleReloadVst}
                   onPanicVst={handlePanicVst}
-                  onQuickAddInstrument={handleAddInstrumentTrack}
+                  onQuickAddInstrument={() => handleAddInstrumentTrack()}
                 />
               )
             ) : (

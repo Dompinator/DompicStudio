@@ -323,7 +323,11 @@ export const DompicDrumsDock: React.FC<DompicDrumsDockProps> = ({
 
         {/* Right: Master Drum Shaping Controls */}
         <div className="flex items-center gap-4 flex-wrap bg-[#111317] border border-[#2B303A] px-3 py-1.5 rounded-md">
-          <label className="flex items-center gap-2 text-[10.5px] text-[#8E96A4]">
+          <label
+            className="flex items-center gap-2 text-[10.5px] text-[#8E96A4]"
+            onDoubleClick={() => updateGlobal({ punch: 0.25 })}
+            title="Punch (Double-click to reset)"
+          >
             <span className="shrink-0 font-medium text-[#C5CBD6]">Punch</span>
             <input
               type="range"
@@ -332,6 +336,10 @@ export const DompicDrumsDock: React.FC<DompicDrumsDockProps> = ({
               step={0.01}
               value={params.punch}
               onChange={(e) => updateGlobal({ punch: Number(e.target.value) })}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                updateGlobal({ punch: 0.25 });
+              }}
               className="studio-slider w-16"
             />
             <span className="w-7 font-mono text-[10px] text-[#C5CBD6] tabular-nums text-right">
@@ -339,7 +347,11 @@ export const DompicDrumsDock: React.FC<DompicDrumsDockProps> = ({
             </span>
           </label>
 
-          <label className="flex items-center gap-2 text-[10.5px] text-[#8E96A4]">
+          <label
+            className="flex items-center gap-2 text-[10.5px] text-[#8E96A4]"
+            onDoubleClick={() => updateGlobal({ tone: 0.72 })}
+            title="Tone (Double-click to reset)"
+          >
             <span className="shrink-0 font-medium text-[#C5CBD6]">Tone</span>
             <input
               type="range"
@@ -348,6 +360,10 @@ export const DompicDrumsDock: React.FC<DompicDrumsDockProps> = ({
               step={0.01}
               value={params.tone}
               onChange={(e) => updateGlobal({ tone: Number(e.target.value) })}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                updateGlobal({ tone: 0.72 });
+              }}
               className="studio-slider w-16"
             />
             <span className="w-7 font-mono text-[10px] text-[#C5CBD6] tabular-nums text-right">
@@ -355,7 +371,11 @@ export const DompicDrumsDock: React.FC<DompicDrumsDockProps> = ({
             </span>
           </label>
 
-          <label className="flex items-center gap-2 text-[10.5px] text-[#8E96A4]">
+          <label
+            className="flex items-center gap-2 text-[10.5px] text-[#8E96A4]"
+            onDoubleClick={() => updateGlobal({ reverb: 0.12 })}
+            title="Room (Double-click to reset)"
+          >
             <span className="shrink-0 font-medium text-[#C5CBD6]">Room</span>
             <input
               type="range"
@@ -364,6 +384,10 @@ export const DompicDrumsDock: React.FC<DompicDrumsDockProps> = ({
               step={0.01}
               value={params.reverb}
               onChange={(e) => updateGlobal({ reverb: Number(e.target.value) })}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                updateGlobal({ reverb: 0.12 });
+              }}
               className="studio-slider w-16"
             />
             <span className="w-7 font-mono text-[10px] text-[#C5CBD6] tabular-nums text-right">
@@ -532,7 +556,13 @@ export const DompicDrumsDock: React.FC<DompicDrumsDockProps> = ({
             </div>
 
             <div className="space-y-2 pt-1">
-              <label className="flex items-center justify-between gap-2 text-[10.5px] text-[#8E96A4]">
+              <label
+                className="flex items-center justify-between gap-2 text-[10.5px] text-[#8E96A4]"
+                onDoubleClick={() =>
+                  updatePadSetting(selectedPadIndex, { gain: DEFAULT_DOMPIC_DRUMS_PAD_SETTING.gain })
+                }
+                title="Pad Level (Double-click to reset)"
+              >
                 <span className="w-11 shrink-0">Level</span>
                 <input
                   type="range"
@@ -543,6 +573,10 @@ export const DompicDrumsDock: React.FC<DompicDrumsDockProps> = ({
                   onChange={(e) =>
                     updatePadSetting(selectedPadIndex, { gain: Number(e.target.value) })
                   }
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    updatePadSetting(selectedPadIndex, { gain: DEFAULT_DOMPIC_DRUMS_PAD_SETTING.gain });
+                  }}
                   className="studio-slider flex-1"
                 />
                 <span className="w-9 text-right font-mono text-[10px] text-[#C5CBD6] tabular-nums">
@@ -550,7 +584,15 @@ export const DompicDrumsDock: React.FC<DompicDrumsDockProps> = ({
                 </span>
               </label>
 
-              <label className="flex items-center justify-between gap-2 text-[10.5px] text-[#8E96A4]">
+              <label
+                className="flex items-center justify-between gap-2 text-[10.5px] text-[#8E96A4]"
+                onDoubleClick={() =>
+                  updatePadSetting(selectedPadIndex, {
+                    tuneSemis: DEFAULT_DOMPIC_DRUMS_PAD_SETTING.tuneSemis,
+                  })
+                }
+                title="Pad Pitch (Double-click to reset)"
+              >
                 <span className="w-11 shrink-0">Pitch</span>
                 <input
                   type="range"
@@ -561,6 +603,12 @@ export const DompicDrumsDock: React.FC<DompicDrumsDockProps> = ({
                   onChange={(e) =>
                     updatePadSetting(selectedPadIndex, { tuneSemis: Number(e.target.value) })
                   }
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    updatePadSetting(selectedPadIndex, {
+                      tuneSemis: DEFAULT_DOMPIC_DRUMS_PAD_SETTING.tuneSemis,
+                    });
+                  }}
                   className="studio-slider flex-1"
                 />
                 <span className="w-9 text-right font-mono text-[10px] text-[#C5CBD6] tabular-nums">
@@ -571,7 +619,13 @@ export const DompicDrumsDock: React.FC<DompicDrumsDockProps> = ({
                 </span>
               </label>
 
-              <label className="flex items-center justify-between gap-2 text-[10.5px] text-[#8E96A4]">
+              <label
+                className="flex items-center justify-between gap-2 text-[10.5px] text-[#8E96A4]"
+                onDoubleClick={() =>
+                  updatePadSetting(selectedPadIndex, { pan: DEFAULT_DOMPIC_DRUMS_PAD_SETTING.pan })
+                }
+                title="Pad Pan (Double-click to reset)"
+              >
                 <span className="w-11 shrink-0">Pan</span>
                 <input
                   type="range"
@@ -582,6 +636,10 @@ export const DompicDrumsDock: React.FC<DompicDrumsDockProps> = ({
                   onChange={(e) =>
                     updatePadSetting(selectedPadIndex, { pan: Number(e.target.value) })
                   }
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    updatePadSetting(selectedPadIndex, { pan: DEFAULT_DOMPIC_DRUMS_PAD_SETTING.pan });
+                  }}
                   className="studio-slider flex-1"
                 />
                 <span className="w-9 text-right font-mono text-[10px] text-[#C5CBD6] tabular-nums">
@@ -593,7 +651,15 @@ export const DompicDrumsDock: React.FC<DompicDrumsDockProps> = ({
                 </span>
               </label>
 
-              <label className="flex items-center justify-between gap-2 text-[10.5px] text-[#8E96A4]">
+              <label
+                className="flex items-center justify-between gap-2 text-[10.5px] text-[#8E96A4]"
+                onDoubleClick={() =>
+                  updatePadSetting(selectedPadIndex, {
+                    decay: DEFAULT_DOMPIC_DRUMS_PAD_SETTING.decay,
+                  })
+                }
+                title="Pad Decay (Double-click to reset)"
+              >
                 <span className="w-11 shrink-0">Decay</span>
                 <input
                   type="range"
@@ -604,6 +670,12 @@ export const DompicDrumsDock: React.FC<DompicDrumsDockProps> = ({
                   onChange={(e) =>
                     updatePadSetting(selectedPadIndex, { decay: Number(e.target.value) })
                   }
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    updatePadSetting(selectedPadIndex, {
+                      decay: DEFAULT_DOMPIC_DRUMS_PAD_SETTING.decay,
+                    });
+                  }}
                   className="studio-slider flex-1"
                 />
                 <span className="w-9 text-right font-mono text-[10px] text-[#C5CBD6] tabular-nums">
