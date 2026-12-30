@@ -8,6 +8,7 @@ import {
   DompicModTargetId,
   DompicOscDest,
   DompicOscParams,
+  DompicUnisonStack,
   DompicWarpMode,
   evaluateOscSample,
   getOscWavetableLabel,
@@ -48,6 +49,14 @@ const WARP_OPTIONS: Array<{ id: DompicWarpMode; label: string }> = [
   { id: 'rmFromOsc3', label: 'RM C' },
   { id: 'bend', label: 'Bend' },
   { id: 'pwm', label: 'PWM' },
+];
+
+const UNISON_STACK_OPTIONS: Array<{ id: DompicUnisonStack; label: string; title: string }> = [
+  { id: 'normal', label: 'STD', title: 'Normal Unison' },
+  { id: 'fifth', label: '5TH', title: 'Fifth Stack (+7 st)' },
+  { id: 'octave', label: 'OCT', title: 'Octave Stack (±12 st)' },
+  { id: 'power', label: 'PWR', title: 'Power Stack (0/+7/±12 st)' },
+  { id: 'chord', label: 'CHD', title: 'Major Chord Stack (0/+4/+7/+12 st)' },
 ];
 
 async function decodeDroppedAudioToWave(file: File): Promise<number[]> {
@@ -667,7 +676,18 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
             className="border rounded px-1.5 py-0.5 flex items-center justify-between text-[10px] font-mono tabular-nums"
             style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
           >
-            <span className="text-[#F1F5F9]">{Math.round(osc.phase * 360)}°</span>
+            <span
+              onPointerDown={(e) =>
+                handleDragInt(e, Math.round(osc.phaseRand * 100), 0, 100, 2, (v) =>
+                  onChange({ phaseRand: Math.max(0, Math.min(1, v / 100)) })
+                )
+              }
+              onDoubleClick={() => onChange({ phaseRand: 1 })}
+              className="cursor-ns-resize text-[#F1F5F9]"
+              title="Phase Randomization (0–100%, drag up/down · Double-click to reset)"
+            >
+              R{Math.round(osc.phaseRand * 100)}%
+            </span>
             <span className="text-[#94A3B8]">{Math.round(osc.warpAmount * 100)}%</span>
           </div>
         </div>
@@ -718,6 +738,34 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
           />
         </div>
 
+        {/* Unison Blend (center vs sides balance) */}
+        <div className="flex items-center gap-1.5">
+          <span className="text-[7.5px] font-bold tracking-wider text-[#64748B] shrink-0 select-none">
+            BLD
+          </span>
+          <ModSlider
+            orientation="horizontal"
+            label="UNISON BLEND"
+            value={osc.unisonBlend ?? 0.75}
+            min={0}
+            max={1}
+            defaultValue={0.75}
+            disabled={osc.unisonVoices <= 1}
+            accentColor={osc.unisonVoices > 1 ? accent : '#475569'}
+            className="flex-1 h-2 rounded-full"
+            formatValue={(v) => `${Math.round(v * 100)}%`}
+            onChange={(v) => onChange({ unisonBlend: v })}
+            modTargetId={`${prefix}.unisonBlend` as DompicModTargetId}
+            activeMods={mods}
+            draggingModSource={draggingModSource}
+            onDropModSource={onDropModSource}
+            onRemoveMod={onRemoveMod}
+          />
+          <span className="text-[8px] font-mono tabular-nums text-[#94A3B8] w-6 text-right shrink-0 select-none">
+            {Math.round((osc.unisonBlend ?? 0.75) * 100)}%
+          </span>
+        </div>
+
         <div className="grid grid-cols-2 gap-1">
           <div
             className="h-5 border rounded flex items-center justify-between px-1 text-[9px] font-medium text-[#CBD5E1]"
@@ -741,17 +789,33 @@ export const OscillatorCard: React.FC<OscillatorCardProps> = ({
               <ChevronRight className="w-2.5 h-2.5" />
             </button>
           </div>
-          <div
-            onPointerDown={(e) =>
-              handleDragInt(e, osc.unisonVoices, 1, 16, 10, (v) => onChange({ unisonVoices: v }))
-            }
-            onDoubleClick={() => onChange({ unisonVoices: 1 })}
-            className="h-5 border rounded flex items-center justify-center text-[9px] font-mono text-[#94A3B8] cursor-ns-resize select-none hover:text-[#F1F5F9]"
-            style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderColor }}
-            title="Unison voices (1v..16v, drag up/down · Double-click to reset)"
-          >
-            {osc.unisonVoices > 1 ? `${osc.unisonVoices} Voices` : 'Mono'}
-          </div>
+          {(() => {
+            const curStack = UNISON_STACK_OPTIONS.find(
+              (s) => s.id === (osc.unisonStack ?? 'normal')
+            ) ?? UNISON_STACK_OPTIONS[0];
+            const cycleStack = () => {
+              const idx = UNISON_STACK_OPTIONS.findIndex((s) => s.id === curStack.id);
+              const next = UNISON_STACK_OPTIONS[(idx + 1) % UNISON_STACK_OPTIONS.length];
+              onChange({ unisonStack: next.id });
+            };
+            return (
+              <button
+                type="button"
+                onClick={cycleStack}
+                onDoubleClick={() => onChange({ unisonStack: 'normal' })}
+                className="h-5 border rounded flex items-center justify-center text-[9px] font-mono font-bold tracking-wider select-none hover:brightness-125 transition-colors"
+                style={{
+                  backgroundColor:
+                    curStack.id !== 'normal' ? `${accent}22` : theme.bgDeep,
+                  borderColor: curStack.id !== 'normal' ? accent : theme.borderColor,
+                  color: curStack.id !== 'normal' ? accent : '#94A3B8',
+                }}
+                title={`${curStack.title} · Click to cycle · Double-click for Normal`}
+              >
+                {curStack.label}
+              </button>
+            );
+          })()}
         </div>
       </div>
     </div>

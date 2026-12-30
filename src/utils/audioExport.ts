@@ -721,6 +721,7 @@ export async function exportProjectToAudioFile(
         voice: ReturnType<typeof spawnDompicWaveVoice>;
       }> = [];
       const pendingSlides: Array<{ pitch: number; startTime: number; durSec: number }> = [];
+      const pendingNotes: Array<{ pitch: number; velocity: number; startTime: number; durSec: number }> = [];
       for (const clip of track.clips) {
         const totalClipBeats = getClipTotalBeats(clip);
         const patternLen = Math.max(0.25, clip.lengthBeats);
@@ -740,20 +741,27 @@ export async function exportProjectToAudioFile(
               pendingSlides.push({ pitch: note.pitch, startTime, durSec });
               continue;
             }
-            const voice = spawnDompicWaveVoice(
-              offline,
-              fxBus.input,
-              dwParams,
-              state.bpm,
-              note.pitch,
-              note.velocity,
-              track.volume,
-              startTime,
-              durSec
-            );
-            spawnedVoices.push({ startTime, endTime: voice.endTime, voice });
+            pendingNotes.push({ pitch: note.pitch, velocity: note.velocity, startTime, durSec });
           }
         }
+      }
+      pendingNotes.sort((a, b) => a.startTime - b.startTime);
+      let lastDwPitch: number | undefined;
+      for (const n of pendingNotes) {
+        const voice = spawnDompicWaveVoice(
+          offline,
+          fxBus.input,
+          dwParams,
+          state.bpm,
+          n.pitch,
+          n.velocity,
+          track.volume,
+          n.startTime,
+          n.durSec,
+          dwParams.glide > 0.005 ? lastDwPitch : undefined
+        );
+        lastDwPitch = n.pitch;
+        spawnedVoices.push({ startTime: n.startTime, endTime: voice.endTime, voice });
       }
       for (const slide of pendingSlides.sort((a, b) => a.startTime - b.startTime)) {
         for (const v of spawnedVoices) {

@@ -57,6 +57,11 @@ class StudioAudioEngine {
   private activeVoices = new Map<string, ActiveVoice>();
   private pluginLastPitch = new Map<string, number>();
   private instrumentLastPitch = new Map<string, number>();
+  private dompicLastPitch = new Map<string, number>();
+  private dompicHeldNotes = new Map<
+    string,
+    { voiceKey: string; pitches: number[]; glideSec: number }
+  >();
   private arpLiveStates = new Map<
     string,
     { notes: Set<number>; voice: ActiveVoice | null; velocity: number; fxInput: AudioNode; params: PianoParams }
@@ -435,10 +440,10 @@ class StudioAudioEngine {
     }
     let bus = this.dompicBuses.get(track.id);
     if (!bus) {
-      bus = new DompicWaveFxBus(ctx, trackFxBus.input, params.fx, this.currentBpm, params.masterGain, params);
+      bus = new DompicWaveFxBus(ctx, trackFxBus.input, params.fx, this.currentBpm, params.masterGain, params, track.id);
       this.dompicBuses.set(track.id, bus);
     } else {
-      bus.update(params.fx, this.currentBpm, params.masterGain, false, params);
+      bus.update(params.fx, this.currentBpm, params.masterGain, false, params, track.id);
     }
     return bus;
   }
@@ -455,7 +460,7 @@ class StudioAudioEngine {
       const bus = this.dompicBuses.get(track.id);
       if (bus) {
         const shaped = applyPianoShapeToDompicWaveParams(track.pianoParams.dompicWaveParams, track.pianoParams);
-        bus.update(shaped.fx, this.currentBpm, shaped.masterGain, false, shaped);
+        bus.update(shaped.fx, this.currentBpm, shaped.masterGain, false, shaped, track.id);
       }
     } else {
       const staleBus = this.dompicBuses.get(track.id);
@@ -686,6 +691,31 @@ class StudioAudioEngine {
       const ctx = this.ensureContext();
       const bus = this.getOrUpdateDompicBus(track);
       const dwParams = getTrackDompicWaveParams(track);
+      const glideSec = dwParams.glide > 0.005 ? 0.008 + Math.pow(dwParams.glide, 1.4) * 0.55 : 0;
+      const prevPitch = this.dompicLastPitch.get(track.id);
+      this.dompicLastPitch.set(track.id, pitch);
+
+      const held = this.dompicHeldNotes.get(track.id);
+      if (dwParams.legato && held && held.pitches.length > 0) {
+        const existingVoice = this.activeVoices.get(held.voiceKey);
+        if (existingVoice?.glideToPitch) {
+          const now = ctx.currentTime;
+          existingVoice.glideToPitch(pitch, now, now + Math.max(0.008, glideSec));
+          if (!held.pitches.includes(pitch)) held.pitches.push(pitch);
+          held.glideSec = glideSec;
+          return;
+        }
+      }
+
+      if (dwParams.voices === 1 && held) {
+        const prevVoice = this.activeVoices.get(held.voiceKey);
+        if (prevVoice) {
+          prevVoice.stop(true);
+          this.activeVoices.delete(held.voiceKey);
+        }
+        this.dompicHeldNotes.delete(track.id);
+      }
+
       dompicModRuntime.recordNoteOn(track.id, pitch, velocity);
       const voice = spawnDompicWaveVoice(
         ctx,
@@ -694,9 +724,15 @@ class StudioAudioEngine {
         this.currentBpm,
         pitch,
         velocity,
-        1
+        1,
+        undefined,
+        undefined,
+        glideSec > 0 ? prevPitch : undefined
       );
       this.activeVoices.set(voiceKey, voice);
+      if (dwParams.legato || dwParams.voices === 1) {
+        this.dompicHeldNotes.set(track.id, { voiceKey, pitches: [pitch], glideSec });
+      }
       return;
     }
 
@@ -821,6 +857,31 @@ class StudioAudioEngine {
       return;
     }
 
+    if (track.kind === 'dompicwave') {
+      const held = this.dompicHeldNotes.get(track.id);
+      if (held) {
+        const idx = held.pitches.lastIndexOf(pitch);
+        if (idx !== -1) held.pitches.splice(idx, 1);
+        if (held.pitches.length > 0 && this.ctx) {
+          const existingVoice = this.activeVoices.get(held.voiceKey);
+          if (existingVoice?.glideToPitch) {
+            const backPitch = held.pitches[held.pitches.length - 1];
+            const now = this.ctx.currentTime;
+            existingVoice.glideToPitch(backPitch, now, now + Math.max(0.008, held.glideSec));
+            return;
+          }
+        }
+        const heldVoice = this.activeVoices.get(held.voiceKey);
+        if (heldVoice) {
+          heldVoice.stop(false);
+          this.activeVoices.delete(held.voiceKey);
+        }
+        this.dompicHeldNotes.delete(track.id);
+        dompicModRuntime.recordNoteOff(track.id, pitch);
+        return;
+      }
+    }
+
     const voiceKey = `${track.id}:${pitch}`;
     const voice = this.activeVoices.get(voiceKey);
     if (voice) {
@@ -919,6 +980,8 @@ class StudioAudioEngine {
       const bus = this.getOrUpdateDompicBus(track);
       const dwParams = getTrackDompicWaveParams(track);
       const delayMs = Math.max(0, (safeStart - ctx.currentTime) * 1000);
+      const prevPitch = this.dompicLastPitch.get(track.id);
+      this.dompicLastPitch.set(track.id, pitch);
       dompicModRuntime.recordNoteOn(track.id, pitch, velocity, delayMs, safeDur * 1000);
       const voice = spawnDompicWaveVoice(
         ctx,
@@ -929,7 +992,8 @@ class StudioAudioEngine {
         velocity,
         1,
         safeStart,
-        safeDur
+        safeDur,
+        dwParams.glide > 0.005 ? prevPitch : undefined
       );
       this.trackScheduledVoice(voice, track.id, safeStart);
       return;

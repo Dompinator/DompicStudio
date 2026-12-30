@@ -10,6 +10,8 @@ export type DompicWarpMode =
   | 'rmFromOsc2'
   | 'rmFromOsc3';
 
+export type DompicUnisonStack = 'normal' | 'fifth' | 'octave' | 'power' | 'chord';
+
 export interface DompicOscParams {
   enabled: boolean;
   wavetableId: string; // 'basic' | 'init' | 'whiteNoise' | 'pinkNoise' | 'vowel' | 'monster' | 'metallic' | 'harmonic' | 'spectral' | 'audioSample' | 'custom' | custom file id
@@ -30,6 +32,8 @@ export interface DompicOscParams {
   wtPos: number; // 0..1
   unisonVoices: number; // 1..16
   unisonDetune: number; // 0..1 (0%..100% -> 0..50 cents spread)
+  unisonBlend?: number; // 0..1 (0% = center only, 100% = equal unison voices)
+  unisonStack?: DompicUnisonStack;
   phase: number; // 0..1 (0..360 deg)
   phaseRand: number; // 0..1 (0..100%)
   warpMode: DompicWarpMode;
@@ -158,18 +162,21 @@ export type DompicModTargetId =
   | 'osc1.level'
   | 'osc1.pan'
   | 'osc1.unisonDetune'
+  | 'osc1.unisonBlend'
   | 'osc1.warpAmount'
   | 'osc1.pitchSemis'
   | 'osc2.wtPos'
   | 'osc2.level'
   | 'osc2.pan'
   | 'osc2.unisonDetune'
+  | 'osc2.unisonBlend'
   | 'osc2.warpAmount'
   | 'osc2.pitchSemis'
   | 'osc3.wtPos'
   | 'osc3.level'
   | 'osc3.pan'
   | 'osc3.unisonDetune'
+  | 'osc3.unisonBlend'
   | 'osc3.warpAmount'
   | 'osc3.pitchSemis'
   | 'filter1.cutoff'
@@ -849,18 +856,21 @@ export const MOD_TARGET_LABELS: Record<string, string> = {
   'osc1.level': 'Osc 1 Level',
   'osc1.pan': 'Osc 1 Pan',
   'osc1.unisonDetune': 'Osc 1 Detune',
+  'osc1.unisonBlend': 'Osc 1 Blend',
   'osc1.warpAmount': 'Osc 1 Warp',
   'osc1.pitchSemis': 'Osc 1 Pitch',
   'osc2.wtPos': 'Osc 2 Wavetable',
   'osc2.level': 'Osc 2 Level',
   'osc2.pan': 'Osc 2 Pan',
   'osc2.unisonDetune': 'Osc 2 Detune',
+  'osc2.unisonBlend': 'Osc 2 Blend',
   'osc2.warpAmount': 'Osc 2 Warp',
   'osc2.pitchSemis': 'Osc 2 Pitch',
   'osc3.wtPos': 'Osc 3 Wavetable',
   'osc3.level': 'Osc 3 Level',
   'osc3.pan': 'Osc 3 Pan',
   'osc3.unisonDetune': 'Osc 3 Detune',
+  'osc3.unisonBlend': 'Osc 3 Blend',
   'osc3.warpAmount': 'Osc 3 Warp',
   'osc3.pitchSemis': 'Osc 3 Pitch',
   'filter1.cutoff': 'Filter 1 Cutoff',
@@ -906,6 +916,8 @@ export function createDefaultOsc(index: number): DompicOscParams {
     wtPos: index === 2 ? 0.75 : 0.5,
     unisonVoices: 1,
     unisonDetune: index === 0 ? 0 : 0.08,
+    unisonBlend: 0.75,
+    unisonStack: 'normal',
     phase: 0.5,
     phaseRand: 1,
     warpMode: 'none',
@@ -1278,9 +1290,18 @@ export function normalizeDompicWaveParams(partial?: Partial<DompicWaveParams>): 
   const normalizedOscs: DompicOscParams[] = rawOscs.map((o, idx) => {
     const def = base.oscillators[idx] ?? createDefaultOsc(idx);
     const merged = { ...def, ...o };
+    const stack =
+      merged.unisonStack === 'fifth' ||
+      merged.unisonStack === 'octave' ||
+      merged.unisonStack === 'power' ||
+      merged.unisonStack === 'chord'
+        ? merged.unisonStack
+        : 'normal';
     return {
       ...merged,
       unisonVoices: Math.max(1, Math.min(16, Math.round(Number.isFinite(merged.unisonVoices) ? merged.unisonVoices : def.unisonVoices))),
+      unisonBlend: Math.max(0, Math.min(1, Number.isFinite(merged.unisonBlend) ? Number(merged.unisonBlend) : 0.75)),
+      unisonStack: stack,
     };
   });
 

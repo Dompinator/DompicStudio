@@ -1742,6 +1742,7 @@ export const DompicWaveModal: React.FC<DompicWaveModalProps> = ({
                         `osc${i + 1}.level`,
                         `osc${i + 1}.pan`,
                         `osc${i + 1}.unisonDetune`,
+                        `osc${i + 1}.unisonBlend`,
                         `osc${i + 1}.warpAmount`,
                         `osc${i + 1}.pitchSemis`,
                       ]),

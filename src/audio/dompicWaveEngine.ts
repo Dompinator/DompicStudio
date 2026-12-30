@@ -9,6 +9,7 @@ import {
   DompicModTargetId,
   DompicOscParams,
   DompicRandParams,
+  DompicUnisonStack,
   DompicWaveParams,
   applyWarpToPhase,
   computeFilterBlendWeights,
@@ -22,7 +23,7 @@ import {
   tempoToSeconds,
 } from '../types/dompicWave';
 import { getCachedAudioBufferForContext } from './audioStore';
-import { evaluateRandAtPhase } from './dompicModRuntime';
+import { dompicModRuntime, evaluateRandAtPhase } from './dompicModRuntime';
 import {
   DownsamplerHandle,
   createDownsamplerStage,
@@ -115,7 +116,8 @@ function getOscPeriodicWave(
   ctx: BaseAudioContext,
   osc: DompicOscParams,
   effWt: number,
-  effWarpAmt: number
+  effWarpAmt: number,
+  phaseOverride?: number
 ): PeriodicWave {
   const wtBucket = Math.round(Math.max(0, Math.min(1, effWt)) * 48);
   const effectiveWarp =
@@ -126,7 +128,8 @@ function getOscPeriodicWave(
       ? 'none'
       : osc.warpMode;
   const warpBucket = effectiveWarp === 'none' ? 0 : Math.round(Math.max(0, Math.min(1, effWarpAmt)) * 32);
-  const phaseBucket = Math.round(osc.phase * 16);
+  const effPhase = phaseOverride !== undefined ? ((phaseOverride % 1) + 1) % 1 : osc.phase;
+  const phaseBucket = Math.round(effPhase * 16) % 16;
   const customSig =
     osc.customWave && osc.customWave.length >= 16
       ? `c:${osc.customWave.length}:${osc.customWave.slice(0, 16).map((v) => Math.round(v * 50)).join(',')}`
@@ -147,7 +150,7 @@ function getOscPeriodicWave(
   const normWarp = warpBucket / 32;
 
   for (let i = 0; i < nLen; i++) {
-    const rawPhase = i / nLen + (osc.phase - 0.5);
+    const rawPhase = i / nLen + (effPhase - 0.5);
     const p = applyWarpToPhase(rawPhase, effectiveWarp, normWarp);
     if (osc.customWave && osc.customWave.length >= 16) {
       samples[i] = evaluateCustomWaveSample(osc.customWave, p);
@@ -157,12 +160,64 @@ function getOscPeriodicWave(
   }
 
   const wave = buildPeriodicFromTimeSamples(ctx, samples);
-  if (cache.size > 128) {
+  if (cache.size > 256) {
     const firstKey = cache.keys().next().value;
     if (firstKey !== undefined) cache.delete(firstKey);
   }
   cache.set(key, wave);
   return wave;
+}
+
+function getUnisonStackSemis(
+  stack: DompicUnisonStack,
+  voiceIdx: number,
+  voicesCount: number
+): number {
+  if (voicesCount <= 1 || stack === 'normal') return 0;
+  // Keep exact center voice of odd stacks anchored on the fundamental
+  if (voicesCount % 2 === 1 && voiceIdx === Math.floor(voicesCount / 2)) return 0;
+  if (stack === 'fifth') return voiceIdx % 2 === 0 ? 0 : 7;
+  if (stack === 'octave') return [0, 12, -12][voiceIdx % 3];
+  if (stack === 'power') return [0, 7, 12, -12][voiceIdx % 4];
+  return [0, 4, 7, 12][voiceIdx % 4];
+}
+
+function computeUnisonVoiceGains(
+  voicesCount: number,
+  blend: number
+): { gains: number[]; isSide: boolean[] } {
+  if (voicesCount <= 1) return { gains: [1], isSide: [false] };
+  const centerIdx = (voicesCount - 1) / 2;
+  const b = Math.max(0, Math.min(1, blend));
+  const raw: number[] = [];
+  const isSide: boolean[] = [];
+  let sumSq = 0;
+
+  for (let v = 0; v < voicesCount; v++) {
+    const isCenter = Math.abs(v - centerIdx) <= 0.51;
+    const w = isCenter ? 1.0 : b;
+    raw.push(w);
+    isSide.push(!isCenter);
+    sumSq += w * w;
+  }
+  const norm = Math.max(1, Math.sqrt(sumSq));
+  return {
+    gains: raw.map((w) => w / norm),
+    isSide,
+  };
+}
+
+function hasDynamicFxMods(params?: DompicWaveParams): boolean {
+  if (!params) return false;
+  return params.mods.some(
+    (m) =>
+      Math.abs(m.amount) >= 0.002 &&
+      (m.target.startsWith('fx.') || m.target === 'master.gain') &&
+      (m.source.startsWith('lfo') ||
+        m.source.startsWith('env') ||
+        m.source.startsWith('rand') ||
+        m.source === 'velocity')
+  );
 }
 
 function getDriveCurve(amount: number): Float32Array<ArrayBuffer> {
@@ -366,6 +421,12 @@ export class DompicWaveFxBus {
 
   private lastIrSig = '';
   private lastChainSig = '';
+  private trackId?: string;
+  private latestFx?: DompicFxParams;
+  private latestBpm = 120;
+  private latestMaster = 0.8;
+  private latestParams?: DompicWaveParams;
+  private fxModTimer: number | null = null;
 
   constructor(
     ctx: BaseAudioContext,
@@ -373,9 +434,11 @@ export class DompicWaveFxBus {
     fx: DompicFxParams,
     bpm: number,
     masterLevel = 0.8,
-    fullParams?: DompicWaveParams
+    fullParams?: DompicWaveParams,
+    trackId?: string
   ) {
     this.ctx = ctx;
+    this.trackId = trackId;
     this.input = ctx.createGain();
     this.input.gain.value = 1;
 
@@ -708,13 +771,107 @@ export class DompicWaveFxBus {
     prev.connect(this.masterGain);
   }
 
+  private syncFxModLoop(): void {
+    const shouldRun =
+      typeof window !== 'undefined' &&
+      !(typeof OfflineAudioContext !== 'undefined' && this.ctx instanceof OfflineAudioContext) &&
+      Boolean(this.trackId) &&
+      hasDynamicFxMods(this.latestParams);
+
+    if (!shouldRun) {
+      if (this.fxModTimer !== null) {
+        window.clearInterval(this.fxModTimer);
+        this.fxModTimer = null;
+      }
+      return;
+    }
+
+    if (this.fxModTimer !== null) return;
+    this.fxModTimer = window.setInterval(() => {
+      if (document.hidden || !this.latestFx || !this.latestParams || !this.trackId) return;
+      this.applyDynamicFxModTick();
+    }, 30);
+  }
+
+  private applyDynamicFxModTick(): void {
+    const fx = this.latestFx;
+    const params = this.latestParams;
+    const trackId = this.trackId;
+    if (!fx || !params || !trackId) return;
+
+    const now = this.ctx.currentTime;
+    const setSmooth = (param: AudioParam, val: number) => {
+      param.setTargetAtTime(val, now, 0.016);
+    };
+    const chain = Array.isArray(fx.chain) ? fx.chain : [];
+    const inChain = (id: DompicFxId) => chain.includes(id);
+    const modDelta = (target: DompicModTargetId) =>
+      dompicModRuntime.computeTargetModDelta(target, params, trackId, this.latestBpm);
+
+    if (inChain('distortion') && fx.distortion.enabled) {
+      const effDrive = Math.max(0, Math.min(1, fx.distortion.drive + modDelta('fx.distortionDrive')));
+      const effMix = Math.max(0, Math.min(1, fx.distortion.mix + modDelta('fx.distortionMix')));
+      const bitCrush = Math.max(0, Math.min(1, fx.distortion.bitCrush ?? 0));
+      const distSig = `${fx.distortion.mode}:${Math.round(effDrive * 40)}:${Math.round(bitCrush * 40)}`;
+      if (distSig !== this.lastDistSig) {
+        this.lastDistSig = distSig;
+        this.distShaper.curve = getDistortionCurve(fx.distortion.mode, effDrive, bitCrush);
+      }
+      setSmooth(this.distDry.gain, 1 - effMix);
+      setSmooth(this.distWet.gain, effMix * 0.85);
+    }
+
+    if (inChain('chorus') && fx.chorus.enabled) {
+      const effMix = Math.max(0, Math.min(1, fx.chorus.mix + modDelta('fx.chorusMix')));
+      setSmooth(this.chorusDry.gain, 1 - effMix * 0.45);
+      setSmooth(this.chorusWet.gain, effMix * 0.85);
+    }
+
+    if (inChain('phaser') && fx.phaser.enabled) {
+      const effMix = Math.max(0, Math.min(1, fx.phaser.mix + modDelta('fx.phaserMix')));
+      const effRate = Math.max(0.05, Math.min(8, fx.phaser.rateHz + modDelta('fx.phaserRate') * 4));
+      setSmooth(this.phaserLfo.frequency, effRate);
+      setSmooth(this.phaserDry.gain, 1 - effMix * 0.4);
+      setSmooth(this.phaserWet.gain, effMix * 0.82);
+    }
+
+    const hyperCfg = fx.hyper ?? { enabled: true, rateHz: 1.2, detune: 0.35, size: 0.28, width: 0.72, mix: 0.45 };
+    if (inChain('hyper') && hyperCfg.enabled) {
+      const effMix = Math.max(0, Math.min(1, hyperCfg.mix + modDelta('fx.hyperMix')));
+      setSmooth(this.hyperDry.gain, 1 - effMix * 0.42);
+      setSmooth(this.hyperWet.gain, effMix * 0.82);
+    }
+
+    if (inChain('delay') && fx.delay.enabled) {
+      const dMix = Math.max(0, Math.min(1, fx.delay.mix + modDelta('fx.delayMix')));
+      setSmooth(this.delayDry.gain, 1 - dMix * 0.35);
+      setSmooth(this.delayWet.gain, dMix);
+    }
+
+    if (inChain('reverb') && fx.reverb.enabled) {
+      const rMix = Math.max(0, Math.min(1, fx.reverb.mix + modDelta('fx.reverbMix')));
+      setSmooth(this.revDry.gain, 1 - rMix * 0.32);
+      setSmooth(this.revWet.gain, rMix * 0.9);
+    }
+
+    const effMaster = Math.max(0, Math.min(1.2, this.latestMaster + modDelta('master.gain') * 0.75));
+    setSmooth(this.masterGain.gain, effMaster);
+  }
+
   update(
     fx: DompicFxParams,
     bpm: number,
     masterLevel: number,
     immediate = false,
-    fullParams?: DompicWaveParams
+    fullParams?: DompicWaveParams,
+    trackId?: string
   ): void {
+    if (trackId) this.trackId = trackId;
+    this.latestFx = fx;
+    this.latestBpm = bpm;
+    this.latestMaster = masterLevel;
+    this.latestParams = fullParams;
+
     const now = this.ctx.currentTime;
     const setVal = (param: AudioParam, val: number) => {
       if (immediate) {
@@ -730,8 +887,12 @@ export class DompicWaveFxBus {
 
     const macroFxMod = (target: DompicModTargetId): number => {
       if (!fullParams) return 0;
+      if (this.trackId && hasDynamicFxMods(fullParams)) {
+        return dompicModRuntime.computeTargetModDelta(target, fullParams, this.trackId, bpm);
+      }
       return computeScalarMod(fullParams, target);
     };
+    this.syncFxModLoop();
 
     // 1. 6-Band EQ
     const eqOn = inChain('eq') && fx.eq.enabled;
@@ -960,6 +1121,10 @@ export class DompicWaveFxBus {
   }
 
   disconnect(): void {
+    if (this.fxModTimer !== null) {
+      window.clearInterval(this.fxModTimer);
+      this.fxModTimer = null;
+    }
     try {
       this.chorusLfo.stop();
       this.phaserLfo.stop();
@@ -1309,9 +1474,11 @@ export function spawnDompicWaveVoice(
   velocity: number,
   trackVolume: number,
   scheduledStart?: number,
-  scheduledDuration?: number
+  scheduledDuration?: number,
+  glideFromPitch?: number
 ): ActiveDompicVoice {
   const startTime = scheduledStart ?? ctx.currentTime;
+  const glideSec = params.glide > 0.005 ? 0.008 + Math.pow(params.glide, 1.4) * 0.55 : 0;
   const hasEnabledOsc =
     params.oscillators.some((o) => o.enabled && o.level > 0.001) ||
     Boolean(params.subOsc?.enabled && params.subOsc.level > 0.001);
@@ -1387,6 +1554,8 @@ export function spawnDompicWaveVoice(
   const glideEntries: Array<{ param: AudioParam; baseDetune: number }> = [];
 
   const oscDetuneParams: AudioParam[][] = params.oscillators.map(() => []);
+  const oscDetuneEntries: Array<Array<{ param: AudioParam; spread: number }>> = params.oscillators.map(() => []);
+  const oscSideGainParams: AudioParam[][] = params.oscillators.map(() => []);
   const oscGainParams: AudioParam[][] = params.oscillators.map(() => []);
   const oscPanParams: AudioParam[][] = params.oscillators.map(() => []);
   const oscFmParams: AudioParam[][] = params.oscillators.map(() => []);
@@ -1423,6 +1592,7 @@ export function spawnDompicWaveVoice(
     const panMod = computeScalarMod(params, `${prefix}.pan` as DompicModTargetId, velNorm);
     const wtMod = computeScalarMod(params, `${prefix}.wtPos` as DompicModTargetId, velNorm);
     const detuneMod = computeScalarMod(params, `${prefix}.unisonDetune` as DompicModTargetId, velNorm);
+    const blendMod = computeScalarMod(params, `${prefix}.unisonBlend` as DompicModTargetId, velNorm);
     const warpMod = computeScalarMod(params, `${prefix}.warpAmount` as DompicModTargetId, velNorm);
     const pitchMod = computeScalarMod(params, `${prefix}.pitchSemis` as DompicModTargetId, velNorm);
 
@@ -1432,13 +1602,15 @@ export function spawnDompicWaveVoice(
     const effPan = Math.max(-1, Math.min(1, oscCfg.pan + panMod));
     const effWt = Math.max(0, Math.min(1, oscCfg.wtPos + wtMod));
     const effDetune = Math.max(0, Math.min(1, oscCfg.unisonDetune + detuneMod));
+    const effBlend = Math.max(0, Math.min(1, (oscCfg.unisonBlend ?? 0.75) + blendMod));
+    const stackMode: DompicUnisonStack = oscCfg.unisonStack ?? 'normal';
     const effWarp = Math.max(0, Math.min(1, oscCfg.warpAmount + warpMod));
     const effSemis = oscCfg.pitchSemis + pitchMod * 12;
     const voicesCount = Math.max(1, Math.min(16, Math.round(oscCfg.unisonVoices)));
+    const { gains: unisonGains, isSide: unisonIsSide } = computeUnisonVoiceGains(voicesCount, effBlend);
 
     const oscBus = ctx.createGain();
-    const voiceGainVal = effLevel / Math.sqrt(voicesCount);
-    oscBus.gain.value = voiceGainVal;
+    oscBus.gain.value = effLevel;
     nodesToCleanup.push(oscBus);
     oscGainParams[oscIdx].push(oscBus.gain);
 
@@ -1483,14 +1655,16 @@ export function spawnDompicWaveVoice(
 
       for (let v = 0; v < voicesCount; v++) {
         const normIdx = voicesCount === 1 ? 0 : (v / (voicesCount - 1)) * 2 - 1;
+        const stackCents = getUnisonStackSemis(stackMode, v, voicesCount) * 100;
         const src = ctx.createBufferSource();
         src.buffer = sampleBuf;
         if (oscCfg.sampleLoop) {
           src.loop = true;
         }
-        const voiceBaseDetune = sampleBaseCents + normIdx * maxSpreadCents;
+        const voiceBaseDetune = sampleBaseCents + stackCents + normIdx * maxSpreadCents;
         src.detune.setValueAtTime(voiceBaseDetune, startTime);
         oscDetuneParams[oscIdx].push(src.detune);
+        oscDetuneEntries[oscIdx].push({ param: src.detune, spread: normIdx });
         glideEntries.push({ param: src.detune, baseDetune: voiceBaseDetune });
 
         const panner = ctx.createStereoPanner();
@@ -1498,12 +1672,17 @@ export function spawnDompicWaveVoice(
         panner.pan.setValueAtTime(Math.max(-1, Math.min(1, effPan + spreadPan)), startTime);
         oscPanParams[oscIdx].push(panner.pan);
 
-        src.connect(panner);
+        const vGain = ctx.createGain();
+        vGain.gain.value = unisonGains[v];
+        if (unisonIsSide[v]) oscSideGainParams[oscIdx].push(vGain.gain);
+
+        src.connect(vGain);
+        vGain.connect(panner);
         panner.connect(oscBus);
         src.start(startTime);
 
         bufStoppers.push(src);
-        nodesToCleanup.push(src, panner);
+        nodesToCleanup.push(src, vGain, panner);
       }
       return;
     }
@@ -1588,14 +1767,23 @@ export function spawnDompicWaveVoice(
 
     const oscDest = rmGain ?? oscBus;
 
+    const usePhaseRand = oscCfg.phaseRand > 0.001;
     for (let v = 0; v < voicesCount; v++) {
       const normIdx = voicesCount === 1 ? 0 : (v / (voicesCount - 1)) * 2 - 1;
+      const stackCents = getUnisonStackSemis(stackMode, v, voicesCount) * 100;
       const osc = ctx.createOscillator();
-      osc.setPeriodicWave(wave);
+      if (usePhaseRand && (voicesCount > 1 || oscCfg.phaseRand > 0.01)) {
+        const randOffset = (Math.random() - 0.5) * oscCfg.phaseRand;
+        const voicePhase = ((oscCfg.phase + randOffset) % 1 + 1) % 1;
+        osc.setPeriodicWave(getOscPeriodicWave(ctx, oscCfg, effWt, effWarp, voicePhase));
+      } else {
+        osc.setPeriodicWave(wave);
+      }
       osc.frequency.setValueAtTime(freq, startTime);
-      const baseDetune = normIdx * maxSpreadCents;
+      const baseDetune = stackCents + normIdx * maxSpreadCents;
       osc.detune.setValueAtTime(baseDetune, startTime);
       oscDetuneParams[oscIdx].push(osc.detune);
+      oscDetuneEntries[oscIdx].push({ param: osc.detune, spread: normIdx });
       glideEntries.push({ param: osc.detune, baseDetune });
       if (fmGain) {
         fmGain.connect(osc.frequency);
@@ -1606,14 +1794,32 @@ export function spawnDompicWaveVoice(
       panner.pan.setValueAtTime(Math.max(-1, Math.min(1, effPan + spreadPan)), startTime);
       oscPanParams[oscIdx].push(panner.pan);
 
-      osc.connect(panner);
+      const vGain = ctx.createGain();
+      vGain.gain.value = unisonGains[v];
+      if (unisonIsSide[v]) oscSideGainParams[oscIdx].push(vGain.gain);
+
+      osc.connect(vGain);
+      vGain.connect(panner);
       panner.connect(oscDest);
       osc.start(startTime);
 
       oscStoppers.push(osc);
-      nodesToCleanup.push(osc, panner);
+      nodesToCleanup.push(osc, vGain, panner);
     }
   });
+
+  // Apply initial Glide ramp if a previous note pitch was supplied
+  if (glideFromPitch !== undefined && glideFromPitch !== pitch && glideSec > 0) {
+    const fromOffsetCents = (glideFromPitch - pitch) * 100;
+    for (const entry of glideEntries) {
+      try {
+        entry.param.setValueAtTime(entry.baseDetune + fromOffsetCents, startTime);
+        entry.param.linearRampToValueAtTime(entry.baseDetune, startTime + glideSec);
+      } catch {
+        // Ignore AudioParam edge cases
+      }
+    }
+  }
 
   // Apply ENV 1-3, LFO 1-4, and RAND 1-2 AudioParam modulations
   const lfoSourcesNeeded = new Map<DompicModSourceId, AudioBufferSourceNode>();
@@ -1707,6 +1913,56 @@ export function spawnDompicWaveVoice(
           if (eHold > 0.001) p.setValueAtTime(peakCents, tH);
           p.linearRampToValueAtTime(susCents, tD);
         }
+      } else if (oscMatch && oscMatch[2] === 'unisonDetune') {
+        const idx = Number(oscMatch[1]) - 1;
+        const entries = oscDetuneEntries[idx] ?? [];
+        if (entries.some((e) => Math.abs(e.spread) > 0.001)) {
+          const detuneEnv = ctx.createConstantSource();
+          detuneEnv.offset.setValueAtTime(0, startTime);
+          if (eDel > 0.001) detuneEnv.offset.setValueAtTime(0, tA);
+          detuneEnv.offset.linearRampToValueAtTime(mod.amount * 48, tP);
+          if (eHold > 0.001) detuneEnv.offset.setValueAtTime(mod.amount * 48, tH);
+          detuneEnv.offset.linearRampToValueAtTime(mod.amount * 48 * eSus, tD);
+          if (scheduledDuration !== undefined) {
+            const offT = Math.max(tP + 0.01, startTime + scheduledDuration);
+            detuneEnv.offset.setValueAtTime(mod.amount * 48 * eSus, offT);
+            detuneEnv.offset.linearRampToValueAtTime(0, offT + eRel);
+          } else {
+            envModNotesRelease.push(() => {
+              const nNow = ctx.currentTime;
+              try {
+                detuneEnv.offset.cancelScheduledValues(nNow);
+                detuneEnv.offset.setValueAtTime(detuneEnv.offset.value, nNow);
+                detuneEnv.offset.linearRampToValueAtTime(0, nNow + eRel);
+              } catch {
+                // Ignore
+              }
+            });
+          }
+          for (const entry of entries) {
+            if (Math.abs(entry.spread) <= 0.001) continue;
+            const sg = ctx.createGain();
+            sg.gain.value = entry.spread;
+            detuneEnv.connect(sg);
+            sg.connect(entry.param);
+            nodesToCleanup.push(sg);
+          }
+          detuneEnv.start(startTime);
+          constStoppers.push(detuneEnv);
+          nodesToCleanup.push(detuneEnv);
+        }
+      } else if (oscMatch && oscMatch[2] === 'unisonBlend') {
+        const idx = Number(oscMatch[1]) - 1;
+        for (const p of oscSideGainParams[idx] ?? []) {
+          const baseG = p.value;
+          const peakG = Math.max(0, Math.min(1.2, baseG + mod.amount * 0.5));
+          const susG = Math.max(0, Math.min(1.2, baseG + mod.amount * 0.5 * eSus));
+          p.setValueAtTime(baseG, startTime);
+          if (eDel > 0.001) p.setValueAtTime(baseG, tA);
+          p.linearRampToValueAtTime(peakG, tP);
+          if (eHold > 0.001) p.setValueAtTime(peakG, tH);
+          p.linearRampToValueAtTime(susG, tD);
+        }
       } else if (oscMatch && oscMatch[2] === 'level') {
         const idx = Number(oscMatch[1]) - 1;
         for (const p of oscGainParams[idx] ?? []) {
@@ -1792,7 +2048,17 @@ export function spawnDompicWaveVoice(
         else if (prop === 'pan') routeModToParams(oscPanParams[idx], mod.amount);
         else if (prop === 'pitchSemis') routeModToParams(oscDetuneParams[idx], mod.amount * 1200);
         else if (prop === 'warpAmount') routeModToParams(oscFmParams[idx], mod.amount * 450);
-        else if (prop === 'unisonDetune' || prop === 'wtPos') routeModToParams(oscDetuneParams[idx], mod.amount * 35);
+        else if (prop === 'unisonBlend') routeModToParams(oscSideGainParams[idx], mod.amount * 0.5);
+        else if (prop === 'unisonDetune') {
+          for (const entry of oscDetuneEntries[idx] ?? []) {
+            if (Math.abs(entry.spread) <= 0.001) continue;
+            const sg = ctx.createGain();
+            sg.gain.value = mod.amount * 48 * entry.spread;
+            src!.connect(sg);
+            sg.connect(entry.param);
+            nodesToCleanup.push(sg);
+          }
+        } else if (prop === 'wtPos') routeModToParams(oscDetuneParams[idx], mod.amount * 35);
       } else if (mod.target === 'master.gain') {
         routeModToParams([voiceOutGain.gain], mod.amount * 0.75);
       }
