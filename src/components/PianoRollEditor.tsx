@@ -65,8 +65,8 @@ interface PianoRollEditorProps {
   } | null;
 }
 
-const MIN_PITCH = 36; // C2
-const MAX_PITCH = 84; // C6
+const MIN_PITCH = 12; // C0
+const MAX_PITCH = 108; // C8
 const ROW_HEIGHT = 18;
 const SAMPLER_ROW_HEIGHT = 24;
 const KEY_STRIP_WIDTH = 54;
@@ -269,7 +269,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
     hasCenteredRef.current = false;
   }, [isSampler, isDompicDrums]);
 
-  // Scroll to middle C for pitched tracks, top (Pad A) for samplers, or bottom (Kick) for DompicDrums
+  // Scroll to clip's note center (or middle C/E4 when empty) for pitched tracks, top (Pad A) for samplers, or bottom (Kick) for DompicDrums
   useEffect(() => {
     if (!scrollRef.current || !clip || hasCenteredRef.current) return;
     if (isDompicDrums) {
@@ -277,8 +277,17 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
     } else if (isSampler) {
       scrollRef.current.scrollTop = 0;
     } else {
-      const c4Index = MAX_PITCH - 64;
-      scrollRef.current.scrollTop = Math.max(0, c4Index * ROW_HEIGHT - 60);
+      const targetMidi =
+        clip.notes.length > 0
+          ? Math.round(
+              (Math.min(...clip.notes.map((n) => n.pitch)) +
+                Math.max(...clip.notes.map((n) => n.pitch))) /
+                2
+            )
+          : 64;
+      const targetIdx = MAX_PITCH - Math.max(MIN_PITCH, Math.min(MAX_PITCH, targetMidi));
+      const viewHalf = scrollRef.current.clientHeight > 0 ? scrollRef.current.clientHeight / 2 : 120;
+      scrollRef.current.scrollTop = Math.max(0, targetIdx * ROW_HEIGHT - viewHalf + ROW_HEIGHT);
     }
     hasCenteredRef.current = true;
   }, [clip, isSampler, isDompicDrums]);
